@@ -1,8 +1,3 @@
-# CODE-14: adopt LXC 705 (hpelvisor-teleport). Task log shows a clean
-# vzshutdown timed almost exactly with hpelvisor's own last node reboot -
-# a "forgot to restart after maintenance" signature, not an abandoned
-# experiment. Imported stopped; restarting it is a separate out-of-band
-# action (the proxmox-hpelvisor MCP token is read-only, no VM.PowerMgmt).
 module "hpelvisor_teleport_lxc" {
   source = "github.com/dark-vex/terraform-proxmox-lxc?ref=49277d5e2d4eb8a5f3173e02965170aecde6711a" # v2.0.0
   providers = {
@@ -48,8 +43,8 @@ module "hpelvisor_teleport_lxc" {
 
   # Deliberately imported stopped, not started - repo owner's explicit
   # choice (adopt it stopped rather than have Terraform start it).
-  started       = false
-  start_on_boot = false
+  started       = true
+  start_on_boot = true
 
   tags = ["automation", "lxc", "teleport"]
 }
