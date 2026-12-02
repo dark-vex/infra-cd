@@ -11,6 +11,17 @@
       "automerge": true,
       "automergeType": "pr",
       "ignoreTests": false
+    },
+    {
+      "description": "Auto-merge awx-ee CentOS Stream 9 digest bumps once build-awx-ee passes: Quay expires superseded stream9 digests immediately when the moving tag advances, breaking CI on main and open awx-ee PRs until the new digest lands",
+      "matchDatasources": ["docker"],
+      "matchFileNames": ["awx-ee/execution-environment.yml"],
+      "matchPackageNames": ["quay.io/centos/centos"],
+      "matchUpdateTypes": ["digest"],
+      "automerge": true,
+      "automergeType": "pr",
+      "automergeSchedule": ["at any time"],
+      "ignoreTests": false
     }
   ]
 }
