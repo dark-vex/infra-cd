@@ -328,6 +328,11 @@ resource "grafana_rule_group" "backup_cronjob_guard" {
 # unnoticed. Staleness is judged per schedule from
 # velero_backup_last_successful_timestamp (series appears after the first
 # success, so a schedule that never succeeds yields no data -> Alerting).
+# Wrapped in last_over_time([2d]/[9d]) so the rules survive both Velero pod
+# restarts (the gauge is in-memory and disappears until the next scheduled
+# backup runs) and transient Alloy remote-write stalls without false NoData
+# pages, while still alerting on time once age exceeds the threshold or if
+# metrics stay absent past the lookback window.
 # Thresholds: daily schedule + 2h slack; weekly schedules + 1.5 days slack.
 # ---------------------------------------------------------------------------
 resource "grafana_rule_group" "velero_backup_guard" {
@@ -353,7 +358,7 @@ resource "grafana_rule_group" "velero_backup_guard" {
       datasource_uid = "grafanacloud-prom"
       model = jsonencode({
         refId         = "A"
-        expr          = "time() - max by (schedule) (velero_backup_last_successful_timestamp{cluster=\"kubenuc\",schedule=\"schedule-fastnet-nextcloud\"})"
+        expr          = "time() - max by (schedule) (last_over_time(velero_backup_last_successful_timestamp{cluster=\"kubenuc\",schedule=\"schedule-fastnet-nextcloud\"}[2d]))"
         instant       = true
         range         = false
         intervalMs    = 1000
@@ -432,7 +437,7 @@ resource "grafana_rule_group" "velero_backup_guard" {
       datasource_uid = "grafanacloud-prom"
       model = jsonencode({
         refId         = "A"
-        expr          = "time() - max by (schedule) (velero_backup_last_successful_timestamp{cluster=\"kubenuc\",schedule=~\"schedule-harbor|schedule-jenkins\"})"
+        expr          = "time() - max by (schedule) (last_over_time(velero_backup_last_successful_timestamp{cluster=\"kubenuc\",schedule=~\"schedule-harbor|schedule-jenkins\"}[9d]))"
         instant       = true
         range         = false
         intervalMs    = 1000
