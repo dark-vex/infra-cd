@@ -77,7 +77,7 @@ creation_rules:
   # is derived from that one value. This repo is public and ciphertext stays in history.
   # On a recipient compromise REPLACE the recipient here and re-encrypt FIRST; re-encrypting
   # to the same compromised recipient exposes the new master at once.
-  - path_regex: ansible/(zabbix-agent/(group_vars/(all|sites_[A-Za-z0-9-]+)|secrets/tls-psk)|zabbix-hosts/host_vars/zabbix_server)\.sops\.yaml$
+  - path_regex: ansible/(zabbix-agent/(group_vars/(all|sites_[A-Za-z0-9-]+|tags_[A-Za-z0-9-]+)|secrets/tls-psk)|zabbix-hosts/host_vars/zabbix_server)\.sops\.yaml$
     age: >-
       age13h7kx5mcfa0yn4mpf6udw39nup0sl4402mmemra9yfkymmscqd7s9grug2,
       age14t9tfew2a07agp47dlvkv98nzhp34fy0qzymxd6kv4t2ac3p5caqqnq383

@@ -68,6 +68,18 @@ zabbix_agent_max_hosts_per_run: 5
 # The address override stays refused with it (that needs exactly one host).
 zabbix_agent_allow_full_run: false
 
+# --- Active checks (opt-in, per host) ------------------------------------------------
+# Empty (the default) = passive checks only, no ServerActive line, and the rendered config
+# is byte-identical to before. A host that has active items in Zabbix (log[...] and logrt[...]
+# are active-only) needs its ServerActive kept: set a list (or one string) of server
+# addresses in group_vars/tags_zabbix-active-checks.sops.yaml and tag the VM
+# `zabbix-active-checks` in NetBox (the inventory groups by tag), never globally: an agent
+# with ServerActive whose Hostname drifts from the Zabbix name autoregisters a second host.
+# This only keeps the existing plaintext active channel; it is independent of TLSAccept
+# and of the host record's tls_connect (see ansible/CLAUDE.md).
+zabbix_agent_server_active: []
+zabbix_agent_refresh_active_checks: 120
+
 # --- TLS-PSK (CODE-124 step 1) ----------------------------------------------------
 # off   : no TLS lines in the config, byte-identical to the pre-PSK config (default).
 # mixed : TLSAccept=unencrypted,psk - plain and PSK polls both answered (migration).

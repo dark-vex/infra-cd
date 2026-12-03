@@ -183,11 +183,14 @@
         src: /etc/zabbix/zabbix_agentd.conf
       register: conf
 
+    # side_effect.yml ends with the TLS-PSK plays, which run the agent with the loopback
+    # address as its server (the test poller runs on the host itself), so that is the
+    # last address written; the 192.0.2.20 of the earlier plays is long gone by now.
     - name: The configuration is the managed one
       ansible.builtin.assert:
         that:
           - "'Managed by ansible/zabbix-agent' in (conf.content | b64decode)"
-          - "'Server=192.0.2.20' in (conf.content | b64decode).splitlines()"
+          - "'Server=127.0.0.1' in (conf.content | b64decode).splitlines()"
           - "('Hostname=' ~ inventory_hostname) in (conf.content | b64decode).splitlines()"
           - "'ListenPort=10050' in (conf.content | b64decode).splitlines()"
 

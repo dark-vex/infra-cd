@@ -97,6 +97,102 @@
               - "'some-other-machine' in ansible_failed_result.msg"
               - "'answered at' in ansible_failed_result.msg"
 
+# Active checks are opt-in per host (zabbix_agent_server_active): a host with log[...] items
+# needs its ServerActive kept, every other host must stay passive-only. Setting the list
+# writes ServerActive and RefreshActiveChecks and restarts the agent; dropping it again
+# removes both, so a plain run (an AWX full run) can never leave a stale active server.
+- name: A host that keeps active checks gets ServerActive and RefreshActiveChecks
+  hosts: agent-debian12
+  become: true
+  gather_facts: true
+  force_handlers: true
+
+  vars:
+    zabbix_agent_server: 192.0.2.20
+
+  vars_files:
+    - ../../group_vars/all.yml
+
+  pre_tasks:
+    # vars_files outranks play vars, so the value that all.yml defaults is set here.
+    - name: Point the templates dir at the role and give the host an active server list
+      ansible.builtin.set_fact:
+        zabbix_agent_templates_dir: "{{ playbook_dir }}/../../templates"
+        zabbix_agent_repo_version: ""
+        zabbix_agent_server_active:
+          - 192.0.2.30
+          - 192.0.2.31
+
+  tasks:
+    - name: Run the Zabbix agent tasks
+      ansible.builtin.import_tasks: ../../tasks/main.yml
+
+  post_tasks:
+    - name: Read the agent configuration
+      ansible.builtin.slurp:
+        src: /etc/zabbix/zabbix_agentd.conf
+      register: active_conf
+
+    - name: The active server list and the refresh interval are written, the rest is unchanged
+      ansible.builtin.assert:
+        that:
+          - "'ServerActive=192.0.2.30,192.0.2.31' in (active_conf.content | b64decode).splitlines()"
+          - "'RefreshActiveChecks=120' in (active_conf.content | b64decode).splitlines()"
+          - "'Server=192.0.2.20' in (active_conf.content | b64decode).splitlines()"
+          - "('Hostname=' ~ inventory_hostname) in (active_conf.content | b64decode).splitlines()"
+
+    - name: The agent runs with it
+      ansible.builtin.service_facts:
+
+    - name: Check the service state
+      ansible.builtin.assert:
+        that: ansible_facts.services['zabbix-agent.service'].state == 'running'
+
+  handlers:
+    - name: Import the handlers
+      ansible.builtin.import_tasks: ../../handlers/main.yml
+
+- name: Dropping the active server list removes ServerActive again
+  hosts: agent-debian12
+  become: true
+  gather_facts: true
+  force_handlers: true
+
+  vars:
+    zabbix_agent_server: 192.0.2.20
+
+  vars_files:
+    - ../../group_vars/all.yml
+
+  pre_tasks:
+    # set_fact outlives the play it was set in, so the previous play's list must be
+    # cleared the same way (this is what a plain run without the tag amounts to).
+    - name: Point the templates dir at the role and clear the active server list
+      ansible.builtin.set_fact:
+        zabbix_agent_templates_dir: "{{ playbook_dir }}/../../templates"
+        zabbix_agent_repo_version: ""
+        zabbix_agent_server_active: []
+
+  tasks:
+    - name: Run the Zabbix agent tasks
+      ansible.builtin.import_tasks: ../../tasks/main.yml
+
+  post_tasks:
+    - name: Read the agent configuration
+      ansible.builtin.slurp:
+        src: /etc/zabbix/zabbix_agentd.conf
+      register: passive_conf
+
+    - name: Neither ServerActive nor RefreshActiveChecks is left
+      ansible.builtin.assert:
+        that:
+          - (passive_conf.content | b64decode).splitlines() | select('match', '^ServerActive=') | list | length == 0
+          - (passive_conf.content | b64decode).splitlines() | select('match', '^RefreshActiveChecks=') | list | length == 0
+
+  handlers:
+    - name: Import the handlers
+      ansible.builtin.import_tasks: ../../handlers/main.yml
+
 # --- TLS-PSK (CODE-124) ---------------------------------------------------------------
 # The whole rollout on one host, with the real handshakes: off -> mixed -> psk -> mixed ->
 # off. The master is the fake one of vars/tls_test_vector.yml, whose expected key and
