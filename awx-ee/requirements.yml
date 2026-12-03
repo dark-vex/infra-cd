@@ -12,6 +12,6 @@ collections:
   - name: community.sops
     version: 2.5.1
   - name: community.general
-    version: 14.0.1
+    version: 14.1.0
   - name: awx.awx
     version: 24.6.1

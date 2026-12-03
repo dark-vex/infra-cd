@@ -48,6 +48,19 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet -r awx-ee/requirements-build.txt
 
+      - name: Verify base image digest is pullable
+        run: |
+          base_image=$("$RUNNER_TEMP/venv/bin/python" -c 'import yaml; print(yaml.safe_load(open("awx-ee/execution-environment.yml"))["images"]["base_image"]["name"])')
+          if ! err=$(docker manifest inspect "$base_image" 2>&1 >/dev/null); then
+            echo "$err" >&2
+            if printf '%s\n' "$err" | grep -qiE 'no such manifest|manifest unknown|not found'; then
+              echo "::error::Base image $base_image no longer exists in the registry. Quay expires superseded centos:stream9 digests immediately when the stream9 tag moves — merge the Renovate digest-bump PR for quay.io/centos/centos:stream9 (or trigger it from Dependency Dashboard #1727) and rebase this branch."
+            else
+              echo "::error::Failed to inspect base image $base_image (see error output above)."
+            fi
+            exit 1
+          fi
+
       - name: Build the image
         working-directory: awx-ee
         run: |
@@ -83,6 +96,19 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet -r awx-ee/requirements-build.txt
+
+      - name: Verify base image digest is pullable
+        run: |
+          base_image=$("$RUNNER_TEMP/venv/bin/python" -c 'import yaml; print(yaml.safe_load(open("awx-ee/execution-environment.yml"))["images"]["base_image"]["name"])')
+          if ! err=$(docker manifest inspect "$base_image" 2>&1 >/dev/null); then
+            echo "$err" >&2
+            if printf '%s\n' "$err" | grep -qiE 'no such manifest|manifest unknown|not found'; then
+              echo "::error::Base image $base_image no longer exists in the registry. Quay expires superseded centos:stream9 digests immediately when the stream9 tag moves — merge the Renovate digest-bump PR for quay.io/centos/centos:stream9 (or trigger it from Dependency Dashboard #1727) and rebase this branch."
+            else
+              echo "::error::Failed to inspect base image $base_image (see error output above)."
+            fi
+            exit 1
+          fi
 
       - name: Build the image
         working-directory: awx-ee
