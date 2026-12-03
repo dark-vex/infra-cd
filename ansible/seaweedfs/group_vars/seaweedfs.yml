@@ -1,7 +1,7 @@
 # Non-sensitive defaults for the SeaweedFS LXC containers.
 
-seaweedfs_version: "4.55"
-seaweedfs_download_checksum: "sha256:f156c609eeaf9e5fcfeea33fd70411222005f83760aa95893c9d58eff006b45c"
+seaweedfs_version: "4.56"
+seaweedfs_download_checksum: "sha256:a8e88eddf8d3d11bcc1ed9da13f005a62f30d2c960d0f33e1ad1c34642223a77"
 seaweedfs_arch: linux_amd64
 seaweedfs_download_url: "https://github.com/seaweedfs/seaweedfs/releases/download/{{ seaweedfs_version }}/{{ seaweedfs_arch }}.tar.gz"
 
