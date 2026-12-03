@@ -36,5 +36,9 @@ vm_query_filters:
   - status: active
   - has_primary_ip: true
   - tag__n: kubernetes-node
+# tags: a NetBox tag becomes the group tags_<slug>, so a setting that only some hosts need
+# (zabbix-agent: tags_zabbix-active-checks) lives in a group_vars file instead of a host_vars
+# file named after the host (which would put its FQDN in the repo path).
 group_by:
   - sites
+  - tags

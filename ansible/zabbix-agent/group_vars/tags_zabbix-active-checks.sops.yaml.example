@@ -1,0 +1,8 @@
+# Copy to group_vars/tags_zabbix-active-checks.sops.yaml and encrypt with sops (age
+# recipients from the repo .sops.yaml). Never commit the decrypted file.
+# Applies to the hosts tagged `zabbix-active-checks` in NetBox (the inventory groups by tag).
+# These hosts keep ServerActive: use it only for a host that has active items in Zabbix
+# (log[...], logrt[...]). The addresses are the Zabbix server as the agent connects to it;
+# list exactly what the agent used before the role took the host over.
+zabbix_agent_server_active:
+  - 192.0.2.10
