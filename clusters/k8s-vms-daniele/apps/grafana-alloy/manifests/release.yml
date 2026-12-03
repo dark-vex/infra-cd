@@ -205,6 +205,12 @@ spec:
             regex         = "certmanager_http_acme_client_request_duration_seconds_bucket|coredns_kubernetes_dns_programming_duration_seconds_bucket|promhttp_metric_handler_requests_total|controller_runtime_webhook_latency_seconds_bucket|cloudflared_rpc_client_latency_secs_bucket"
             action        = "drop"
           }
+          write_relabel_config {
+            // Cloud only (self-hosted keeps it): drop audited zero-consumer Falcosidekick event counter (~63 series; Falco dashboards query Loki only).
+            source_labels = ["__name__"]
+            regex         = "falcosecurity_falcosidekick_falco_events_total"
+            action        = "drop"
+          }
       grafanaCloudLogs:
         type: loki
         url: ${GRAFANA_LOKI_URL}
@@ -495,6 +501,7 @@ spec:
             - kube_replicaset_spec_replicas
             - kube_replicaset_status_replicas
             - kube_replicaset_status_ready_replicas
+            - kube_replicaset_status_terminating_replicas
             # High-churn resource lifecycle metadata (regex — covers all resource types)
             - kube_.*_created
             - kube_.*_metadata_generation

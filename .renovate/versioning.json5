@@ -1,9 +1,13 @@
 {
   "packageRules": [
     {
-      "description": "awx-ee base image: stay on CentOS Stream 9. Stream 10 needs the x86-64-v3 CPU baseline, the AWX workers' vCPU does not have it, and the first stream10 image died at start in AWX ('Fatal glibc error: CPU does not support x86-64-v3') while CI, whose runners do have it, passed. Only the digest of stream9 may move.",
+      "description": "awx-ee base image: stay on CentOS Stream 9. Stream 10 needs the x86-64-v3 CPU baseline, the AWX workers' vCPU does not have it, and the first stream10 image died at start in AWX ('Fatal glibc error: CPU does not support x86-64-v3') while CI, whose runners do have it, passed. Only the digest of stream9 may move. Quay expires superseded stream9 digests immediately on push, so run on an unrestricted schedule with top PR priority (do NOT add minimumReleaseAge).",
+      "matchDatasources": ["docker"],
+      "matchFileNames": ["awx-ee/execution-environment.yml"],
       "matchDepNames": ["quay.io/centos/centos"],
-      "allowedVersions": "/^stream9$/"
+      "allowedVersions": "/^stream9$/",
+      "schedule": ["at any time"],
+      "prPriority": 20
     },
     {
       "description": "awx-ee: stay on ansible-core 2.21. 2.22 requires Python >=3.13 on the controller but the EE runs /usr/bin/python3.12 (Stream 9 AppStream has no 3.13), and smoke-test.sh pins 2.21.*. Lifting this means moving the EE to a newer Python and updating smoke-test.sh (#2455). Patch releases of 2.21 still flow.",
