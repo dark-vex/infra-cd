@@ -591,7 +591,7 @@ resource "netbox_virtual_machine" "gozzi_mail1" {
   vcpus        = 2
   memory_mb    = 8192
   disk_size_mb = 92160 # 20+70 GB
-  tags         = [netbox_tag.tf_managed.slug]
+  tags         = [netbox_tag.tf_managed.slug, netbox_tag.zabbix_active_checks.slug]
   site_id      = netbox_site.lgu.id
 }
 
