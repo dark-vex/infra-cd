@@ -34,3 +34,14 @@ resource "netbox_tag" "dhcp_reserved" {
   slug      = "dhcp-reserved"
   color_hex = "009688"
 }
+
+# Hosts whose Zabbix agent keeps active checks (ServerActive), because they have
+# active-only items such as log[...]. The NetBox inventory of ansible/zabbix-agent
+# groups by tag, so this becomes the group tags_zabbix-active-checks, which takes the
+# group_vars holding the ServerActive addresses. The tag alone changes nothing: the
+# role renders ServerActive only when those group_vars exist.
+resource "netbox_tag" "zabbix_active_checks" {
+  name      = "zabbix-active-checks"
+  slug      = "zabbix-active-checks"
+  color_hex = "ff9800"
+}
