@@ -229,11 +229,11 @@
         timeout: 10
 
 - name: Put the poller where the agent runs
-  hosts: agent-debian12
+  hosts: agent-debian12,agent-debian13
   become: true
   gather_facts: false
   tasks:
-    - name: Put the test poller on the host (Debian 12 has no zabbix-get package)
+    - name: Put the test poller on the host (Debian 12 and 13 have no zabbix-get package)
       ansible.builtin.copy:
         src: zbx_poll.sh
         dest: /usr/local/bin/zbx_poll.sh
@@ -392,6 +392,124 @@
       ansible.builtin.include_tasks: ../../tasks/main.yml
       vars:
         zabbix_agent_tls_mode: "off"
+
+  handlers:
+    - name: Import the handlers
+      ansible.builtin.import_tasks: ../../handlers/main.yml
+
+# A 7.0 agent refuses a TLS config that has ServerActive but no TLSConnect ("TLSPSKFile is
+# defined, but TLSConnect is not defined"): found on the first live take-over of a host
+# with active checks (7.0.32). Debian 12's 6.0 agent has no `-T` and skips the staged
+# check, so only this Debian 13 host (distribution 7.0) can catch it. The variable is a
+# fact (vars_files outranks play vars, and a fact persists, so it is cleared explicitly).
+- name: Active checks together with TLS on a 7.0 agent
+  hosts: agent-debian13
+  become: true
+  gather_facts: true
+  force_handlers: true
+
+  vars:
+    zabbix_agent_server: 127.0.0.1
+    zabbix_agent_tls_psk_master: "{{ tls_vector_master }}"
+    zabbix_agent_api_conn:
+      ansible_host: 127.0.0.1
+      ansible_httpapi_port: 18099
+      ansible_httpapi_use_ssl: false
+      ansible_zabbix_url_path: ""
+      ansible_zabbix_auth_key: SENTINEL-API-TOKEN-DO-NOT-LEAK
+
+  vars_files:
+    - ../../group_vars/all.yml
+    - ../../vars/tls_test_vector.yml
+
+  pre_tasks:
+    - name: Point the templates dir at the role, keep the distribution package, set ServerActive
+      ansible.builtin.set_fact:
+        zabbix_agent_templates_dir: "{{ playbook_dir }}/../../templates"
+        zabbix_agent_repo_version: ""
+        zabbix_agent_server_active: ["127.0.0.1"]
+
+    # The known-answer vector is for agent-debian12; this host derives its own key from its
+    # own name, so the poller must use that one (the vector stays pinned by the Debian 12
+    # walk above).
+    - name: Load the shared derivation
+      ansible.builtin.include_vars:
+        file: ../../vars/tls_derivation.yml
+
+    - name: Poll with this host's own derived key and identity
+      ansible.builtin.set_fact:
+        tls_vector_expect_digest: "{{ zabbix_agent_tls_key }}"
+        tls_vector_expect_identity: "{{ zabbix_agent_tls_identity }}"
+      vars:
+        zabbix_tls_name: "{{ inventory_hostname }}"
+      no_log: true
+
+  tasks:
+    - name: Step mixed with ServerActive set
+      ansible.builtin.include_tasks: tls_step.yml
+      vars:
+        step_mode: mixed
+
+    - name: This agent is a 7.0 and has the staged-config check, so the step above was validated
+      ansible.builtin.shell: |
+        set -o pipefail
+        /usr/sbin/zabbix_agentd -V | head -1
+        /usr/sbin/zabbix_agentd -h 2>&1 | grep -c test-config
+      args:
+        executable: /bin/bash
+      register: tls_active_version
+      changed_when: false
+
+    - name: A 7.0 agent with the -T option
+      ansible.builtin.assert:
+        that:
+          - "' 7.' in tls_active_version.stdout_lines[0]"
+          - tls_active_version.stdout_lines[1] | int > 0
+        quiet: true
+
+    - name: Mixed keeps the active checks plain and still takes both polls
+      ansible.builtin.assert:
+        that:
+          - "'ServerActive=127.0.0.1' in (step_files.results[0].content | b64decode).splitlines()"
+          - "'TLSConnect=unencrypted' in (step_files.results[0].content | b64decode).splitlines()"
+          - "'TLSAccept=unencrypted,psk' in (step_files.results[0].content | b64decode).splitlines()"
+          - "'ZBXD' in step_plain.stdout"
+          - "'ZBXD' in step_psk.stdout"
+        quiet: true
+
+    - name: Step psk with ServerActive set
+      ansible.builtin.include_tasks: tls_step.yml
+      vars:
+        step_mode: psk
+
+    - name: Psk refuses the plain poll, and the active direction stays unencrypted
+      ansible.builtin.assert:
+        that:
+          - "'ZBXD' not in step_plain.stdout"
+          - "'ZBXD' in step_psk.stdout"
+          - "'TLSAccept=psk' in (step_files.results[0].content | b64decode).splitlines()"
+          - "'TLSConnect=unencrypted' in (step_files.results[0].content | b64decode).splitlines()"
+          - "'ServerActive=127.0.0.1' in (step_files.results[0].content | b64decode).splitlines()"
+        quiet: true
+
+    - name: Clear ServerActive again
+      ansible.builtin.set_fact:
+        zabbix_agent_server_active: []
+
+    - name: Step back to mixed without ServerActive
+      ansible.builtin.include_tasks: tls_step.yml
+      vars:
+        step_mode: mixed
+
+    - name: Without ServerActive there is neither ServerActive, RefreshActiveChecks nor TLSConnect
+      ansible.builtin.assert:
+        that:
+          - "'ServerActive=' not in (step_files.results[0].content | b64decode)"
+          - "'RefreshActiveChecks=' not in (step_files.results[0].content | b64decode)"
+          - "'TLSConnect=' not in (step_files.results[0].content | b64decode)"
+          - "'ZBXD' in step_plain.stdout"
+          - "'ZBXD' in step_psk.stdout"
+        quiet: true
 
   handlers:
     - name: Import the handlers
