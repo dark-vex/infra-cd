@@ -18,6 +18,7 @@
     - name: Keep the distribution package (the official repository has no arm64 build)
       ansible.builtin.set_fact:
         zabbix_agent_repo_version: ""
+        zabbix_agent_tls_mode: "off"
 
     - name: Point the templates dir at the role
       ansible.builtin.set_fact:
@@ -52,6 +53,7 @@
       ansible.builtin.set_fact:
         zabbix_agent_templates_dir: "{{ playbook_dir }}/../../templates"
         zabbix_agent_repo_version: ""
+        zabbix_agent_tls_mode: "off"
 
   tasks:
     - name: Run the Zabbix agent tasks
@@ -81,6 +83,7 @@
       ansible.builtin.set_fact:
         zabbix_agent_templates_dir: "{{ playbook_dir }}/../../templates"
         zabbix_agent_repo_version: ""
+        zabbix_agent_tls_mode: "off"
 
   tasks:
     - name: Run the tasks, which must stop at the guard
@@ -119,6 +122,7 @@
       ansible.builtin.set_fact:
         zabbix_agent_templates_dir: "{{ playbook_dir }}/../../templates"
         zabbix_agent_repo_version: ""
+        zabbix_agent_tls_mode: "off"
         zabbix_agent_server_active:
           - 192.0.2.30
           - 192.0.2.31
@@ -171,6 +175,7 @@
       ansible.builtin.set_fact:
         zabbix_agent_templates_dir: "{{ playbook_dir }}/../../templates"
         zabbix_agent_repo_version: ""
+        zabbix_agent_tls_mode: "off"
         zabbix_agent_server_active: []
 
   tasks:
@@ -682,6 +687,188 @@
           ansible.builtin.assert:
             that: "'needs a serial run' in ansible_failed_result.msg"
             quiet: true
+
+# The refusal cases above leave the stand-in answering with their last record: put the host
+# record back to psk, current generation, which is what the Phase 5 plays below need.
+- name: Put the API stand-in's host record back to psk, generation 1
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Write the record
+      ansible.builtin.copy:
+        content: '[{"hostid": "1", "tls_connect": "2", "tags": [{"tag": "tls_psk_generation", "value": "1"}]}]'
+        dest: /tmp/zbx-stub.json
+        mode: "0600"
+
+# --- Phase 5: psk is the default, batches are allowed only when nothing changes ----------
+# Two managed hosts, both brought to psk one at a time (the first move to psk is serial).
+- name: Bring both 7.0-capable hosts to psk, one at a time
+  hosts: agent-debian12,agent-debian13
+  serial: 1
+  become: true
+  gather_facts: true
+  force_handlers: true
+
+  vars:
+    zabbix_agent_server: 127.0.0.1
+    zabbix_agent_tls_psk_master: "{{ tls_vector_master }}"
+    zabbix_agent_api_conn:
+      ansible_host: 127.0.0.1
+      ansible_httpapi_port: 18099
+      ansible_httpapi_use_ssl: false
+      ansible_zabbix_url_path: ""
+      ansible_zabbix_auth_key: SENTINEL-API-TOKEN-DO-NOT-LEAK
+
+  vars_files:
+    - ../../group_vars/all.yml
+    - ../../vars/tls_test_vector.yml
+
+  pre_tasks:
+    - name: Point the templates dir at the role and keep the distribution package
+      ansible.builtin.set_fact:
+        zabbix_agent_templates_dir: "{{ playbook_dir }}/../../templates"
+        zabbix_agent_repo_version: ""
+        zabbix_agent_server_active: []
+
+  tasks:
+    - name: Move to psk (the default mode, no -e), one host in the batch
+      ansible.builtin.import_tasks: ../../tasks/main.yml
+
+  handlers:
+    - name: Import the handlers
+      ansible.builtin.import_tasks: ../../handlers/main.yml
+
+# A routine run over both: the default is psk, the batch has two hosts, and neither needs a
+# change, so the guard lets it through and nothing is rewritten or restarted.
+- name: A batch of hosts that already run psk is a no-op with the default mode
+  hosts: agent-debian12,agent-debian13
+  become: true
+  gather_facts: true
+  force_handlers: true
+
+  vars:
+    zabbix_agent_server: 127.0.0.1
+    zabbix_agent_tls_psk_master: "{{ tls_vector_master }}"
+    zabbix_agent_api_conn:
+      ansible_host: 127.0.0.1
+      ansible_httpapi_port: 18099
+      ansible_httpapi_use_ssl: false
+      ansible_zabbix_url_path: ""
+      ansible_zabbix_auth_key: SENTINEL-API-TOKEN-DO-NOT-LEAK
+
+  vars_files:
+    - ../../group_vars/all.yml
+    - ../../vars/tls_test_vector.yml
+
+  pre_tasks:
+    - name: Point the templates dir at the role and keep the distribution package
+      ansible.builtin.set_fact:
+        zabbix_agent_templates_dir: "{{ playbook_dir }}/../../templates"
+        zabbix_agent_repo_version: ""
+
+  tasks:
+    - name: The default mode is psk
+      ansible.builtin.assert:
+        that: zabbix_agent_tls_mode == 'psk'
+        quiet: true
+
+    - name: Read the config before
+      ansible.builtin.slurp:
+        src: "{{ zabbix_agent_conf_path }}"
+      register: batch_before
+
+    - name: Run the tasks as a batch of two
+      ansible.builtin.import_tasks: ../../tasks/main.yml
+
+    - name: Read the config after
+      ansible.builtin.slurp:
+        src: "{{ zabbix_agent_conf_path }}"
+      register: batch_after
+
+    - name: Nothing was rewritten and the psk lines are there
+      ansible.builtin.assert:
+        that:
+          - batch_before.content == batch_after.content
+          - "'TLSAccept=psk' in (batch_after.content | b64decode).splitlines()"
+        quiet: true
+
+  handlers:
+    - name: Import the handlers
+      ansible.builtin.import_tasks: ../../handlers/main.yml
+
+# A rotation changes the identity, so a batch must be refused: a new key generation has to
+# be pushed to both sides one host at a time. The generation is a fact (it outranks the
+# value the role loads), and it is put back afterwards.
+- name: A batch that would change the key generation is refused
+  hosts: agent-debian12,agent-debian13
+  become: true
+  gather_facts: true
+
+  vars:
+    zabbix_agent_server: 127.0.0.1
+    zabbix_agent_tls_psk_master: "{{ tls_vector_master }}"
+
+  vars_files:
+    - ../../group_vars/all.yml
+    - ../../vars/tls_test_vector.yml
+
+  pre_tasks:
+    - name: Point the templates dir at the role, keep the distribution package, bump the generation
+      ansible.builtin.set_fact:
+        zabbix_agent_templates_dir: "{{ playbook_dir }}/../../templates"
+        zabbix_agent_repo_version: ""
+        zabbix_agent_tls_generation: 2
+
+  tasks:
+    - name: Run the tasks, which must refuse
+      block:
+        - name: Run the Zabbix agent tasks
+          ansible.builtin.import_tasks: ../../tasks/main.yml
+        - name: Not reached
+          ansible.builtin.fail:
+            msg: A batch with a new key generation was not refused.
+      rescue:
+        - name: The refusal asks for a serial run
+          ansible.builtin.assert:
+            that: "'needs a serial run' in ansible_failed_result.msg"
+            quiet: true
+
+  post_tasks:
+    - name: Put the generation back
+      ansible.builtin.set_fact:
+        zabbix_agent_tls_generation: 1
+
+# Leave both hosts as the verify stage expects them (the plain managed config).
+- name: Put both hosts back to off for the verify stage
+  hosts: agent-debian12,agent-debian13
+  become: true
+  gather_facts: true
+  force_handlers: true
+
+  vars:
+    zabbix_agent_server: 127.0.0.1
+    zabbix_agent_tls_psk_master: "{{ tls_vector_master }}"
+
+  vars_files:
+    - ../../group_vars/all.yml
+    - ../../vars/tls_test_vector.yml
+
+  pre_tasks:
+    - name: Point the templates dir at the role and keep the distribution package
+      ansible.builtin.set_fact:
+        zabbix_agent_templates_dir: "{{ playbook_dir }}/../../templates"
+        zabbix_agent_repo_version: ""
+
+  tasks:
+    - name: Back to off
+      ansible.builtin.include_tasks: ../../tasks/main.yml
+      vars:
+        zabbix_agent_tls_mode: "off"
+
+  handlers:
+    - name: Import the handlers
+      ansible.builtin.import_tasks: ../../handlers/main.yml
 
 - name: Stop the Zabbix API stand-in
   hosts: localhost
