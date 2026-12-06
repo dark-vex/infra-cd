@@ -32,11 +32,13 @@ jobs:
       - name: Install KubeLinter
         env:
           KUBE_LINTER_VERSION: v0.8.3
+          KUBE_LINTER_SHA256: 1a6d8419b11971372971fdbc22682b684ebfb7cf1c39591662d1b6ca736c41df
         run: |
           set -euo pipefail
           curl -fsSL \
             "https://github.com/stackrox/kube-linter/releases/download/${KUBE_LINTER_VERSION}/kube-linter-linux.tar.gz" \
             -o kube-linter.tar.gz
+          echo "${KUBE_LINTER_SHA256}  kube-linter.tar.gz" | sha256sum -c -
           tar -xzf kube-linter.tar.gz
           sudo install kube-linter /usr/local/bin/kube-linter
 
@@ -69,16 +71,16 @@ jobs:
       - name: Install checkov
         run: pip install checkov==3.3.6
 
-      - name: Run checkov
+      - name: Run checkov (enforced)
         run: |
           mkdir -p checkov-report
           checkov \
             --directory terraform/ \
             --framework terraform \
-            --soft-fail \
             --compact \
             --skip-download \
             --skip-path 'terraform/grafana/alerting\.tf$' \
+            --skip-path 'terraform/aws/main\.tf$' \
             --output cli \
             --output sarif \
             --output-file-path checkov-report
@@ -90,12 +92,34 @@ jobs:
         # `rule { for = "6h" ... }` block. Confirmed independently via
         # `python3 -c "import hcl2; hcl2.load(...)"` — real `terraform
         # validate`/`fmt`/`plan` handle this file fine; it's a parser
-        # limitation, not a finding. Audit-first: soft-fail while findings
-        # are triaged; flip to hard-fail per directory once addressed.
+        # limitation, not a finding.
+        # --skip-path on terraform/aws/main.tf: 21 untriaged S3 bucket adoption
+        # findings (CODE-20) audited separately below until hardened.
 
-      - name: Upload SARIF
+      - name: Run checkov (aws audit-only)
+        if: always()
+        run: |
+          mkdir -p checkov-report-aws
+          checkov \
+            --directory terraform/aws/ \
+            --framework terraform \
+            --soft-fail \
+            --compact \
+            --skip-download \
+            --output cli \
+            --output sarif \
+            --output-file-path checkov-report-aws
+
+      - name: Upload SARIF (enforced)
         if: always()
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: checkov-report/results_sarif.sarif
           category: checkov
+
+      - name: Upload SARIF (aws audit-only)
+        if: always()
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: checkov-report-aws/results_sarif.sarif
+          category: checkov-aws
