@@ -20,7 +20,7 @@
     - name: Switch the official repository off where it is not under test
       ansible.builtin.set_fact:
         zabbix_agent_repo_version: ""
-      when: inventory_hostname in ['agent-debian12', 'agent-ubuntu2404-norepo']
+      when: inventory_hostname in ['agent-debian12', 'agent-debian13', 'agent-ubuntu2404-norepo']
 
     # group_vars/all.yml resolves the templates dir from playbook_dir, which here is
     # molecule/default, not the role directory.
