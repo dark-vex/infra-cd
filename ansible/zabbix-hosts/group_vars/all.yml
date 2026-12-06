@@ -54,8 +54,15 @@ zabbix_hosts_allow_empty: false
 # zabbix_hosts_desired_override: []
 
 # --- TLS-PSK for the host records (CODE-124 step 1) -----------------------------------
-# Workstation-only: never set these in AWX (the job templates take no extra vars of their
-# own and an unattended run must not rewrite host records). Needs the TLS-PSK master (the
+# New records are born with PSK (CODE-124 Phase 5): the create task gives every host it
+# creates tls_connect=PSK, the key, the identity and the generation tag, so the agent side
+# (zabbix-agent, default mode psk) is accepted from its first run. The master is read only
+# when a run really creates a host; a run that creates nothing never decrypts it, in AWX or
+# anywhere else. `-e zabbix_hosts_new_psk=false` creates a plain record instead.
+zabbix_hosts_new_psk: true
+# Flipping EXISTING records (everything below) stays workstation-only: never set these in
+# AWX (the job templates take no extra vars of their own and an unattended run must not
+# rewrite existing host records). Needs the TLS-PSK master (the
 # same SOPS file zabbix-agent reads) and an EXACT list of host names, at most
 # zabbix_hosts_tls_max_hosts of them, every one a NetBox-derived host:
 #   -e zabbix_hosts_tls_enable=true -e '{"zabbix_hosts_tls_hosts": ["vm-a", "vm-b"]}'

@@ -18,6 +18,7 @@
           vars:
             zabbix_hosts_desired_override: "{{ run.desired | default(tls_base_desired) }}"
             zabbix_hosts_tls_enable: "{{ run.enable | default(true) }}"
+            zabbix_hosts_new_psk: "{{ run.new_psk | default(true) }}"
             zabbix_hosts_tls_hosts: "{{ run.hosts }}"
             zabbix_hosts_tls_connect: "{{ run.connect | default('psk') }}"
             zabbix_hosts_tls_force_rekey: "{{ run.rekey | default(false) }}"

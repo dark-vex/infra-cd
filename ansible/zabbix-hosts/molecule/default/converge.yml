@@ -23,6 +23,13 @@
       ansible.builtin.set_fact:
         zabbix_hosts_templates: [Linux by Zabbix agent]
 
+    # The baseline scenario creates plain records (the master is not part of it); the
+    # born-with-PSK default is exercised in verify.yml. vars_files outranks play vars, so
+    # this is a fact.
+    - name: Create plain records here
+      ansible.builtin.set_fact:
+        zabbix_hosts_new_psk: false
+
   tasks:
     - name: Run the Zabbix host tasks
       ansible.builtin.import_tasks: ../../tasks/main.yml

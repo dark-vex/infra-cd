@@ -1,0 +1,38 @@
+---
+# Included by main.yml when the run is about to create at least one Zabbix host, new hosts are
+# born with PSK (zabbix_hosts_new_psk) and the explicit selection path (zabbix_hosts_tls_enable)
+# is off, so tls_prepare.yml did not run. Loads the master and the derivation shared with
+# ansible/zabbix-agent (same key and identity on both sides) before anything is written, so the
+# create task can give each new record its key, identity and generation tag. A run that creates
+# nothing never gets here and never reads the master. Every task that touches the master or the
+# derived values has no_log; the asserts read booleans, so a failure still explains itself
+# without printing a secret.
+- name: Load the TLS-PSK master from the zabbix-agent SOPS file
+  community.sops.load_vars:
+    file: "{{ zabbix_hosts_tls_master_file }}"
+  delegate_to: localhost
+  no_log: true
+  check_mode: false
+  when: zabbix_agent_tls_psk_master is not defined
+
+- name: Load the shared PSK derivation
+  ansible.builtin.include_vars:
+    file: "{{ zabbix_hosts_tls_derivation_file }}"
+
+- name: Check the shape of the master and the generation
+  ansible.builtin.set_fact:
+    zabbix_hosts_tls_master_ok: "{{ zabbix_agent_tls_psk_master | default('') is match('^[0-9a-f]{64}\\Z') }}"
+    zabbix_hosts_tls_generation_ok: "{{ zabbix_agent_tls_generation | string is match('^[1-9][0-9]{0,5}\\Z') }}"
+  no_log: true
+
+- name: Refuse a missing or malformed master or generation before creating anything
+  ansible.builtin.assert:
+    that:
+      - zabbix_hosts_tls_master_ok | bool
+      - zabbix_hosts_tls_generation_ok | bool
+    fail_msg: >-
+      New Zabbix hosts are born with PSK, which needs zabbix_agent_tls_psk_master to be exactly
+      64 lowercase hex characters (the SOPS file ansible/zabbix-agent/secrets/tls-psk.sops.yaml)
+      and zabbix_agent_tls_generation a positive integer. Nothing was created. To create a plain
+      record instead, pass -e zabbix_hosts_new_psk=false.
+    quiet: true
