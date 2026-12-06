@@ -20,7 +20,7 @@ The default replication is `100`, which means SeaweedFS keeps one additional rep
 
 ## Usage
 
-Update `inventory.yml` with the DHCP addresses assigned to the LXCs, then run:
+Update `host_vars/*.sops.yaml` with the DHCP addresses assigned to the LXCs (SOPS-encrypted; set `SOPS_AGE_KEY_FILE` when running outside `ansible-agent`), then run:
 
 ```bash
 ansible-playbook -i inventory.yml playbook.yml

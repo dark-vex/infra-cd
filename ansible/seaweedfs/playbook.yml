@@ -1,7 +1,7 @@
 ---
 # Provisions SeaweedFS on the two Proxmox LXC containers.
 #
-# Update inventory.yml with the DHCP addresses from Proxmox/Terraform output, then run:
+# Update host_vars/*.sops.yaml with the DHCP addresses from Proxmox/Terraform output, then run:
 #   ansible-playbook -i inventory.yml playbook.yml
 #
 # The two nodes are configured with distinct dataCenter labels so replication=100
