@@ -22,6 +22,13 @@
         zabbix_agent_repo_version: ""
       when: inventory_hostname in ['agent-debian12', 'agent-debian13', 'agent-ubuntu2404-norepo']
 
+    # The default mode is psk (Phase 5), which needs the master and the Zabbix API; these
+    # runs are about the install and the plain config, so the mode is pinned to off here
+    # (vars_files outranks inventory vars, hence a fact).
+    - name: Keep the TLS mode off for the install scenarios
+      ansible.builtin.set_fact:
+        zabbix_agent_tls_mode: "off"
+
     # group_vars/all.yml resolves the templates dir from playbook_dir, which here is
     # molecule/default, not the role directory.
     - name: Point the templates dir at the role
