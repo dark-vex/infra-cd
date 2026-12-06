@@ -1,7 +1,7 @@
-# CODE-30: decommission VM 950 (github.ddlns.net), reversing the CODE-14
+# CODE-30: decommission VM 950 (decommissioned GitHub runner/mirror VM), reversing the CODE-14
 # adoption decision. Tunnel creation (2026-05-13) lines up right before
 # this VM's last configuration activity (qmshutdown 2026-05-14) -
-# suggests the github.ddlns.net Cloudflare Tunnel was being wired up for
+# suggests its Cloudflare Tunnel was being wired up for
 # it before it was shut down mid-setup. See CODE-14 for the adoption note
 # being reversed and CODE-30 for the full decommission scope.
 #
