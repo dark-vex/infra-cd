@@ -102,6 +102,8 @@ spec:
               topologyKey: "kubernetes.io/hostname"
       config:
         ssl-redirect: "false"
+        # ssl-default-bind-options: reject TLS 1.0/1.1 (and SSLv3) on all HTTPS binds.
+        ssl-options: "ssl-min-ver TLSv1.2 no-tls-tickets"
         client-body-buffer-size: "0"
         forwarded-for: "true"
         request-body-size: "0"
