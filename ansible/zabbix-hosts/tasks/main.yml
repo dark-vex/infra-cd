@@ -163,12 +163,28 @@
   loop_control:
     label: "{{ item.name }}"
 
+# New hosts are born with PSK (zabbix_hosts_new_psk): load the master only when a host is
+# really going to be created, so a routine run never reads it. When the explicit selection
+# path is on, tls_prepare.yml above already did.
+- name: Prepare TLS-PSK for the new hosts (master, derivation)
+  ansible.builtin.include_tasks: tls_new_prepare.yml
+  when:
+    - zabbix_hosts_new_psk | bool
+    - not (zabbix_hosts_tls_enable | bool)
+    - (zabbix_hosts_to_create | default([]) | length) > 0
+
 - name: Report the hosts that will be created
   ansible.builtin.debug:
     msg: >-
       {{ 'Would create' if ansible_check_mode else 'Creating' }} {{ item.name }}
       ({{ item.ip }}, group {{ zabbix_hosts_site_group_prefix ~ item.site if item.site else 'none' }},
-      status {{ zabbix_hosts_new_status }})
+      status {{ zabbix_hosts_new_status }}, {{ 'with PSK' if zabbix_hosts_tls_new else 'plain, no PSK' }})
+  vars:
+    zabbix_hosts_tls_new: >-
+      {{ (zabbix_hosts_new_psk | bool
+          and not (zabbix_hosts_tls_enable | bool and zabbix_hosts_tls_connect == 'unencrypted'))
+         or (zabbix_hosts_tls_enable | bool and zabbix_hosts_tls_connect == 'psk'
+             and item.name in zabbix_hosts_tls_hosts) }}
   loop: "{{ zabbix_hosts_to_create | default([]) }}"
   loop_control:
     label: "{{ item.name }}"
@@ -189,7 +205,7 @@
       {{ zabbix_hosts_tags
          + ([{'tag': 'tls_psk_generation', 'value': zabbix_agent_tls_generation | string}]
             if zabbix_hosts_tls_new else []) }}
-    # A selected new host is born with PSK (the agent side follows through zabbix-agent).
+    # A new host is born with PSK (the agent side follows through zabbix-agent).
     tls_connect: "{{ 2 if zabbix_hosts_tls_new else omit }}"
     tls_psk_identity: "{{ zabbix_agent_tls_identity if zabbix_hosts_tls_new else omit }}"
     tls_psk: "{{ zabbix_agent_tls_key if zabbix_hosts_tls_new else omit }}"
@@ -204,14 +220,18 @@
     state: present
   vars:
     zabbix_tls_name: "{{ item.name }}"
-    # Only a selected host, only when moving to PSK (not when rolling back to plain).
+    # Every new host by default (zabbix_hosts_new_psk), except while rolling back to plain
+    # (zabbix_hosts_tls_connect: unencrypted); an explicitly selected host also gets PSK when
+    # the default is switched off.
     zabbix_hosts_tls_new: >-
-      {{ zabbix_hosts_tls_enable | bool and zabbix_hosts_tls_connect == 'psk'
-         and item.name in zabbix_hosts_tls_hosts }}
+      {{ (zabbix_hosts_new_psk | bool
+          and not (zabbix_hosts_tls_enable | bool and zabbix_hosts_tls_connect == 'unencrypted'))
+         or (zabbix_hosts_tls_enable | bool and zabbix_hosts_tls_connect == 'psk'
+             and item.name in zabbix_hosts_tls_hosts) }}
   loop: "{{ zabbix_hosts_to_create | default([]) }}"
   loop_control:
     label: "{{ item.name }}"
-  no_log: "{{ zabbix_hosts_tls_enable | bool }}"
+  no_log: "{{ (zabbix_hosts_tls_enable | bool) or (zabbix_hosts_new_psk | bool) }}"
   when: not ansible_check_mode
 
 - name: Move the selected existing hosts to TLS-PSK

@@ -21,6 +21,16 @@ RefreshActiveChecks={{ zabbix_agent_refresh_active_checks }}
 # TLS-PSK (CODE-124): the key is in TLSPSKFile (0400, not in this file). No TLSConnect
 # on purpose: it only applies to active checks, and there is no ServerActive.
 TLSAccept={{ 'psk' if zabbix_agent_tls_mode == 'psk' else 'unencrypted,psk' }}
+{# TLSConnect only applies to active checks, so it is left out unless the host has
+   ServerActive: a 7.0 agent refuses any TLS parameter without it ("TLSPSKFile is
+   defined, but TLSConnect is not defined", found on a live host). `unencrypted` keeps
+   the active checks as they were (the Zabbix record's tls_accept is 1); only the
+   polling side is PSK. The two rendered comment lines above are left as they were on
+   purpose: a changed comment would restart every deployed agent on the next run. #}
+{% if zabbix_agent_server_active | length > 0 %}
+# Active checks stay as they were (ServerActive above).
+TLSConnect=unencrypted
+{% endif %}
 TLSPSKIdentity={{ zabbix_agent_tls_identity }}
 TLSPSKFile={{ zabbix_agent_tls_psk_file }}
 {% for key in zabbix_agent_deny_keys %}

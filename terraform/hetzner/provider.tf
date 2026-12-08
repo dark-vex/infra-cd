@@ -11,12 +11,12 @@ terraform {
   required_providers {
     hcloud = {
       source  = "hetznercloud/hcloud"
-      version = "1.70.2"
+      version = "1.71.0"
     }
 
     onepassword = {
       source  = "1Password/onepassword"
-      version = "3.4.1"
+      version = "3.5.0"
     }
   }
 }

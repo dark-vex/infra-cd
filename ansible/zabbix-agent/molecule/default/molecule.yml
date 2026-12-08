@@ -1,8 +1,12 @@
 ---
-# Four systemd containers (native arch: Zabbix's 7.0 repository has no arm64 packages,
+# Five systemd containers (native arch: Zabbix's 7.0 repository has no arm64 packages,
 # and emulated amd64 containers could not run Ansible here, so the package install from
 # the official repository is NOT covered; the first pilot run on an amd64 guest is):
 #  - agent-debian12: a fresh Debian 12 on the distribution package (repository off);
+#  - agent-debian13: a fresh Debian 13 on the distribution package (repository off). Its
+#    agent is 7.0, the major the fleet runs, so the staged `zabbix_agentd -T` check really
+#    runs here: Debian 12's 6.0 agent has no -T and skips it, which hid a TLS config the
+#    7.0 parser refuses (ServerActive without TLSConnect, found on a live host);
 #  - agent-ubuntu2404-repo: Ubuntu 24.04 with the official repository on: the key
 #    checksum, the sources file and apt accepting the repository's signature are
 #    proven; the install then stops (no arm64 package) and the scenario expects that;
@@ -17,6 +21,17 @@ driver:
 platforms:
   - name: agent-debian12
     image: geerlingguy/docker-debian12-ansible:latest
+    pre_build_image: true
+    privileged: true
+    command: /lib/systemd/systemd
+    cgroupns_mode: host
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    tmpfs:
+      - /run
+      - /tmp
+  - name: agent-debian13
+    image: geerlingguy/docker-debian13-ansible:latest
     pre_build_image: true
     privileged: true
     command: /lib/systemd/systemd

@@ -209,9 +209,8 @@ module "hpelvisor_sensor_debian12_vm" {
 # before this change: stopped, unprotected, no HA resource references it.
 #
 # Note for the out-of-band tunnel cleanup: the live "pelican" tunnel
-# (fb930ed4-d342-4c17-a399-42b59b4c84d1) also routes node.ddlns.net (an
-# unrelated, in-scope-elsewhere host) - do not delete that tunnel object
-# outright, only remove its pelican.ddlns.net ingress rule.
+# also routes another unrelated, in-scope-elsewhere host - do not delete
+# that tunnel object outright, only remove its pelican ingress rule.
 removed {
   from = module.hpelvisor_pelican_game_vm.proxmox_virtual_environment_vm.this
 
@@ -480,8 +479,7 @@ module "hpelvisor_prod_k3s_master_vm" {
 # Live Proxmox state confirmed via the proxmox-hpelvisor MCP (read-only)
 # before this change: stopped, unprotected, no HA resource references it.
 # Unlike "pelican" (module.hpelvisor_pelican_game_vm, above), the "amp"
-# tunnel (995b54c4-422b-40ba-acd2-c9e5274f7797)
-# is confirmed single-purpose (only amp.ddlns.net) - safe to delete
+# tunnel is confirmed single-purpose - safe to delete
 # outright in the out-of-band tunnel cleanup once this VM is confirmed gone.
 removed {
   from = module.hpelvisor_amp_game_vm.proxmox_virtual_environment_vm.this

@@ -68,6 +68,7 @@
               - {name: dup-a, ip: 10.99.0.9, site: ddlns_lgu}
               - {name: dup-b, ip: 10.99.0.9, site: ddlns_lgu}
             zabbix_hosts_renames: {}
+            zabbix_hosts_new_psk: false
         - name: Not reached
           ansible.builtin.set_fact:
             duplicates_refused: false
@@ -233,4 +234,91 @@
           - tls_by_host['test-tls'].tls_connect == '2'
           - (tls_by_host['test-tls'].tags | selectattr('tag', 'equalto', 'tls_psk_generation') | map(attribute='value') | list) == ['1']
           - tls_by_host['test-tls'].tags | selectattr('tag', 'equalto', 'managed-by') | list | length == 1
+        quiet: true
+
+    # --- Phase 5: new records are born with PSK without any selection or flag ---------------
+    - name: A new host is born with PSK by default, with the selection path off
+      ansible.builtin.include_tasks: tls_run.yml
+      vars:
+        run:
+          name: born psk by default
+          enable: false
+          hosts: []
+          desired: "{{ tls_base_desired + [{'name': 'test-born', 'ip': '10.99.0.20', 'site': 'ddlns_lgu'}] }}"
+          watch: [test-born, test-c]
+
+    - name: It exists with PSK, the generation tag and the managed tag, and no existing host was flipped
+      ansible.builtin.assert:
+        that:
+          - tls_by_host['test-born'].tls_connect == '2'
+          - (tls_by_host['test-born'].tags | selectattr('tag', 'equalto', 'tls_psk_generation') | map(attribute='value') | list) == ['1']
+          - tls_by_host['test-born'].tags | selectattr('tag', 'equalto', 'managed-by') | list | length == 1
+          - tls_by_host['test-c'].tls_connect == '1'
+          - zabbix_hosts_tls_changed | length == 0
+        quiet: true
+
+    - name: Opting out creates a plain record
+      ansible.builtin.include_tasks: tls_run.yml
+      vars:
+        run:
+          name: opt out
+          enable: false
+          new_psk: false
+          hosts: []
+          desired: "{{ tls_base_desired + [{'name': 'test-plain', 'ip': '10.99.0.21', 'site': 'ddlns_lgu'}] }}"
+          watch: [test-plain]
+
+    - name: It exists, plain, with no generation tag
+      ansible.builtin.assert:
+        that:
+          - tls_by_host['test-plain'].tls_connect == '1'
+          - tls_by_host['test-plain'].tags | selectattr('tag', 'equalto', 'tls_psk_generation') | list | length == 0
+        quiet: true
+
+    - name: A run that creates nothing never needs the master
+      ansible.builtin.include_tasks: tls_run.yml
+      vars:
+        run:
+          name: nothing to create
+          enable: false
+          hosts: []
+          master: "SENTINEL-NOT-A-MASTER"
+          watch: [test-born]
+
+    - name: It passed, and the existing record is as it was
+      ansible.builtin.assert:
+        that: tls_by_host['test-born'].tls_connect == '2'
+        quiet: true
+
+    - name: A malformed master with a host to create is refused and nothing is created
+      ansible.builtin.include_tasks: tls_run.yml
+      vars:
+        run:
+          name: born psk bad master
+          enable: false
+          hosts: []
+          master: "SENTINEL-NOT-A-MASTER"
+          refuse: "64 lowercase hex"
+          desired: "{{ tls_base_desired + [{'name': 'test-refused', 'ip': '10.99.0.22', 'site': 'ddlns_lgu'}] }}"
+          watch: [test-refused]
+
+    - name: The refused host was not created
+      ansible.builtin.assert:
+        that: "'test-refused' not in tls_by_host"
+        quiet: true
+
+    - name: Check mode plans a born-with-PSK host and writes nothing
+      ansible.builtin.include_tasks: tls_run.yml
+      vars:
+        run:
+          name: born psk check mode
+          enable: false
+          hosts: []
+          check: true
+          desired: "{{ tls_base_desired + [{'name': 'test-checked', 'ip': '10.99.0.23', 'site': 'ddlns_lgu'}] }}"
+          watch: [test-checked]
+
+    - name: Nothing was created by the check run
+      ansible.builtin.assert:
+        that: "'test-checked' not in tls_by_host"
         quiet: true
