@@ -12,7 +12,7 @@ terraform {
       # Pinned to the live instance's minor (chart authentik 2026.8.x); the
       # provider versions track Authentik releases and a mismatched minor can
       # misread the API schema. Renovate owns bumps.
-      version = ">= 2026.8.0, < 2026.9.0"
+      version = "< 2026.12.0"
     }
 
     onepassword = {
