@@ -47,14 +47,29 @@
 
 # `psk` removes plain access, so it must never be applied to a host that could lose its
 # poller. serial and any_errors_fatal cannot read group_vars (play keywords are templated
-# before host vars exist), so the one-host-at-a-time rule is enforced here: a site file may
-# say `psk`, but only a run with -e zabbix_agent_serial=1 gets past this task.
-- name: Refuse psk unless the run is one host at a time
+# before host vars exist), so the one-host-at-a-time rule is enforced here. A batch of more
+# than one host is allowed only for a host that needs no TLS change: its current config
+# already says `TLSAccept=psk` with exactly the identity this run would write. The identity
+# carries the key generation and a hash of the master, so a rotation (new generation or new
+# master) and a host moving to psk still have to run one at a time (-e zabbix_agent_serial=1),
+# while a routine run over hosts that are already psk-only is a no-op.
+- name: Work out whether this host already runs exactly the psk config this run would write
+  ansible.builtin.set_fact:
+    zabbix_agent_tls_already_target: >-
+      {{ (zabbix_agent_current_conf.content | default('') | b64decode).splitlines()
+         is superset(['TLSAccept=psk', 'TLSPSKIdentity=' ~ zabbix_agent_tls_identity]) }}
+  vars:
+    zabbix_tls_name: "{{ inventory_hostname }}"
+  no_log: true
+  when: zabbix_agent_tls_mode == 'psk'
+
+- name: Refuse psk unless the run is one host at a time or this host needs no change
   ansible.builtin.assert:
-    that: ansible_play_batch | length == 1
+    that: ansible_play_batch | length == 1 or zabbix_agent_tls_already_target | bool
     fail_msg: >-
-      zabbix_agent_tls_mode=psk needs a serial run: add -e zabbix_agent_serial=1
-      (this batch has {{ ansible_play_batch | length }} hosts). Nothing was changed.
+      zabbix_agent_tls_mode=psk needs a serial run unless the host already runs this psk
+      config: add -e zabbix_agent_serial=1 (this batch has {{ ansible_play_batch | length }}
+      hosts and {{ inventory_hostname }} would change). Nothing was changed.
     quiet: true
   when: zabbix_agent_tls_mode == 'psk'
 

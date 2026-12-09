@@ -81,14 +81,20 @@ zabbix_agent_server_active: []
 zabbix_agent_refresh_active_checks: 120
 
 # --- TLS-PSK (CODE-124 step 1) ----------------------------------------------------
-# off   : no TLS lines in the config, byte-identical to the pre-PSK config (default).
+# off   : no TLS lines in the config, byte-identical to the pre-PSK config.
 # mixed : TLSAccept=unencrypted,psk - plain and PSK polls both answered (migration).
-# psk   : TLSAccept=psk - plain polls refused. Guarded: see tasks/tls.yml.
-# Never set a non-off value here or in any one committed global place: set it per site in
-# a PLAINTEXT group_vars/sites_<slug>.yml, or with -e from a workstation (canary).
-# AWX job templates take no extra vars of their own, so a global value would reach every
-# host the next AWX run touches (including the full-run templates).
-zabbix_agent_tls_mode: "off"
+# psk   : TLSAccept=psk - plain polls refused (default, CODE-124 Phase 5). Guarded: see
+#         tasks/tls_prepare.yml.
+# The default is `psk` because every managed host is already psk-only. A run that does
+# not name a mode therefore keeps them as they are; with the old default `off`, such a
+# run (an AWX job, a workstation run for an unrelated change) would have stripped the TLS
+# lines and the key from hosts whose Zabbix record still says PSK, and turned them red.
+# `psk` is also the safe failure: the guard refuses a host whose Zabbix record is not
+# already PSK with the current key generation, and refuses a batch unless every host in it
+# already runs exactly this psk config (see tasks/tls_prepare.yml), so nothing is changed.
+# To move a host in the other direction, or to migrate a new one, pass the mode with -e
+# from a workstation, one host at a time (-e zabbix_agent_serial=1), as the runbook says.
+zabbix_agent_tls_mode: "psk"
 # The key generation (zabbix_agent_tls_generation) is in vars/tls_derivation.yml, the one
 # file both this role and zabbix-hosts read; -e overrides it for a one-host rotation.
 zabbix_agent_tls_psk_file: /etc/zabbix/zabbix_agentd.psk
