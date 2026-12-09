@@ -9,7 +9,7 @@ spec:
   chart:
     spec:
       chart: teleport-kube-agent
-      version: ">=17.0.0"
+      version: ">=17.0.0 < 19.x.x"
       sourceRef:
         kind: HelmRepository
         name: teleport-charts
