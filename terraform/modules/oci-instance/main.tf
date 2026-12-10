@@ -1,4 +1,5 @@
 resource "oci_core_instance" "this" {
+  # checkov:skip=CKV_OCI_4:Enabling in-transit boot-volume encryption is ForceNew on existing OCI instances (prevent_destroy = true).
   display_name        = var.display_name
   compartment_id      = var.compartment_id
   availability_domain = var.availability_domain
