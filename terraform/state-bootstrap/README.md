@@ -155,5 +155,12 @@ environment can assume any stack's role. Narrow it to workflow files:
   `iam:DeleteOpenIDConnectProvider`.
 - **No object lock, MFA delete or cross-region copy.** Recovery is versioning
   plus rebuilding by `import {}`.
+- **Checkov skips.** Six findings are skipped inline (`#checkov:skip=...` with a
+  reason) in `bucket.tf` and `kms.tf`: access logging, cross-region replication
+  and event notifications on the bucket, and three false positives on the root
+  statement of the key policy. `main` requires every review thread resolved, and
+  Checkov posts one per finding, so an unresolved alert blocks the merge. Review
+  a skip when the matching follow-up above (CloudTrail data events, replication)
+  is built.
 - The bucket, KMS key and OIDC provider have `prevent_destroy`. Never remove
   them with `removed { lifecycle { destroy = true } }`, which bypasses it.

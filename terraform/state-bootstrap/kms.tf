@@ -7,6 +7,10 @@ data "aws_caller_identity" "current" {}
 # named principals is a follow-up that needs a tested break-glass path first,
 # because a wrong key policy can make every stack's state unreadable.
 data "aws_iam_policy_document" "kms" {
+  #checkov:skip=CKV_AWS_356:In a KMS key policy resources = ["*"] means this key itself, it cannot name another resource.
+  #checkov:skip=CKV_AWS_109:Standard AWS default key policy: the account root delegates to IAM, which is what keeps the key administrable.
+  #checkov:skip=CKV_AWS_111:Same as CKV_AWS_109, the root statement is the default key policy.
+
   statement {
     sid       = "EnableIAMPolicies"
     actions   = ["kms:*"]

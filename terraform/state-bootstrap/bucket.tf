@@ -1,4 +1,8 @@
 resource "aws_s3_bucket" "state" {
+  #checkov:skip=CKV_AWS_18:Per-stack read auditing needs CloudTrail S3 data events, not server access logs into a second bucket (README, Known limits).
+  #checkov:skip=CKV_AWS_144:Accepted: recovery is versioning plus rebuilding by import {}; no second-region copy of state (README, Known limits).
+  #checkov:skip=CKV2_AWS_62:Not applicable: nothing consumes events from the state bucket.
+
   bucket = var.state_bucket_name
 
   # Losing this bucket loses every stack's state.
