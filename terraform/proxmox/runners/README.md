@@ -36,10 +36,24 @@ terraform apply
 Pick VM IDs and names that do not collide with the old runners. The plan must show only
 additions. Anything else means the wrong state or tfvars: stop.
 
-First apply caveat: no VM in this repo has been created from a cloud image through the
-module before (all were adopted). The provider imports the image over SSH (the `ssh` block),
-and `disk.file_id` is create-only. If the first VM fails halfway, delete the half-created VM
-in Proxmox and re-apply instead of editing around it.
+First apply caveat: no VM in this repo has been created from a cloud image through the module
+before (all were adopted). The provider creates the VM through the API, then imports the image
+into its boot disk **over SSH** (the `ssh` block). If that SSH step fails, the apply errors
+after `qmcreate` and leaves an EMPTY VM: no `scsi0` disk, so nothing boots and cloud-init has
+nothing to run on (the cloud-init drive and its settings look fine in Proxmox, which is
+misleading). Check `qm config <vmid>` for a `scsi0` line. A host that Terraform reaches over
+a VPN or overlay address usually fails here, because the provider uses the address the node
+reports for itself. Set the overrides in the gitignored `runners.auto.tfvars`:
+
+```hcl
+gen8_ssh_address  = "<address reachable from this workstation>"
+gen8_api_endpoint = "https://<same address>:8006"   # only if the API address differs too
+# psp_ssh_address / psp_api_endpoint work the same way
+```
+
+Recovery from an empty VM: stop and delete it in Proxmox (it has no disk and no data; tick
+"destroy unreferenced disks"), do not use `terraform destroy` (the module sets
+`prevent_destroy`), then re-run `terraform plan`: the missing VM shows as a plain addition.
 
 ## After the VMs are up (not in Terraform)
 
