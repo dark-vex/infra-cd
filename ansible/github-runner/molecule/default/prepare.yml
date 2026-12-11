@@ -1,0 +1,61 @@
+---
+# What an old hand-made runner host looks like: the runner user already exists with sudo
+# and docker, and a job left Terraform credentials in its home. The role must remove the
+# privileges (terraform profile) and the credential files (both profiles).
+- name: Prepare
+  hosts: all:!runner-fresh
+  become: true
+  gather_facts: false
+  vars_files:
+    - ../../vars/main.yml
+  tasks:
+    - name: Install sudo for the prepared account
+      ansible.builtin.apt:
+        name: sudo
+        state: present
+        update_cache: true
+
+    - name: Create the groups the old account was in
+      ansible.builtin.group:
+        name: "{{ item }}"
+        system: true
+      loop:
+        - docker
+        - sudo
+
+    - name: Create the old runner account with sudo and docker
+      ansible.builtin.user:
+        name: "{{ github_runner_user }}"
+        shell: /bin/bash
+        groups: [sudo, docker]
+        append: true
+        create_home: true
+
+    - name: Leave Terraform credentials where a job would
+      ansible.builtin.copy:
+        dest: "{{ item.path }}"
+        content: "{{ item.content }}"
+        owner: "{{ github_runner_user }}"
+        group: "{{ github_runner_user }}"
+        mode: "0644"
+      loop:
+        - path: "{{ github_runner_home }}/.terraformrc"
+          content: "credentials \"example.invalid\" {\n  token = \"not-a-real-token\"\n}\n"
+        - path: "{{ github_runner_home }}/not-a-credential.txt"
+          content: "must survive the cleanup\n"
+
+    - name: Create the Terraform credentials directory
+      ansible.builtin.file:
+        path: "{{ github_runner_home }}/.terraform.d"
+        state: directory
+        owner: "{{ github_runner_user }}"
+        group: "{{ github_runner_user }}"
+        mode: "0755"
+
+    - name: Leave the Terraform CLI credentials file
+      ansible.builtin.copy:
+        dest: "{{ github_runner_home }}/.terraform.d/credentials.tfrc.json"
+        content: "{\"credentials\": {\"example.invalid\": {\"token\": \"not-a-real-token\"}}}\n"
+        owner: "{{ github_runner_user }}"
+        group: "{{ github_runner_user }}"
+        mode: "0644"

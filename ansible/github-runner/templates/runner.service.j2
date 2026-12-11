@@ -1,0 +1,28 @@
+# {{ ansible_managed }}
+# Same shape as the unit the runner's own svc.sh writes, owned by root, with the job hook
+# and the profile's hardening added.
+[Unit]
+Description=GitHub Actions Runner ({{ github_runner_repo | replace('/', '.') }}.{{ github_runner_name }})
+After=network.target
+
+[Service]
+ExecStart={{ github_runner_dir }}/runsvc.sh
+User={{ github_runner_user }}
+WorkingDirectory={{ github_runner_dir }}
+KillMode=process
+KillSignal=SIGTERM
+TimeoutStopSec=5min
+Restart=always
+RestartSec=10
+# Before and after every job: delete credentials a job left behind.
+Environment=ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/lib/github-runner/job-hook.sh
+Environment=ACTIONS_RUNNER_HOOK_JOB_COMPLETED=/usr/local/lib/github-runner/job-hook.sh
+{% if github_runner_profile == 'terraform' %}
+# No sudo on this profile, so a job can never gain privileges; and files it creates are
+# private to the runner user.
+NoNewPrivileges=yes
+UMask=0077
+{% endif %}
+
+[Install]
+WantedBy=multi-user.target

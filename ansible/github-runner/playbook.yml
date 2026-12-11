@@ -1,0 +1,55 @@
+---
+# Builds a self-hosted GitHub Actions runner on a fresh Ubuntu 24.04 VM (CODE-135): a
+# dedicated user, the runner pinned and checksum-verified, a root-owned systemd unit with a
+# hook that deletes credentials around every job, and the registration. Replaces a
+# hand-made install that had no record, ran jobs as an admin user with passwordless sudo,
+# and kept an HCP token in a world-readable file. The VMs come from terraform/proxmox/runners/.
+#
+# Run once per host from the workstation, with an inline host list (the trailing comma),
+# so no address enters the repo.
+#
+# 1. Registration token (valid one hour, never stored, never put in a file):
+#      export GITHUB_RUNNER_TOKEN=$(gh api -X POST repos/dark-vex/infra-cd/actions/runners/registration-token --jq .token)
+# 2. Always dry-run first:
+#      ansible-playbook playbook.yml -i '<host>,' -u <login-user> -K \
+#        -e github_runner_name=<runner-name> -e github_runner_expected_hostname=<vm-hostname> \
+#        -e '{"github_runner_labels": ["<extra-label>"]}' --check --diff
+#    then the same without --check. -K asks for the sudo password of the login user.
+#    Run it between jobs: a changed unit restarts the runner and kills a running job.
+#
+# Mandatory on every run: github_runner_name (the name shown in GitHub) and
+# github_runner_expected_hostname (the role stops if the machine at the address has another
+# hostname, so a wrong address cannot configure the wrong host). A runner of the same name
+# that is already registered in GitHub is replaced (--replace); make sure the old VM or
+# service is stopped first, or the two fight over the same session.
+#
+# The profile (terraform by default, or e2e) is always registered as a label, and the other
+# profile's name is refused as a label. Workflows must ask for that label
+# (runs-on: [self-hosted, terraform]) or a job can land on the wrong kind of runner: the
+# role cannot do that for you.
+#   terraform: no sudo, no docker group, NoNewPrivileges, UMask 0077.
+#   e2e:       passwordless sudo and docker, for the validate-* workflows that install k3s
+#              on the host. Root on the host for every job: only on a VM that holds nothing
+#              else, never with Terraform or production credentials.
+#
+# What this does NOT give you: the runner stays a persistent host and the account that runs
+# jobs owns the runner's own directory, so a malicious job can still tamper with the runner
+# (and with the hook) for the jobs after it. The hook cleans up accidents; it is not a
+# boundary. The real fix is an ephemeral runner (one job, then a fresh host) or a read-only
+# runner install with automatic updates disabled; both are follow-ups, not part of this role.
+- name: Build the self-hosted runner
+  hosts: all
+  become: true
+  gather_facts: true
+
+  vars_files:
+    - vars/main.yml
+
+  vars:
+    # template src resolves relative to the playbook, not to the imported tasks file.
+    github_runner_templates_dir: "{{ playbook_dir }}/templates"
+    github_runner_registration_token: "{{ lookup('ansible.builtin.env', 'GITHUB_RUNNER_TOKEN') }}"
+
+  tasks:
+    - name: Run the runner tasks
+      ansible.builtin.import_tasks: tasks/main.yml
