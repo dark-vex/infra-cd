@@ -16,6 +16,15 @@ decrypted-file.key
 # CLAUDE.md's filesystem_mirror note.
 !terraform/hostbrr/.terraform.lock.hcl
 !terraform/backblaze/.terraform.lock.hcl
+# Every Terraform stack commits its lock file (HCP Terraform incident,
+# CODE-134): providers are pinned by checksum for linux_amd64 (CI) and
+# darwin_arm64 (local dev). Generated with
+#   terraform providers lock -platform=linux_amd64 -platform=darwin_arm64
+# Stack dirs are terraform/<stack>/ and terraform/<group>/<stack>/.
+!terraform/*/.terraform.lock.hcl
+!terraform/*/*/.terraform.lock.hcl
+# ...but terraform/proxmox/ itself is no longer a stack (split in #1243).
+terraform/proxmox/.terraform.lock.hcl
 
 # logs
 *.log
