@@ -80,3 +80,35 @@ variable "ubuntu_image_sha256" {
   type        = string
   default     = "04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94"
 }
+
+# Optional: where Terraform reaches each Proxmox host from THIS workstation, when that is not
+# the address the host reports for itself (a VPN or overlay address, for example). Values go
+# in the gitignored runners.auto.tfvars, never in the repo. The SSH address is what the
+# provider uses to import the cloud image into the VM's boot disk.
+variable "psp_ssh_address" {
+  description = "Address (no port) the provider uses to SSH to the PSP Proxmox host. Null = the provider's own lookup."
+  type        = string
+  default     = null
+  sensitive   = true
+}
+
+variable "gen8_ssh_address" {
+  description = "Address (no port) the provider uses to SSH to the gen8 Proxmox host. Null = the provider's own lookup."
+  type        = string
+  default     = null
+  sensitive   = true
+}
+
+variable "psp_api_endpoint" {
+  description = "API URL override for the PSP host (https://<address>:8006). Null = the hostname in 1Password."
+  type        = string
+  default     = null
+  sensitive   = true
+}
+
+variable "gen8_api_endpoint" {
+  description = "API URL override for the gen8 host (https://<address>:8006). Null = the hostname in 1Password."
+  type        = string
+  default     = null
+  sensitive   = true
+}
