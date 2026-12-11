@@ -1,0 +1,84 @@
+---
+# Three native-arch Ubuntu 24.04 systemd containers: the terraform profile, the e2e profile
+# and a fresh terraform host that prepare.yml leaves alone. The runner is unpacked and its
+# unit enabled, but never registered or started (there is no GitHub to register against), so
+# the scenario proves everything up to the registration: the user and its groups, the
+# sudoers rule, the checksum-verified download, that the unpacked runner starts (its native
+# libraries resolve), the job hook, the unit and the stray-credential cleanup. The
+# registration, a running service and a job are proven by the first real run.
+dependency:
+  name: galaxy
+driver:
+  name: docker
+platforms:
+  - name: runner-terraform
+    image: geerlingguy/docker-ubuntu2404-ansible:latest
+    pre_build_image: true
+    privileged: true
+    command: /lib/systemd/systemd
+    cgroupns_mode: host
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    tmpfs:
+      - /run
+      - /tmp
+  # Never touched by prepare.yml: the user, the home and the runner directory do not exist
+  # when the first --check runs, like on a brand-new VM.
+  - name: runner-fresh
+    image: geerlingguy/docker-ubuntu2404-ansible:latest
+    pre_build_image: true
+    privileged: true
+    command: /lib/systemd/systemd
+    cgroupns_mode: host
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    tmpfs:
+      - /run
+      - /tmp
+  - name: runner-e2e
+    image: geerlingguy/docker-ubuntu2404-ansible:latest
+    pre_build_image: true
+    privileged: true
+    command: /lib/systemd/systemd
+    cgroupns_mode: host
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    tmpfs:
+      - /run
+      - /tmp
+provisioner:
+  name: ansible
+  inventory:
+    group_vars:
+      all:
+        ansible_python_interpreter: auto_silent
+    host_vars:
+      runner-terraform:
+        github_runner_profile: terraform
+      runner-fresh:
+        github_runner_profile: terraform
+      runner-e2e:
+        github_runner_profile: e2e
+verifier:
+  name: ansible
+scenario:
+  test_sequence:
+    - dependency
+    - cleanup
+    - destroy
+    - syntax
+    - create
+    # Hand-made leftovers the role must clean up: stray Terraform credentials, an account
+    # with sudo and docker (what the old runners had).
+    - prepare
+    # A real --check, including on runner-fresh where nothing exists yet: the user, the
+    # directories and the unpack only simulate, so everything that depends on them must
+    # step aside instead of failing.
+    - check
+    - converge
+    - idempotence
+    # The refusals (side_effect.yml); nothing is left changed.
+    - side_effect
+    - verify
+    - cleanup
+    - destroy

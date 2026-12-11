@@ -1,0 +1,73 @@
+---
+# Defaults for the role. Loaded with vars_files from playbook.yml and from converge.yml:
+# this repo imports tasks/main.yml flat, so a defaults/main.yml would never load.
+
+github_runner_user: github-runner
+github_runner_home: "/home/{{ github_runner_user }}"
+github_runner_dir: "{{ github_runner_home }}/actions-runner"
+
+# terraform: no sudo, no docker group (the safe default, for Terraform jobs).
+# e2e:       passwordless sudo and the docker group, because the validate-* workflows
+#            install k3s on the host itself. That is root on the host for every job that
+#            runs there: use it only on a VM that holds nothing else.
+github_runner_profile: terraform
+
+# Repository the runner serves, and extra labels. self-hosted, Linux and the
+# architecture are always added by the runner itself.
+github_runner_repo: dark-vex/infra-cd
+github_runner_labels: []
+
+# Bump the version and BOTH checksums together (from the release notes of
+# https://github.com/actions/runner/releases, "SHA-256 Checksums"). Not tracked by
+# Renovate. The runner updates itself after the first start, so this pin only decides
+# what a freshly built host starts from.
+github_runner_version: "2.339.0"
+github_runner_sha256:
+  x64: f0838d46be1acab720e7d01fdb60ff7b3b5b6c763c3de9d045aadfcbbb4a1599
+  arm64: e129f0ffb318df105d5bfe077981e1e064fda500be5e9f115574f490d0e21429
+github_runner_arch_map:
+  x86_64: x64
+  aarch64: arm64
+
+github_runner_download_base: https://github.com/actions/runner/releases/download
+github_runner_archive: "actions-runner-linux-{{ github_runner_arch_map[ansible_facts['architecture']] }}-{{ github_runner_version }}.tar.gz"
+
+# acl: needed to become the unprivileged runner user from a non-root login. sudo: so the
+# role can prove what the runner user may do with it. The lib* packages are what the
+# runner's .NET runtime needs on Ubuntu 24.04 (ICU, OpenSSL, Kerberos, zlib): a minimal
+# cloud image does not ship them, and without them config.sh stops before registering.
+github_runner_packages:
+  - acl
+  - ca-certificates
+  - curl
+  - git
+  - gnupg
+  - jq
+  - libicu74
+  - libkrb5-3
+  - libssl3t64
+  - python3
+  - python3-venv
+  - sudo
+  - tar
+  - unzip
+  - zlib1g
+
+# false = install everything but do not register or start (Molecule, or a dry build).
+github_runner_register: true
+
+# Files the runner must never leave behind: credentials a job wrote into the runner user's
+# home. setup-terraform writes ~/.terraformrc (or the file named by TF_CLI_CONFIG_FILE, which
+# no workflow combines with a token today: keep it that way), terraform login writes
+# credentials.tfrc.json. The hook also removes any *.tfrc(.json) in ~/.terraform.d and
+# the plan/state files Terraform leaves in _work.
+github_runner_credential_files:
+  - "{{ github_runner_home }}/.terraformrc"
+  - "{{ github_runner_home }}/.terraform.d/credentials.tfrc.json"
+  - "{{ github_runner_home }}/.aws/credentials"
+  - "{{ github_runner_home }}/.kube/config"
+  - "{{ github_runner_home }}/.docker/config.json"
+
+# Name of the systemd unit the role writes. The 64-character cap on the runner name and
+# the repository pattern (letters, digits, dot, dash, underscore) keep it valid as is.
+github_runner_unit: "actions.runner.{{ github_runner_repo | replace('/', '-') }}.{{ github_runner_name | default('') }}.service"

@@ -1,0 +1,95 @@
+---
+# Every case below must be REFUSED by the role's own check, before it touches the host:
+# the same tasks run with one input wrong, and the failure message must be the role's.
+- name: Refusals
+  hosts: runner-terraform
+  become: true
+  gather_facts: true
+
+  vars_files:
+    - ../../vars/main.yml
+
+  vars:
+    base_name: runner-terraform
+    github_runner_templates_dir: "{{ playbook_dir }}/../../templates"
+
+  tasks:
+    - name: Run each refused case
+      ansible.builtin.include_tasks: tasks/refuse.yml
+      loop:
+        - name: a runner name with a space
+          vars: {github_runner_name: "bad name"}
+          expect: "Pass -e github_runner_name"
+        - name: an empty hostname guard
+          vars: {github_runner_expected_hostname: ""}
+          expect: "not the expected host"
+        - name: the wrong machine
+          vars: {github_runner_expected_hostname: some-other-host}
+          expect: "not the expected host"
+        - name: a label with a comma
+          vars: {github_runner_labels: ["a,b"]}
+          expect: "Pass -e github_runner_name"
+        - name: labels as one string
+          vars: {github_runner_labels: "a,b"}
+          expect: "Pass -e github_runner_name"
+        - name: labels that are not a list
+          vars: {github_runner_labels: 5}
+          expect: "Pass -e github_runner_name"
+        - name: the other profile's name as a label
+          vars: {github_runner_labels: ["e2e"]}
+          expect: "Pass -e github_runner_name"
+        - name: an unknown profile
+          vars: {github_runner_profile: root}
+          expect: "Pass -e github_runner_name"
+        - name: a repository with a path traversal
+          vars: {github_runner_repo: "../etc"}
+          expect: "Pass -e github_runner_name"
+        - name: root as the runner user
+          vars: {github_runner_user: root}
+          expect: "Pass -e github_runner_name"
+        - name: a runner user with a path in it
+          vars: {github_runner_user: "../x"}
+          expect: "Pass -e github_runner_name"
+      loop_control:
+        loop_var: case
+        label: "{{ case.name }}"
+
+    - name: Registration without a token is refused
+      ansible.builtin.include_tasks: tasks/refuse.yml
+      vars:
+        case:
+          name: registration without a token
+          vars:
+            github_runner_register: true
+            github_runner_registration_token: ""
+          expect: "No registration token"
+
+    # An existing registration of another runner must stop the role, not get a unit.
+    - name: Leave a registration of another runner
+      ansible.builtin.copy:
+        dest: "{{ github_runner_dir }}/.runner"
+        content: '{"agentName": "someone-else", "gitHubUrl": "https://github.com/dark-vex/infra-cd"}'
+        owner: "{{ github_runner_user }}"
+        group: "{{ github_runner_user }}"
+        mode: "0600"
+
+    - name: A registration of another runner name is refused
+      ansible.builtin.include_tasks: tasks/refuse.yml
+      vars:
+        case:
+          name: a registration of another runner name
+          vars: {}
+          expect: "belongs to another runner"
+
+    - name: A registration of another repository is refused
+      ansible.builtin.include_tasks: tasks/refuse.yml
+      vars:
+        case:
+          name: a registration of another repository
+          vars: {github_runner_repo: dark-vex/other}
+          expect: "belongs to another runner"
+
+    - name: Remove the fake registration
+      ansible.builtin.file:
+        path: "{{ github_runner_dir }}/.runner"
+        state: absent

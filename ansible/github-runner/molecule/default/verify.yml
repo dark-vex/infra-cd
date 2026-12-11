@@ -1,0 +1,256 @@
+---
+# The role's own playbook is not what converge.yml runs (it imports the tasks directly), so
+# check the real playbook still loads the variables, imports the tasks and takes the
+# registration token from the environment, never from a file or the repo.
+- name: Verify the real playbook wiring
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    playbook_text: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../../playbook.yml') }}"
+  tasks:
+    - name: The playbook loads vars/main.yml, imports the tasks and reads the token from the environment
+      ansible.builtin.assert:
+        that:
+          - "'vars/main.yml' in playbook_text"
+          - "'tasks/main.yml' in playbook_text"
+          - "'github_runner_templates_dir' in playbook_text"
+          - "'GITHUB_RUNNER_TOKEN' in playbook_text"
+          - "'lookup(' in playbook_text"
+
+- name: Verify the runner host
+  hosts: all
+  become: true
+  gather_facts: true
+  vars_files:
+    - ../../vars/main.yml
+  vars:
+    github_runner_name: "{{ inventory_hostname }}"
+    profile: "{{ hostvars[inventory_hostname]['github_runner_profile'] | default('terraform') }}"
+    arch: "{{ github_runner_arch_map[ansible_facts['architecture']] }}"
+    tarball: "/var/tmp/{{ github_runner_archive }}"
+    unit_path: "/etc/systemd/system/{{ github_runner_unit }}"
+  tasks:
+    - name: Read the account, its groups and the sudo rules
+      ansible.builtin.command: "{{ item }}"
+      loop:
+        - "id -nG {{ github_runner_user }}"
+        - "sudo -n -l -U {{ github_runner_user }}"
+      register: account
+      changed_when: false
+      failed_when: false
+
+    - name: Try sudo as the runner user
+      ansible.builtin.command: sudo -n true
+      become: true
+      become_user: "{{ github_runner_user }}"
+      register: sudo_try
+      changed_when: false
+      failed_when: false
+
+    - name: The terraform profile has no sudo and no docker group
+      ansible.builtin.assert:
+        that:
+          - "'sudo' not in account.results[0].stdout.split()"
+          - "'docker' not in account.results[0].stdout.split()"
+          - "'is not allowed to run sudo' in account.results[1].stdout"
+          - sudo_try.rc != 0
+      when: profile == 'terraform'
+
+    - name: The e2e profile has docker and passwordless sudo
+      ansible.builtin.assert:
+        that:
+          - "'docker' in account.results[0].stdout.split()"
+          - "'NOPASSWD' in account.results[1].stdout"
+          - sudo_try.rc == 0
+      when: profile == 'e2e'
+
+    - name: Look at the sudoers drop-in
+      ansible.builtin.stat:
+        path: /etc/sudoers.d/90-github-runner
+      register: sudoers_file
+
+    - name: The drop-in exists only on the e2e profile, with the right mode
+      ansible.builtin.assert:
+        that:
+          - sudoers_file.stat.exists == (profile == 'e2e')
+          - (profile != 'e2e') or (sudoers_file.stat.mode == '0440')
+          - (profile != 'e2e') or (sudoers_file.stat.pw_name == 'root')
+
+    - name: The sudoers drop-in is valid
+      ansible.builtin.command: /usr/sbin/visudo -cf /etc/sudoers.d/90-github-runner
+      changed_when: false
+      when: profile == 'e2e'
+
+    - name: Look at the home, the runner directory, the listener and the downloaded archive
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        checksum_algorithm: sha256
+      loop:
+        - "{{ github_runner_home }}"
+        - "{{ github_runner_dir }}"
+        - "{{ github_runner_dir }}/bin/Runner.Listener"
+        - "{{ github_runner_dir }}/config.sh"
+        - "{{ tarball }}"
+        - "{{ github_runner_dir }}/runsvc.sh"
+      register: paths
+
+    - name: The files exist, belong to the runner user and are not world-accessible
+      ansible.builtin.assert:
+        that:
+          - paths.results | map(attribute='stat.exists') | min
+          - paths.results[0].stat.mode == '0750'
+          - paths.results[1].stat.mode == '0750'
+          - paths.results[2].stat.pw_name == github_runner_user
+          - paths.results[3].stat.pw_name == github_runner_user
+          - paths.results[5].stat.pw_name == github_runner_user
+
+    - name: The archive is the pinned one
+      ansible.builtin.assert:
+        that: paths.results[4].stat.checksum == github_runner_sha256[arch]
+
+    # Proves the unpacked runner and its native libraries (ICU, OpenSSL, Kerberos) start
+    # on this OS, without any GitHub.
+    - name: The unpacked runner starts
+      ansible.builtin.command: "{{ github_runner_dir }}/bin/Runner.Listener --version"
+      become: true
+      become_user: "{{ github_runner_user }}"
+      register: listener_version
+      changed_when: false
+
+    - name: It reports the pinned version
+      ansible.builtin.assert:
+        that: github_runner_version in listener_version.stdout
+
+    - name: Nothing was registered
+      ansible.builtin.stat:
+        path: "{{ github_runner_dir }}/.runner"
+      register: registered
+      failed_when: registered.stat.exists
+
+    - name: Look at the job hook, the unit and the needrestart rule
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /usr/local/lib/github-runner/job-hook.sh
+        - "{{ unit_path }}"
+        - /etc/needrestart/conf.d/90-github-runner.conf
+        - "{{ github_runner_dir }}/.env"
+      register: files
+
+    - name: The hook and the unit are root-owned, and the job account cannot edit them
+      ansible.builtin.assert:
+        that:
+          - files.results[0].stat.pw_name == 'root'
+          - files.results[0].stat.mode == '0755'
+          - files.results[1].stat.pw_name == 'root'
+          - files.results[1].stat.mode == '0644'
+          - files.results[2].stat.exists
+          - not files.results[3].stat.exists
+
+    - name: Read the unit
+      ansible.builtin.slurp:
+        src: "{{ unit_path }}"
+      register: unit_raw
+
+    - name: The unit runs the runner as the runner user with the hook wired in
+      ansible.builtin.assert:
+        that:
+          - "'User=' ~ github_runner_user in (unit_raw.content | b64decode)"
+          - "'ExecStart=' ~ github_runner_dir ~ '/runsvc.sh' in (unit_raw.content | b64decode)"
+          - "'ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/lib/github-runner/job-hook.sh' in (unit_raw.content | b64decode)"
+          - "'ACTIONS_RUNNER_HOOK_JOB_COMPLETED=/usr/local/lib/github-runner/job-hook.sh' in (unit_raw.content | b64decode)"
+          - ('NoNewPrivileges=yes' in (unit_raw.content | b64decode)) == (profile == 'terraform')
+          - ('UMask=0077' in (unit_raw.content | b64decode)) == (profile == 'terraform')
+
+    - name: Read the unit's state
+      ansible.builtin.systemd:
+        name: "{{ github_runner_unit }}"
+      register: unit_state
+
+    - name: The unit is enabled and not running (there is no registration)
+      ansible.builtin.assert:
+        that:
+          - unit_state.status.UnitFileState == 'enabled'
+          - unit_state.status.ActiveState != 'active'
+
+    - name: Look at what the cleanup should have removed and what it must keep
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop: "{{ github_runner_credential_files + [github_runner_home ~ '/not-a-credential.txt'] }}"
+      register: leftovers
+
+    - name: The credential files are gone
+      ansible.builtin.assert:
+        that: not (leftovers.results[:-1] | map(attribute='stat.exists') | max)
+
+    - name: The unrelated file survived (hosts that were prepared)
+      ansible.builtin.assert:
+        that: leftovers.results[-1].stat.exists
+      when: inventory_hostname != 'runner-fresh'
+
+    # The hook is what protects the NEXT job, so run it as the runner user the way the
+    # runner would, with fresh leftovers in place: the credential files, a tfrc file, a saved
+    # plan and an errored state in the workspace. An unrelated file must survive.
+    - name: Make the directories the leftovers live in
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: "{{ github_runner_user }}"
+        group: "{{ github_runner_user }}"
+        mode: "0755"
+      loop:
+        - "{{ github_runner_home }}/.terraform.d"
+        - "{{ github_runner_home }}/.aws"
+        - "{{ github_runner_home }}/.kube"
+        - "{{ github_runner_home }}/.docker"
+        - "{{ github_runner_dir }}/_work/stack"
+
+    - name: Leave leftovers a job would
+      ansible.builtin.copy:
+        dest: "{{ item }}"
+        content: "x\n"
+        owner: "{{ github_runner_user }}"
+        group: "{{ github_runner_user }}"
+        mode: "0644"
+      loop: "{{ github_runner_credential_files + extra_leftovers + [keep_file] }}"
+      vars:
+        extra_leftovers:
+          - "{{ github_runner_home }}/.terraform.d/other.tfrc"
+          - "{{ github_runner_home }}/.terraform.d/other.tfrc.json"
+          - "{{ github_runner_dir }}/_work/stack/drift.tfplan"
+          - "{{ github_runner_dir }}/_work/stack/errored.tfstate"
+        keep_file: "{{ github_runner_dir }}/_work/stack/main.tf"
+
+    - name: Run the hook as the runner user
+      ansible.builtin.command: /usr/local/lib/github-runner/job-hook.sh
+      become: true
+      become_user: "{{ github_runner_user }}"
+      changed_when: false
+
+    - name: Look at the leftovers after the hook
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop: "{{ github_runner_credential_files + extra_leftovers + [keep_file] }}"
+      register: after_hook
+      vars:
+        extra_leftovers:
+          - "{{ github_runner_home }}/.terraform.d/other.tfrc"
+          - "{{ github_runner_home }}/.terraform.d/other.tfrc.json"
+          - "{{ github_runner_dir }}/_work/stack/drift.tfplan"
+          - "{{ github_runner_dir }}/_work/stack/errored.tfstate"
+        keep_file: "{{ github_runner_dir }}/_work/stack/main.tf"
+
+    - name: The hook removed every leftover and kept the unrelated file
+      ansible.builtin.assert:
+        that:
+          - not (after_hook.results[:-1] | map(attribute='stat.exists') | max)
+          - after_hook.results[-1].stat.exists
+
+    - name: The hook is harmless when there is nothing to remove
+      ansible.builtin.command: /usr/local/lib/github-runner/job-hook.sh
+      become: true
+      become_user: "{{ github_runner_user }}"
+      register: hook_again
+      changed_when: false
+      failed_when: hook_again.rc != 0 or hook_again.stdout != ''

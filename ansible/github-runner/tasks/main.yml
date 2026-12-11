@@ -1,0 +1,369 @@
+---
+# Builds a self-hosted GitHub Actions runner (CODE-135). See playbook.yml for how to run it.
+# Tested on Ubuntu 24.04 only (x86_64 and aarch64), with systemd.
+- name: Refuse an unsupported system
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['distribution'] == 'Ubuntu'
+      - ansible_facts['distribution_version'] == '24.04'
+      - ansible_facts['service_mgr'] == 'systemd'
+      - ansible_facts['architecture'] in github_runner_arch_map
+    fail_msg: >-
+      {{ inventory_hostname }} must be Ubuntu 24.04 with systemd on x86_64 or aarch64 (the
+      only combination this role is tested on); nothing was changed.
+
+# A comma in a label would silently register an extra label, so labels are checked one by one.
+# The profile is always registered as a label, and the other profile's name is refused: the
+# labels are what routes a job to the right kind of runner.
+- name: Refuse missing or malformed inputs
+  ansible.builtin.assert:
+    that:
+      - github_runner_name is defined
+      - github_runner_name is match('^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
+      - github_runner_expected_hostname is defined
+      - github_runner_profile in ['terraform', 'e2e']
+      - github_runner_repo is match('^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]+$')
+      - github_runner_repo.split('/')[1] not in ['.', '..']
+      - github_runner_user is match('^[a-z_][a-z0-9_-]{0,31}$')
+      - github_runner_user != 'root'
+      - github_runner_user != (ansible_user | default(''))
+      - github_runner_labels is sequence
+      - github_runner_labels is not string
+      - (github_runner_labels | reject('match', '^[A-Za-z0-9._-]+$') | list | length) == 0
+      - (['terraform', 'e2e'] | difference([github_runner_profile]) | intersect(github_runner_labels) | length) == 0
+    fail_msg: >-
+      Pass -e github_runner_name=<name> and -e github_runner_expected_hostname=<hostname>;
+      github_runner_profile must be terraform or e2e, github_runner_repo owner/repo,
+      github_runner_user a plain unprivileged account name (never root or the login user),
+      and github_runner_labels a list of letters, digits, dot, dash or underscore only that
+      does not name the other profile. Nothing was changed.
+
+# The address comes from the command line, so a typo would configure another machine.
+- name: Refuse a machine that is not the expected one
+  ansible.builtin.assert:
+    that: (ansible_facts['hostname'] | lower) == (github_runner_expected_hostname | lower)
+    fail_msg: >-
+      The machine at the given address is named {{ ansible_facts['hostname'] }}, not the
+      expected host. Check the address; nothing was changed.
+
+- name: Look for an existing registration
+  ansible.builtin.stat:
+    path: "{{ github_runner_dir }}/.runner"
+  register: github_runner_registered
+
+# config.sh refuses to run over an existing registration and svc.sh-style tooling would
+# act on the stored settings, so a rerun with another name or repository must stop here
+# instead of installing a unit for a runner that is not the registered one.
+- name: Read the existing registration
+  ansible.builtin.slurp:
+    src: "{{ github_runner_dir }}/.runner"
+  register: github_runner_existing_raw
+  no_log: true
+  when: github_runner_registered.stat.exists
+
+- name: Parse the existing registration
+  ansible.builtin.set_fact:
+    github_runner_existing: "{{ github_runner_existing_raw.content | b64decode | replace('\ufeff', '') | from_json }}"
+  no_log: true
+  when: github_runner_registered.stat.exists
+
+- name: Refuse a registration that is not the requested runner
+  ansible.builtin.assert:
+    that:
+      - github_runner_existing.agentName == github_runner_name
+      - github_runner_existing.gitHubUrl is match(github_runner_url_pattern)
+    fail_msg: >-
+      {{ github_runner_dir }}/.runner belongs to another runner name or repository than the
+      one requested. Remove that runner (and the registration) first or pass the matching
+      -e github_runner_name / github_runner_repo; nothing was changed.
+  vars:
+    github_runner_url_pattern: "^https://github\\.com/{{ github_runner_repo | regex_escape }}/?$"
+  when: github_runner_registered.stat.exists
+
+# The token lives for one hour and is read from the environment, never from a file. It is
+# checked up front so a missing token stops the run before anything is installed.
+- name: Refuse to register without a token
+  ansible.builtin.assert:
+    that: (github_runner_registration_token | default('', true) | length) > 0
+    fail_msg: >-
+      No registration token. export GITHUB_RUNNER_TOKEN=$(gh api -X POST
+      repos/{{ github_runner_repo }}/actions/runners/registration-token --jq .token)
+      and run again; nothing was changed.
+  when:
+    - github_runner_register
+    - not github_runner_registered.stat.exists
+    - not ansible_check_mode
+
+- name: Warn about the e2e profile
+  ansible.builtin.debug:
+    msg: >-
+      The e2e profile gives every job on this host root (passwordless sudo and docker).
+      Use it only on a VM that holds nothing else, and give it no Terraform or production
+      credentials.
+  when: github_runner_profile == 'e2e'
+
+# acl: Ansible needs it to become the unprivileged runner user from a non-root login.
+# sudo: always present so the role can prove what the runner user may do with it.
+# --check cannot refresh the index itself, and a fresh image has none, so every package
+# would look unavailable: refresh it for real (this changes nothing the role manages).
+- name: Refresh the apt index
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+  check_mode: false
+  changed_when: false
+
+- name: Install the packages
+  ansible.builtin.apt:
+    name: "{{ github_runner_packages + (['docker.io'] if github_runner_profile == 'e2e' else []) }}"
+    state: present
+
+# GitHub's recommendation: needrestart would otherwise restart the runner in the middle of
+# a job after a package transaction.
+- name: Make sure needrestart's drop-in directory exists
+  ansible.builtin.file:
+    path: /etc/needrestart/conf.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Keep needrestart away from the runner service
+  ansible.builtin.copy:
+    dest: /etc/needrestart/conf.d/90-github-runner.conf
+    content: |
+      # Managed by ansible/github-runner: never restart a runner service in the middle of a job.
+      $nrconf{override_rc}{qr(^actions\.runner\..+\.service$)} = 0;
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Make sure the docker group exists (e2e profile)
+  ansible.builtin.group:
+    name: docker
+    system: true
+  when: github_runner_profile == 'e2e'
+
+# groups with append false REPLACES the secondary groups: on the terraform profile that
+# also removes sudo, adm, docker and anything else an older hand-made account had.
+- name: Create the runner user
+  ansible.builtin.user:
+    name: "{{ github_runner_user }}"
+    shell: /bin/bash
+    home: "{{ github_runner_home }}"
+    create_home: true
+    groups: "{{ ['docker'] if github_runner_profile == 'e2e' else [] }}"
+    append: false
+    password_lock: true
+
+# In --check on a fresh host the user is only simulated, and the file module resolves the
+# owner for real: everything that names the user must step aside until it exists.
+- name: Look the runner user up
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ github_runner_user }}"
+    fail_key: false
+
+- name: Remember whether the runner user exists
+  ansible.builtin.set_fact:
+    github_runner_account_ready: "{{ (ansible_facts['getent_passwd'] | default({})).get(github_runner_user) is not none }}"
+
+- name: Keep the home directory private
+  ansible.builtin.file:
+    path: "{{ github_runner_home }}"
+    state: directory
+    owner: "{{ github_runner_user }}"
+    group: "{{ github_runner_user }}"
+    mode: "0750"
+  when: github_runner_account_ready
+
+- name: Grant passwordless sudo (e2e profile only)
+  ansible.builtin.copy:
+    dest: /etc/sudoers.d/90-github-runner
+    content: "{{ github_runner_user }} ALL=(ALL) NOPASSWD:ALL\n"
+    owner: root
+    group: root
+    mode: "0440"
+    validate: /usr/sbin/visudo -cf %s
+  when: github_runner_profile == 'e2e'
+
+- name: Make sure the runner user has no sudo rule of its own (terraform profile)
+  ansible.builtin.file:
+    path: /etc/sudoers.d/90-github-runner
+    state: absent
+  when: github_runner_profile == 'terraform'
+
+# The role only removes its own drop-in; another sudoers file (a cloud-init user rule, a
+# hand-made line) could still name the account, so ask sudo what the account may really do.
+# Not in --check: the group removal above is only simulated there, so the answer would be stale.
+- name: Ask sudo what the runner user may do (terraform profile)
+  ansible.builtin.command: "sudo -n -l -U {{ github_runner_user }}"
+  register: github_runner_sudo_rules
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when:
+    - github_runner_profile == 'terraform'
+    - github_runner_account_ready
+    - not ansible_check_mode
+
+- name: Refuse a runner user that still has sudo (terraform profile)
+  ansible.builtin.assert:
+    that: "'is not allowed to run sudo' in github_runner_sudo_rules.stdout"
+    fail_msg: >-
+      {{ github_runner_user }} can still run sudo through a rule outside this role
+      (/etc/sudoers or another file in /etc/sudoers.d). Remove it; the terraform profile
+      means no sudo.
+  when:
+    - github_runner_profile == 'terraform'
+    - github_runner_account_ready
+    - not ansible_check_mode
+
+- name: Pick the runner build for this architecture
+  ansible.builtin.set_fact:
+    github_runner_arch: "{{ github_runner_arch_map[ansible_facts['architecture']] }}"
+
+- name: Look for an installed runner
+  ansible.builtin.stat:
+    path: "{{ github_runner_dir }}/bin/Runner.Listener"
+  register: github_runner_listener
+
+# Only a fresh build is downloaded and unpacked: the runner updates itself afterwards, and
+# overwriting a running, self-updated runner with the pinned older one would downgrade it.
+- name: Download the runner (checksum-verified)
+  ansible.builtin.get_url:
+    url: "{{ github_runner_download_base }}/v{{ github_runner_version }}/{{ github_runner_archive }}"
+    dest: "/var/tmp/{{ github_runner_archive }}"
+    checksum: "sha256:{{ github_runner_sha256[github_runner_arch] }}"
+    owner: root
+    group: root
+    mode: "0644"
+  when: not github_runner_listener.stat.exists
+
+- name: Create the runner directory
+  ansible.builtin.file:
+    path: "{{ github_runner_dir }}"
+    state: directory
+    owner: "{{ github_runner_user }}"
+    group: "{{ github_runner_user }}"
+    mode: "0750"
+  when: github_runner_account_ready
+
+# --no-overwrite-dir: the archive's own "." entry would otherwise reset the mode of the
+# directory created above (the cause of a changed task on every second run).
+- name: Unpack the runner
+  ansible.builtin.unarchive:
+    src: "/var/tmp/{{ github_runner_archive }}"
+    dest: "{{ github_runner_dir }}"
+    remote_src: true
+    owner: "{{ github_runner_user }}"
+    group: "{{ github_runner_user }}"
+    extra_opts:
+      - --no-overwrite-dir
+  when:
+    - not github_runner_listener.stat.exists
+    - not ansible_check_mode
+
+- name: Create the directory for the job hook
+  ansible.builtin.file:
+    path: /usr/local/lib/github-runner
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# Owned by root so the account running jobs cannot edit the script. It is a cleanup for
+# accidents, not a boundary against a malicious job (see the playbook header).
+- name: Install the job hook that deletes credentials and secret-bearing leftovers
+  ansible.builtin.template:
+    src: "{{ github_runner_templates_dir }}/job-hook.sh.j2"
+    dest: /usr/local/lib/github-runner/job-hook.sh
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Remove credentials left in the runner user's home
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: "{{ github_runner_credential_files }}"
+
+# runsvc.sh is what the service executes. The runner's own svc.sh copies it exactly like
+# this; the role does not run svc.sh, which is owned by the runner user and would execute
+# as root.
+- name: Install runsvc.sh next to the runner
+  ansible.builtin.copy:
+    src: "{{ github_runner_dir }}/bin/runsvc.sh"
+    dest: "{{ github_runner_dir }}/runsvc.sh"
+    remote_src: true
+    owner: "{{ github_runner_user }}"
+    group: "{{ github_runner_user }}"
+    mode: "0755"
+  when:
+    - not ansible_check_mode
+    - github_runner_account_ready
+
+- name: Register the runner
+  ansible.builtin.command:
+    argv: "{{ ['./config.sh', '--unattended', '--url', 'https://github.com/' ~ github_runner_repo,
+               '--name', github_runner_name, '--labels', ([github_runner_profile] + github_runner_labels) | join(','),
+               '--work', '_work', '--replace'] }}"
+    chdir: "{{ github_runner_dir }}"
+    creates: "{{ github_runner_dir }}/.runner"
+  environment:
+    # The runner reads every option from ACTIONS_RUNNER_INPUT_<NAME> and masks the secret
+    # ones: unlike --token, this is not visible in the process list.
+    ACTIONS_RUNNER_INPUT_TOKEN: "{{ github_runner_registration_token }}"
+  become: true
+  become_user: "{{ github_runner_user }}"
+  no_log: true
+  when:
+    - github_runner_register
+    - not github_runner_registered.stat.exists
+    - not ansible_check_mode
+
+- name: Look for the registration again
+  ansible.builtin.stat:
+    path: "{{ github_runner_dir }}/.runner"
+  register: github_runner_registered_now
+
+# The runner writes these group-readable; they hold the credentials of the registration.
+- name: Restrict the registration files
+  ansible.builtin.file:
+    path: "{{ github_runner_dir }}/{{ item }}"
+    owner: "{{ github_runner_user }}"
+    group: "{{ github_runner_user }}"
+    mode: "0600"
+  loop:
+    - .runner
+    - .credentials
+    - .credentials_rsaparams
+  when: github_runner_registered_now.stat.exists
+
+# The unit is written by the role, owned by root, with the hook and the hardening in it.
+# It does not need a registration to exist: it is enabled now and started once registered.
+- name: Install the systemd unit
+  ansible.builtin.template:
+    src: "{{ github_runner_templates_dir }}/runner.service.j2"
+    dest: "/etc/systemd/system/{{ github_runner_unit }}"
+    owner: root
+    group: root
+    mode: "0644"
+  register: github_runner_unit_file
+
+# A restart kills a job that is running, so run the role between jobs.
+- name: Enable the runner service
+  ansible.builtin.systemd:
+    name: "{{ github_runner_unit }}"
+    enabled: true
+    daemon_reload: true
+  when: not ansible_check_mode
+
+- name: Start the runner service
+  ansible.builtin.systemd:
+    name: "{{ github_runner_unit }}"
+    state: "{{ 'restarted' if github_runner_unit_file is changed else 'started' }}"
+  when:
+    - github_runner_register
+    - github_runner_registered_now.stat.exists
+    - not ansible_check_mode

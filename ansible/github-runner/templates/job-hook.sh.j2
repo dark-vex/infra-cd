@@ -1,0 +1,15 @@
+#!/bin/sh
+# {{ ansible_managed }}
+# Runs before and after every job (ACTIONS_RUNNER_HOOK_JOB_STARTED / _COMPLETED). Removes
+# credentials a job wrote into the runner user's home, and the files Terraform leaves in the
+# workspace that hold state (a saved plan embeds the prior state). Owned by root: a job
+# cannot edit it. It is a cleanup for accidents, NOT a boundary against a malicious job:
+# the runner's own directory is writable by the account that runs jobs.
+# Never prints a file's content. Always exits 0, because a failing STARTED hook fails the job.
+{% for f in github_runner_credential_files %}
+rm -f -- '{{ f }}'
+{% endfor %}
+# Terraform reads every *.tfrc and *.tfrc.json under ~/.terraform.d.
+find '{{ github_runner_home }}/.terraform.d' -maxdepth 1 -type f \( -name '*.tfrc' -o -name '*.tfrc.json' \) -delete 2>/dev/null
+find '{{ github_runner_dir }}/_work' -xdev -type f \( -name '*.tfplan' -o -name 'errored.tfstate' -o -name 'terraform.tfstate' -o -name 'terraform.tfstate.backup' -o -name 'crash.log' \) -delete 2>/dev/null
+exit 0
