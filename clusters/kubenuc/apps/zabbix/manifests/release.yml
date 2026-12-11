@@ -10,7 +10,7 @@ spec:
   chart:
     spec:
       chart: zabbix
-      version: ">=4.0.0"
+      version: "7.1.0"
       sourceRef:
         kind: HelmRepository
         name: zabbix-community-charts
@@ -30,7 +30,7 @@ spec:
   driftDetection:
     mode: warn
   values:
-    zabbixImageTag: ubuntu-7.0-latest
+    zabbixImageTag: ubuntu-7.0.23
 
     zabbixServer:
       enabled: false
@@ -46,8 +46,8 @@ spec:
       replicaCount: 1
       image:
         repository: zabbix/zabbix-proxy-sqlite3
-        tag: ubuntu-7.0-latest
-        pullPolicy: Always
+        tag: ubuntu-7.0.23
+        pullPolicy: IfNotPresent
       # The variable allows to switch Zabbix proxy mode. Bu default, value is 0 - active proxy. Allowed values are 0 - active proxy and 1 - passive proxy.
       ZBX_PROXYMODE: 0
       # This variable is unique, case sensitive hostname.
