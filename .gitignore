@@ -51,6 +51,8 @@ terraform/grafana/plan_output.txt
 # Terraform variable files with sensitive values
 terraform/DNS/terraform.tfvars
 terraform/state-bootstrap/*.tfvars
+terraform/proxmox/runners/*.tfvars
+terraform/proxmox/runners/*.auto.tfvars
 terraform/DNS/*.auto.tfvars
 terraform/DNS/*.auto.tfvars.json
 
