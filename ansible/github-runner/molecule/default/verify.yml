@@ -247,6 +247,23 @@
           - not (after_hook.results[:-1] | map(attribute='stat.exists') | max)
           - after_hook.results[-1].stat.exists
 
+    # A fresh runner has no ~/.terraform.d and no _work yet, and the runner runs hooks under
+    # bash -e: a failing find there made the STARTED hook fail every job (found on the first
+    # real job). Run the hook exactly the way the runner does, with those directories absent.
+    - name: Remove the directories a fresh runner does not have yet
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ github_runner_home }}/.terraform.d"
+        - "{{ github_runner_dir }}/_work"
+
+    - name: The hook exits 0 under bash -e on a runner with no such directories
+      ansible.builtin.command: /usr/bin/bash --noprofile --norc -e -o pipefail /usr/local/lib/github-runner/job-hook.sh
+      become: true
+      become_user: "{{ github_runner_user }}"
+      changed_when: false
+
     - name: The hook is harmless when there is nothing to remove
       ansible.builtin.command: /usr/local/lib/github-runner/job-hook.sh
       become: true
