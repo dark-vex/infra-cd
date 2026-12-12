@@ -6,8 +6,8 @@ github_runner_user: github-runner
 github_runner_home: "/home/{{ github_runner_user }}"
 github_runner_dir: "{{ github_runner_home }}/actions-runner"
 
-# terraform: no sudo, no docker group (the safe default, for Terraform jobs).
-# e2e:       passwordless sudo and the docker group, because the validate-* workflows
+# terraform: no sudo (the safe default, for Terraform jobs).
+# e2e:       passwordless sudo (no docker), because the validate-* workflows
 #            install k3s on the host itself. That is root on the host for every job that
 #            runs there: use it only on a VM that holds nothing else.
 github_runner_profile: terraform
@@ -52,6 +52,17 @@ github_runner_packages:
   - tar
   - unzip
   - zlib1g
+
+# e2e profile only: what k3s needs on the host. No docker: no e2e job uses it, and it only
+# adds a daemon, iptables chains and a second image store.
+github_runner_e2e_packages:
+  - conntrack
+  - ipset
+  - iproute2
+  - iptables
+
+# Root-owned reset of everything the validate-* jobs leave on the host (e2e profile).
+github_runner_reset_script: /usr/local/lib/github-runner/e2e-reset.sh
 
 # false = install everything but do not register or start (Molecule, or a dry build).
 github_runner_register: true

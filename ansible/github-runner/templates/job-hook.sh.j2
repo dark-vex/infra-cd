@@ -14,4 +14,9 @@ rm -f -- '{{ f }}' || true
 # Terraform reads every *.tfrc and *.tfrc.json under ~/.terraform.d.
 find '{{ github_runner_home }}/.terraform.d' -maxdepth 1 -type f \( -name '*.tfrc' -o -name '*.tfrc.json' \) -delete 2>/dev/null || true
 find '{{ github_runner_dir }}/_work' -xdev -type f \( -name '*.tfplan' -o -name 'errored.tfstate' -o -name 'terraform.tfstate' -o -name 'terraform.tfstate.backup' -o -name 'crash.log' \) -delete 2>/dev/null || true
+{% if github_runner_profile == 'e2e' %}
+# e2e profile: reset the host (k3s and its data) through the root-owned script, on both
+# JOB_STARTED and JOB_COMPLETED, so a crashed or cancelled job is cleaned before the next one.
+sudo -n '{{ github_runner_reset_script }}' || true
+{% endif %}
 exit 0

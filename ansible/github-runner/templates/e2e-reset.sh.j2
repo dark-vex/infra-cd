@@ -1,0 +1,18 @@
+#!/bin/bash
+# {{ ansible_managed }}
+# e2e profile only. Resets the host to "no k3s": run as root through sudo from the job hook
+# on JOB_STARTED and JOB_COMPLETED. Best effort and always exits 0, because the hook runs
+# under `bash -e` and a failing STARTED hook fails the job.
+# Removes what the validate-* workflows leave behind (their own cleanup is an `if: always()`
+# step that does not run after a crash): a k3s that restarts at boot holding the job's
+# secrets, the OpenEBS hostpath data and the kube credentials.
+# Never prints a file's content.
+for s in /usr/local/bin/k3s-killall.sh /usr/local/bin/k3s-uninstall.sh; do
+  if [ -x "$s" ]; then
+    "$s" >/dev/null 2>&1 || true
+  fi
+done
+rm -rf -- /etc/rancher/k3s /var/lib/rancher/k3s /var/lib/kubelet /var/lib/cni /etc/cni \
+  /run/k3s /run/flannel /var/openebs /tmp/discovered-ingress-hosts.txt \
+  '{{ github_runner_home }}/.kube' >/dev/null 2>&1 || true
+exit 0
