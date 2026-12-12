@@ -282,6 +282,17 @@
     group: root
     mode: "0755"
 
+# 14 Terraform workflows use setup-terraform's wrapper, a script that starts with
+# `#!/usr/bin/env node`; a fresh runner has no node, so `terraform init` died with
+# "env: 'node': No such file or directory" (found on the first Terraform job).
+- name: Put the runner's own Node.js on the PATH
+  ansible.builtin.template:
+    src: "{{ github_runner_templates_dir }}/node-launcher.sh.j2"
+    dest: /usr/local/bin/node
+    owner: root
+    group: root
+    mode: "0755"
+
 - name: Remove credentials left in the runner user's home
   ansible.builtin.file:
     path: "{{ item }}"
