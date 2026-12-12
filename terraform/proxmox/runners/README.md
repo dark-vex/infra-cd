@@ -95,7 +95,7 @@ image has no `qemu-guest-agent`, and the provider would wait for it on create (C
 turns it on, with a reboot).
 
 **Then** run `ansible/github-runner` with `-e github_runner_profile=e2e` (README there;
-`--check --diff` first) and add a placement label (`psp` / `gen8`) so the smoke workflow
+`--check --diff` first) and add a placement label (`PSP` / `LGU`, the site labels the Terraform runners already carry) so the smoke workflow
 `e2e-runner-smoke.yml` can target each host. Run it on each before any real job.
 
 **Do not let these runners take real jobs before** the `kubenuc-test` environment has its
