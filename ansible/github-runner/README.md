@@ -12,6 +12,9 @@ in the `github-runner` row of `ansible/CLAUDE.md`; this file is the runbook.
 - Writes a root-owned systemd unit and a root-owned job hook that deletes credentials
   (`~/.terraformrc`, `*.tfrc`, kube/docker/aws credentials) and Terraform plan/state files
   before and after every job.
+- Puts `node` on the PATH (`/usr/local/bin/node`, a launcher for the Node.js the runner ships
+  under `externals/`). `setup-terraform` installs a `terraform` wrapper that starts with
+  `#!/usr/bin/env node`, and a fresh runner has none, so `terraform init` fails without it.
 - Registers the runner with the labels `self-hosted`, `Linux`, `X64`, the profile
   (`terraform` or `e2e`) and any extra labels you pass.
 
