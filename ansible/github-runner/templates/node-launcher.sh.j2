@@ -1,0 +1,17 @@
+#!/bin/sh
+# {{ ansible_managed }}
+# `node` on the PATH for the jobs. hashicorp/setup-terraform installs a `terraform` wrapper
+# whose first line is `#!/usr/bin/env node` (14 of the Terraform workflows rely on its
+# stdout/stderr/exitcode outputs), and a fresh runner has no Node.js. This runs the Node.js
+# that the runner itself ships under externals/, the one it already uses for JavaScript
+# actions, so no extra package and no second version to patch. The path is looked up on every
+# call because a runner update replaces externals/ (and its node20/node24 directories).
+best=""
+for n in '{{ github_runner_dir }}'/externals/node*/bin/node; do
+  [ -x "$n" ] && best="$n"
+done
+if [ -z "$best" ]; then
+  echo "node: the runner ships no Node.js under {{ github_runner_dir }}/externals" >&2
+  exit 127
+fi
+exec "$best" "$@"

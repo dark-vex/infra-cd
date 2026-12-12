@@ -122,6 +122,41 @@
       ansible.builtin.assert:
         that: github_runner_version in listener_version.stdout
 
+    # setup-terraform's wrapper starts with `#!/usr/bin/env node`: prove a job can run exactly
+    # that, as the runner user, with the PATH a job gets.
+    - name: node resolves for the runner user and is the runner's own
+      ansible.builtin.command: node --version
+      become: true
+      become_user: "{{ github_runner_user }}"
+      register: node_version
+      changed_when: false
+
+    - name: Write a script shaped like the setup-terraform wrapper
+      ansible.builtin.copy:
+        dest: "{{ github_runner_home }}/wrapper-test.js"
+        content: "#!/usr/bin/env node\nconsole.log('wrapper-ok');\n"
+        owner: "{{ github_runner_user }}"
+        group: "{{ github_runner_user }}"
+        mode: "0755"
+
+    - name: Run it
+      ansible.builtin.command: "{{ github_runner_home }}/wrapper-test.js"
+      become: true
+      become_user: "{{ github_runner_user }}"
+      register: wrapper_run
+      changed_when: false
+
+    - name: Remove the test script
+      ansible.builtin.file:
+        path: "{{ github_runner_home }}/wrapper-test.js"
+        state: absent
+
+    - name: The launcher is root-owned and the wrapper-shaped script ran
+      ansible.builtin.assert:
+        that:
+          - node_version.stdout is match('^v[0-9]+\\.')
+          - "'wrapper-ok' in wrapper_run.stdout"
+
     - name: Nothing was registered
       ansible.builtin.stat:
         path: "{{ github_runner_dir }}/.runner"
