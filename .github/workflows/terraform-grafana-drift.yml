@@ -23,7 +23,7 @@ concurrency:
 jobs:
   drift:
     name: "Terraform Drift Check"
-    runs-on: self-hosted
+    runs-on: [self-hosted, terraform]
     environment: terraform-prod
     defaults:
       run:

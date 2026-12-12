@@ -5,13 +5,15 @@ on:
     branches: [main]
     paths:
       - 'clusters/k3s-rabbit/**'
+      # A change to this file runs it once, so a runner change is tested before it merges.
+      - '.github/workflows/validate-k3s-rabbit.yml'
 
 permissions:
   contents: read
 
 jobs:
   detect-changes:
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     outputs:
       deploy_apps: ${{ steps.detect.outputs.deploy_apps }}
@@ -50,7 +52,7 @@ jobs:
 
   cluster-test:
     needs: detect-changes
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     timeout-minutes: 60
     env:
