@@ -1,0 +1,35 @@
+#!/bin/sh
+# {{ ansible_managed }}
+# `node` on the PATH for the runner user's jobs. hashicorp/setup-terraform installs a `terraform`
+# wrapper whose first line is `#!/usr/bin/env node` (14 of the 15 Terraform workflows rely on its
+# stdout/stderr/exitcode outputs), and a fresh runner has no Node.js. This runs the Node.js that
+# the runner itself ships under externals/ (the one its service and its JavaScript actions use),
+# so there is no extra package and no second version to patch.
+#
+# Runner 2.339.0 ships only node24 (plus node24_alpine on x64, a musl build that cannot run on
+# Ubuntu; versions up to 2.338.x also shipped node20 and node20_alpine). The runner's own
+# runsvc.sh hardcodes node24, so it is always there. node24 is tried first; the two-digit
+# glibc glob is only a fallback, and never matches the *_alpine directories.
+#
+# SECURITY: externals/ belongs to the runner user, so a job can replace that binary. This
+# launcher is therefore only for the runner user: any other account (root, the admin login,
+# a maintainer script) gets the distribution's node if there is one, and otherwise a refusal.
+if [ "$(id -un)" != '{{ github_runner_user }}' ]; then
+  if [ -x /usr/bin/node ]; then
+    exec /usr/bin/node "$@"
+  fi
+  echo "node: this launcher only serves {{ github_runner_user }}; install nodejs for other accounts" >&2
+  exit 126
+fi
+best='{{ github_runner_dir }}/externals/node24/bin/node'
+if [ ! -f "$best" ] || [ ! -x "$best" ]; then
+  best=""
+  for n in '{{ github_runner_dir }}'/externals/node[0-9][0-9]/bin/node; do
+    [ -f "$n" ] && [ -x "$n" ] && best="$n"
+  done
+fi
+if [ -z "$best" ]; then
+  echo "node: the runner ships no Node.js under {{ github_runner_dir }}/externals" >&2
+  exit 127
+fi
+exec "$best" "$@"
