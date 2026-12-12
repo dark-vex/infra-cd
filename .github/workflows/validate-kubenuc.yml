@@ -5,6 +5,10 @@ on:
     branches: [main]
     paths:
       - 'clusters/kubenuc/**'
+      # The test mirrors are what this e2e actually deploys; without this a change to a
+      # mirror (e.g. its credentials) never triggered the run that exercises it. The
+      # detect-changes step below already maps clusters/kubenuc-test/apps/<app> changes.
+      - 'clusters/kubenuc-test/**'
 
 permissions:
   contents: read
