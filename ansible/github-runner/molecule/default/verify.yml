@@ -124,38 +124,144 @@
 
     # setup-terraform's wrapper starts with `#!/usr/bin/env node`: prove a job can run exactly
     # that, as the runner user, with the PATH a job gets.
-    - name: node resolves for the runner user and is the runner's own
-      ansible.builtin.command: node --version
-      become: true
-      become_user: "{{ github_runner_user }}"
-      register: node_version
-      changed_when: false
+    # --- the node launcher -------------------------------------------------------------
+    # setup-terraform's wrapper starts with `#!/usr/bin/env node`: prove a job can run exactly
+    # that, as the runner user, and that it gets the runner's own node24.
+    - name: Look at the node launcher
+      ansible.builtin.stat:
+        path: /usr/local/bin/node
+      register: node_launcher
 
-    - name: Write a script shaped like the setup-terraform wrapper
-      ansible.builtin.copy:
-        dest: "{{ github_runner_home }}/wrapper-test.js"
-        content: "#!/usr/bin/env node\nconsole.log('wrapper-ok');\n"
-        owner: "{{ github_runner_user }}"
-        group: "{{ github_runner_user }}"
-        mode: "0755"
-
-    - name: Run it
-      ansible.builtin.command: "{{ github_runner_home }}/wrapper-test.js"
-      become: true
-      become_user: "{{ github_runner_user }}"
-      register: wrapper_run
-      changed_when: false
-
-    - name: Remove the test script
-      ansible.builtin.file:
-        path: "{{ github_runner_home }}/wrapper-test.js"
-        state: absent
-
-    - name: The launcher is root-owned and the wrapper-shaped script ran
+    - name: The launcher is root-owned, so a job cannot edit it
       ansible.builtin.assert:
         that:
-          - node_version.stdout is match('^v[0-9]+\\.')
-          - "'wrapper-ok' in wrapper_run.stdout"
+          - node_launcher.stat.pw_name == 'root'
+          - node_launcher.stat.mode == '0755'
+
+    - name: Run node and a wrapper-shaped script as the runner user
+      block:
+        - name: Which node does the runner user get?
+          ansible.builtin.command: node -p "process.execPath + ' ' + process.version"
+          become: true
+          become_user: "{{ github_runner_user }}"
+          register: node_info
+          changed_when: false
+
+        - name: Write a script shaped like the setup-terraform wrapper
+          ansible.builtin.copy:
+            dest: "{{ github_runner_home }}/wrapper-test.js"
+            content: "#!/usr/bin/env node\nconsole.log(JSON.stringify(process.argv.slice(2)));\n"
+            owner: "{{ github_runner_user }}"
+            group: "{{ github_runner_user }}"
+            mode: "0755"
+
+        - name: Run it with awkward arguments (one with a space, one empty)
+          ansible.builtin.command:
+            argv:
+              - "{{ github_runner_home }}/wrapper-test.js"
+              - "a b"
+              - ""
+          become: true
+          become_user: "{{ github_runner_user }}"
+          register: wrapper_run
+          changed_when: false
+
+        - name: It is the runner's own node24, and arguments arrive intact
+          ansible.builtin.assert:
+            that:
+              - node_info.stdout.split()[0] == github_runner_dir ~ '/externals/node24/bin/node'
+              - node_info.stdout.split()[1] is match('^v24\\.')
+              - wrapper_run.stdout | trim == '["a b",""]'
+      always:
+        - name: Remove the test script
+          ansible.builtin.file:
+            path: "{{ github_runner_home }}/wrapper-test.js"
+            state: absent
+
+    # A real x64 runner also ships node24_alpine, a musl build that sorts last and cannot run on
+    # Ubuntu: the first launcher picked it and every job died with "not found". Molecule runs on
+    # arm64, which has no alpine builds, so plant some and make node24 unusable: the launcher
+    # must refuse (127) rather than run a planted musl build.
+    - name: The launcher never runs a musl build, even when node24 is unusable
+      block:
+        - name: Make the directories for the planted builds
+          ansible.builtin.file:
+            path: "{{ github_runner_dir }}/externals/{{ item }}/bin"
+            state: directory
+            owner: "{{ github_runner_user }}"
+            group: "{{ github_runner_user }}"
+            mode: "0755"
+          loop:
+            - node24_alpine
+            - node99_alpine
+
+        - name: Plant musl-style builds that fail loudly if they are ever run
+          ansible.builtin.copy:
+            dest: "{{ github_runner_dir }}/externals/{{ item }}/bin/node"
+            content: "#!/bin/sh\necho alpine-build-was-run\nexit 126\n"
+            owner: "{{ github_runner_user }}"
+            group: "{{ github_runner_user }}"
+            mode: "0755"
+          loop:
+            - node24_alpine
+            - node99_alpine
+
+        - name: Make the real node24 unusable
+          ansible.builtin.file:
+            path: "{{ github_runner_dir }}/externals/node24/bin/node"
+            mode: "0644"
+
+        - name: Run node as the runner user
+          ansible.builtin.command: node --version
+          become: true
+          become_user: "{{ github_runner_user }}"
+          register: node_no_glibc
+          changed_when: false
+          failed_when: false
+
+        - name: It refused instead of running a planted build
+          ansible.builtin.assert:
+            that:
+              - node_no_glibc.rc == 127
+              - "'ships no Node.js' in node_no_glibc.stderr"
+              - "'alpine-build-was-run' not in node_no_glibc.stdout"
+      always:
+        - name: Give node24 its mode back
+          ansible.builtin.file:
+            path: "{{ github_runner_dir }}/externals/node24/bin/node"
+            mode: "0755"
+
+        - name: Remove the planted builds
+          ansible.builtin.file:
+            path: "{{ github_runner_dir }}/externals/{{ item }}"
+            state: absent
+          loop:
+            - node24_alpine
+            - node99_alpine
+
+    - name: Look for a distribution node
+      ansible.builtin.stat:
+        path: /usr/bin/node
+      register: distro_node
+
+    - name: Try node as root (the play runs with become)
+      ansible.builtin.command: node --version
+      register: node_as_root
+      changed_when: false
+      failed_when: false
+
+    - name: Root is not served by the runner's node
+      ansible.builtin.assert:
+        that:
+          - node_as_root.rc == 126
+          - "'only serves' in node_as_root.stderr"
+      when: not distro_node.stat.exists
+
+    - name: Both runner checksums look like sha256 sums (the x64 one is never downloaded here)
+      ansible.builtin.assert:
+        that:
+          - github_runner_sha256.x64 is match('^[0-9a-f]{64}$')
+          - github_runner_sha256.arm64 is match('^[0-9a-f]{64}$')
 
     - name: Nothing was registered
       ansible.builtin.stat:
