@@ -28,7 +28,7 @@
 # (runs-on: [self-hosted, terraform]) or a job can land on the wrong kind of runner: the
 # role cannot do that for you.
 #   terraform: no sudo, no docker group, NoNewPrivileges, UMask 0077.
-#   e2e:       passwordless sudo and docker, for the validate-* workflows that install k3s
+#   e2e:       passwordless sudo (no docker), for the validate-* workflows that install k3s
 #              on the host. Root on the host for every job: only on a VM that holds nothing
 #              else, never with Terraform or production credentials.
 #

@@ -29,6 +29,7 @@ All Terraform workflows follow the same pattern. Copy from `.github/workflows/te
 | `self-hosted` | Generic / Hetzner VPS / PSP (BGY) |
 | `LGU` | Gozzi-01 + hpelvisor (Lugano, Switzerland) |
 | `mxp` | EC200 (Milan, Italy) |
+| `e2e` | Dedicated root-enabled VMs for the host-level k3s validation (`validate-kubenuc`, `validate-k8s-vms`); the Terraform runners do not carry it (CODE-146) |
 
 Choose based on network proximity to the managed infrastructure, or `self-hosted` for cloud providers with no locality requirement.
 

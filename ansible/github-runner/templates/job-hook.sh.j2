@@ -2,8 +2,8 @@
 # {{ ansible_managed }}
 # Runs before and after every job (ACTIONS_RUNNER_HOOK_JOB_STARTED / _COMPLETED). Removes
 # credentials a job wrote into the runner user's home, and the files Terraform leaves in the
-# workspace that hold state (a saved plan embeds the prior state). Owned by root: a job
-# cannot edit it. It is a cleanup for accidents, NOT a boundary against a malicious job:
+# workspace that hold state (a saved plan embeds the prior state). Owned by root (on the terraform profile a job
+# cannot edit it; on e2e a job has root through sudo, so it is not a protection there). It is a cleanup for accidents, NOT a boundary against a malicious job:
 # the runner's own directory is writable by the account that runs jobs.
 # Never prints a file's content. Always exits 0, because a failing STARTED hook fails the job.
 # The runner runs this under `bash -e`, so every command that can fail (find on a directory that
@@ -14,4 +14,9 @@ rm -f -- '{{ f }}' || true
 # Terraform reads every *.tfrc and *.tfrc.json under ~/.terraform.d.
 find '{{ github_runner_home }}/.terraform.d' -maxdepth 1 -type f \( -name '*.tfrc' -o -name '*.tfrc.json' \) -delete 2>/dev/null || true
 find '{{ github_runner_dir }}/_work' -xdev -type f \( -name '*.tfplan' -o -name 'errored.tfstate' -o -name 'terraform.tfstate' -o -name 'terraform.tfstate.backup' -o -name 'crash.log' \) -delete 2>/dev/null || true
+{% if github_runner_profile == 'e2e' %}
+# e2e profile: reset the host (k3s and its data) through the root-owned script, on both
+# JOB_STARTED and JOB_COMPLETED, so a crashed or cancelled job is cleaned before the next one.
+sudo -n '{{ github_runner_reset_script }}' || true
+{% endif %}
 exit 0
