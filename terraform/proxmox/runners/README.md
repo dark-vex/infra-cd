@@ -108,10 +108,10 @@ the VM's `vlan_id` / `firewall` plus PVE firewall rules. Caution: enabling the d
 firewall changes the hosts' input policy, so schedule a window.
 
 **Rollback:** `prevent_destroy` makes flipping a flag back to `false` an error. Delete the VM
-in Proxmox, then `terraform state rm 'module.psp_e2e_runner_vm[0]'` (or
+in Proxmox, set its `create_*` flag to `false` (or the next plan recreates it), then `terraform state rm 'module.psp_e2e_runner_vm[0]'` (or
 `module.gen8_e2e_runner_vm[0]`). A `removed { destroy = false }` block works only after the
 module block itself has been deleted from the configuration, not while the count-gated block
-is still there.
+is still there. Finish with a plan that shows no changes.
 
 **Image bumps:** the VM module does not ignore `disk.file_id`, and a URL or checksum bump
 replaces the shared `proxmox_download_file`, so the plan may try to replace every runner VM

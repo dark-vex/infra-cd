@@ -301,7 +301,7 @@
           - "'User=' ~ github_runner_user in (unit_raw.content | b64decode)"
           - "'ExecStart=' ~ github_runner_dir ~ '/runsvc.sh' in (unit_raw.content | b64decode)"
           - "('JOB_STARTED=/usr/local/lib/github-runner/' ~ started_hook) in (unit_raw.content | b64decode)"
-          - "(('ExecStartPre=+' ~ github_runner_reset_script) in (unit_raw.content | b64decode)) == (profile == 'e2e')"
+          - "(('ExecStartPre=-+' ~ github_runner_reset_script) in (unit_raw.content | b64decode)) == (profile == 'e2e')"
           - "'ACTIONS_RUNNER_HOOK_JOB_COMPLETED=/usr/local/lib/github-runner/job-hook.sh' in (unit_raw.content | b64decode)"
           - ('NoNewPrivileges=yes' in (unit_raw.content | b64decode)) == (profile == 'terraform')
           - ('UMask=0077' in (unit_raw.content | b64decode)) == (profile == 'terraform')
@@ -541,6 +541,53 @@
           ansible.builtin.shell: chattr -i /var/lib/kubelet/keep/x; rm -rf /var/lib/kubelet
           changed_when: false
           failed_when: false
+
+    - name: The reset (and so the start hook) refuses a host with a surviving k3s process
+      block:
+        - name: Start a process that looks like a leftover k3s
+          ansible.builtin.shell: |
+            cp "$(command -v sleep)" /var/tmp/k3s
+            systemd-run --unit=fake-k3s /var/tmp/k3s 600
+            sleep 1
+          changed_when: false
+        - name: The reset exits 1 and names the process
+          ansible.builtin.command: "{{ github_runner_reset_script }}"
+          register: proc_reset
+          changed_when: false
+          failed_when: "proc_reset.rc != 1 or 'process still running' not in proc_reset.stderr"
+        - name: The start hook exits 1 as well
+          ansible.builtin.command: /usr/bin/bash --noprofile --norc -e -o pipefail /usr/local/lib/github-runner/e2e-job-started.sh
+          become: true
+          become_user: "{{ github_runner_user }}"
+          register: proc_hook
+          changed_when: false
+          failed_when: proc_hook.rc != 1
+      always:
+        - name: Stop the fake process
+          ansible.builtin.systemd:
+            name: fake-k3s
+            state: stopped
+          failed_when: false
+        - name: Remove the fake binary
+          ansible.builtin.file:
+            path: /var/tmp/k3s
+            state: absent
+
+    - name: The reset removes a k3s unit that has no uninstall script
+      block:
+        - name: Plant a unit file
+          ansible.builtin.copy:
+            dest: /etc/systemd/system/k3s.service
+            content: "[Service]\nExecStart=/bin/true\n"
+            mode: "0644"
+        - name: Run the reset
+          ansible.builtin.command: "{{ github_runner_reset_script }}"
+          changed_when: false
+        - name: The unit file is gone
+          ansible.builtin.stat:
+            path: /etc/systemd/system/k3s.service
+          register: unit_gone
+          failed_when: unit_gone.stat.exists
 
     - name: Clean up the planted files
       ansible.builtin.file:

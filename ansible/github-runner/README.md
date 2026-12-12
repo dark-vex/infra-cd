@@ -140,7 +140,7 @@ For the dedicated e2e VMs (`terraform/proxmox/runners/`, "e2e runners"). Run
   a journald cap (`SystemMaxUse=1G`).
 - **Host reset:** the job hook calls `/usr/local/lib/github-runner/e2e-reset.sh` with
   `sudo -n ... || true` before and after every job, and the unit runs it once more at start
-  (`ExecStartPre=+`), so a reboot after a crash does not leave k3s up with the last job's
+  (`ExecStartPre=-+`, 20 min timeout), so a reboot after a crash does not leave k3s up with the last job's
   secrets. The JOB_STARTED hook of this profile (`e2e-job-started.sh`) **fails closed**: if
   sudo is missing or any k3s/kubelet/CNI/OpenEBS path or `~/.kube` is still there after the
   reset, it exits non-zero and the runner fails that job instead of running it next to the
@@ -148,7 +148,10 @@ For the dedicated e2e VMs (`terraform/proxmox/runners/`, "e2e runners"). Run
   best effort. The files are root-owned, but an e2e job has root through sudo, so this is
   cleanup and a tripwire, not a boundary. It runs `k3s-killall.sh` /
   `k3s-uninstall.sh` when present, then deletes the k3s, kubelet, CNI and OpenEBS data,
-  `/tmp/discovered-ingress-hosts.txt` and `~/.kube`. Best effort, always exits 0.
+  `/tmp/discovered-ingress-hosts.txt` and `~/.kube`, and a k3s unit left without its uninstall
+  script. Removal is best effort, but the script then verifies the result and exits 1, naming
+  what is left (paths, an active k3s unit or process, a `cni0`/`flannel.1` interface); the
+  start hook turns that into a refused job. It exits 0 on a clean host.
 - **First-run checks** on the host: `systemctl show <unit> -p NoNewPrivileges` is `no`,
   `sudo -u github-runner sudo -n true` works, `sysctl fs.inotify.max_user_watches`, `dpkg -l
   conntrack ipset`. Then run `e2e-runner-smoke` on each host before any real job.

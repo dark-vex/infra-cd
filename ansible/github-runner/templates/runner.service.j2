@@ -3,7 +3,7 @@
 # and the profile's hardening added.
 [Unit]
 Description=GitHub Actions Runner ({{ github_runner_repo | replace('/', '.') }}.{{ github_runner_name }})
-After=network.target
+After=network.target{% if github_runner_profile == 'e2e' %} k3s.service{% endif %}
 
 [Service]
 ExecStart={{ github_runner_dir }}/runsvc.sh
@@ -18,7 +18,10 @@ RestartSec=10
 {% if github_runner_profile == 'e2e' %}
 # After a crash or reboot k3s comes back at boot with the previous job's secrets: reset the
 # host (as root, the + prefix) before the runner takes a job. The start hook fails closed.
-ExecStartPre=+{{ github_runner_reset_script }}
+# A full containerd store on a slow disk takes longer than systemd's default 90 s.
+TimeoutStartSec=20min
+# The - lets the runner start anyway: the fail-closed start hook then refuses every job.
+ExecStartPre=-+{{ github_runner_reset_script }}
 Environment=ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/lib/github-runner/e2e-job-started.sh
 {% else %}
 Environment=ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/lib/github-runner/job-hook.sh
