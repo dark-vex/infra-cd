@@ -82,7 +82,7 @@ Types: `feat`, `fix`, `chore`, `docs`, `refactor`, `test`, `ci`
 6. **Renovate owns versions** — do not manually edit chart versions managed by Renovate unless fixing a break
 7. **Per-cluster isolation** — changes to one cluster's directory should not affect others
 8. **Sync intervals** — do not reduce sync intervals below `5m` without a documented reason
-9. **Self-hosted runners** — Terraform workflows run on self-hosted runners; ensure runner availability before expecting CI to pass
+9. **Self-hosted runners** — Terraform workflows run on `[self-hosted, PSP, terraform]` runners (no sudo; the PSP host has a CPU new enough for the x86-64-v3 provider builds, the gen8 runner does not, so only the BIO stack uses `LGU`) and the host-level k3s validation on `[self-hosted, e2e]` (root, separate VM); never use a bare `runs-on: self-hosted`, or a job can land on the wrong kind of runner (CODE-135, `ansible/github-runner`). Ensure runner availability before expecting CI to pass
 10. **Submodule awareness** — `ansible/ansible-os-updates` is a git submodule; use `git submodule update --init` after cloning
 11. **Document before opening the PR** — before opening a PR for a structural infra change, a new app/cluster, an incident fix, a security-hardening trade-off, or a version-pin rationale, decide whether README.md, a CLAUDE.md, or Confluence needs updating — route the decision through the `documentation` skill
 
