@@ -22,19 +22,10 @@ spec:
   path: ./clusters/kubenuc-test/apps/postgresql/secrets
   prune: false
 ---
-apiVersion: kustomize.toolkit.fluxcd.io/v1
-kind: Kustomization
-metadata:
-  name: postgresql-secrets
-  namespace: flux-system
-spec:
-  interval: 15m
-  sourceRef:
-    kind: GitRepository
-    name: flux-system
-  path: ./clusters/kubenuc/apps/postgresql/secrets
-  prune: false
----
+# NOTE (CODE-152): the production postgresql/secrets path (the backup
+# OnePasswordItem) is NOT applied here any more. Its only consumer is the operator's
+# pod_environment_secret, which the patch below removes, so the e2e no longer syncs
+# real backup credentials into the test cluster. dbadmin (static) is in postgresql-credentials.
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:
@@ -43,7 +34,6 @@ metadata:
 spec:
   dependsOn:
     - name: openebs
-    - name: postgresql-secrets
   interval: 15m
   sourceRef:
     kind: GitRepository
