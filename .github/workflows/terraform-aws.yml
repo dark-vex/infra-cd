@@ -17,7 +17,7 @@ permissions:
 jobs:
   terraform-aws:
     name: "Terraform Diff - AWS S3 buckets"
-    runs-on: [self-hosted, terraform]
+    runs-on: [self-hosted, PSP, terraform]
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     environment: terraform-prod
     defaults:
