@@ -1,7 +1,7 @@
 ---
 # Proves a freshly registered e2e runner (CODE-146) can do what the validate-* workflows
 # need, BEFORE any secret is exposed to it: sudo, node24, k3s, and the host reset. Manual
-# only, no secrets, read-only token. The placement labels (psp / gen8) are registered by the
+# only, no secrets, read-only token. The placement labels (the existing site labels, PSP / LGU) are registered by the
 # ansible role's extra labels (ansible/github-runner README).
 name: e2e-runner-smoke
 
@@ -11,7 +11,7 @@ on:
       placement:
         description: Which host's e2e runner to test (a leg with no registered runner queues, so pick the one that exists)
         type: choice
-        options: [psp, gen8, both]
+        options: [PSP, LGU, both]
         default: both
 
 permissions:
@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        placement: ${{ fromJSON(inputs.placement == 'both' && '["psp","gen8"]' || format('["{0}"]', inputs.placement)) }}
+        placement: ${{ fromJSON(inputs.placement == 'both' && '["PSP","LGU"]' || format('["{0}"]', inputs.placement)) }}
     runs-on: [self-hosted, e2e, "${{ matrix.placement }}"]
     timeout-minutes: 30
     steps:

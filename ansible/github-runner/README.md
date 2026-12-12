@@ -132,7 +132,7 @@ and a locked password: reach it with `sudo -iu github-runner` from `daniele`.
 
 For the dedicated e2e VMs (`terraform/proxmox/runners/`, "e2e runners"). Run
 `--check --diff` first, then with `-e github_runner_profile=e2e`. Add a placement label
-(`-e '{"github_runner_labels": ["psp"]}'`, or `gen8` on the other host) so
+(`-e '{"github_runner_labels": ["PSP"]}'`, or `LGU` on the gen8 host: the same site labels the Terraform runners carry) so
 `.github/workflows/e2e-runner-smoke.yml` can target each host.
 
 - No docker package or group. Packages `conntrack iptables ipset iproute2`; a sysctl drop-in
