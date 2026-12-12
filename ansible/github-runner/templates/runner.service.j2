@@ -15,7 +15,14 @@ TimeoutStopSec=5min
 Restart=always
 RestartSec=10
 # Before and after every job: delete credentials a job left behind.
+{% if github_runner_profile == 'e2e' %}
+# After a crash or reboot k3s comes back at boot with the previous job's secrets: reset the
+# host (as root, the + prefix) before the runner takes a job. The start hook fails closed.
+ExecStartPre=+{{ github_runner_reset_script }}
+Environment=ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/lib/github-runner/e2e-job-started.sh
+{% else %}
 Environment=ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/lib/github-runner/job-hook.sh
+{% endif %}
 Environment=ACTIONS_RUNNER_HOOK_JOB_COMPLETED=/usr/local/lib/github-runner/job-hook.sh
 {% if github_runner_profile == 'terraform' %}
 # No sudo on this profile, so a job can never gain privileges; and files it creates are

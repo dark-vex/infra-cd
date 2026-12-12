@@ -6,13 +6,14 @@
 # Removes what the validate-* workflows leave behind (their own cleanup is an `if: always()`
 # step that does not run after a crash): a k3s that restarts at boot holding the job's
 # secrets, the OpenEBS hostpath data and the kube credentials.
-# Never prints a file's content.
+# Never prints a file's content. --one-file-system: a mount that survived a failed uninstall
+# is left in place (the start hook then refuses the job) instead of being walked into.
 for s in /usr/local/bin/k3s-killall.sh /usr/local/bin/k3s-uninstall.sh; do
   if [ -x "$s" ]; then
     "$s" >/dev/null 2>&1 || true
   fi
 done
-rm -rf -- /etc/rancher/k3s /var/lib/rancher/k3s /var/lib/kubelet /var/lib/cni /etc/cni \
+rm -rf --one-file-system -- /etc/rancher/k3s /var/lib/rancher/k3s /var/lib/kubelet /var/lib/cni /etc/cni \
   /run/k3s /run/flannel /var/openebs /tmp/discovered-ingress-hosts.txt \
   '{{ github_runner_home }}/.kube' >/dev/null 2>&1 || true
 exit 0

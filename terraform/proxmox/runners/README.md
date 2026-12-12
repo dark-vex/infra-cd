@@ -109,10 +109,14 @@ firewall changes the hosts' input policy, so schedule a window.
 
 **Rollback:** `prevent_destroy` makes flipping a flag back to `false` an error. Delete the VM
 in Proxmox, then `terraform state rm 'module.psp_e2e_runner_vm[0]'` (or
-`module.gen8_e2e_runner_vm[0]`), or use a `removed { destroy = false }` block.
+`module.gen8_e2e_runner_vm[0]`). A `removed { destroy = false }` block works only after the
+module block itself has been deleted from the configuration, not while the count-gated block
+is still there.
 
-**Image bumps** change only new VMs (the image download is shared with the Terraform
-runners; existing VMs are not rebuilt). **Empty-VM recovery:** if a VM is deleted by hand,
+**Image bumps:** the VM module does not ignore `disk.file_id`, and a URL or checksum bump
+replaces the shared `proxmox_download_file`, so the plan may try to replace every runner VM
+(blocked by `prevent_destroy`). Read the plan before bumping the image and do not assume
+existing VMs are left alone; this applies to the Terraform runners too. **Empty-VM recovery:** if a VM is deleted by hand,
 `terraform plan` shows a plain addition of `...[0]`.
 
 ## Retire the old runners

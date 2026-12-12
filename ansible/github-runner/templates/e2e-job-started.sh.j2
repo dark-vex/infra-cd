@@ -1,0 +1,21 @@
+#!/bin/bash
+# {{ ansible_managed }}
+# e2e profile: ACTIONS_RUNNER_HOOK_JOB_STARTED. Runs the normal job hook (credential cleanup
+# and the host reset, both best effort), then FAILS CLOSED: if the host is not clean, or the
+# reset cannot run, it exits non-zero so the runner fails this job instead of letting it run
+# next to a previous job's cluster and kubeconfig. The completion hook stays best effort.
+# Prints only paths, never file content.
+/usr/local/lib/github-runner/job-hook.sh || true
+if ! sudo -n true 2>/dev/null; then
+  echo "e2e start hook: sudo is not available, refusing the job" >&2
+  exit 1
+fi
+sudo -n '{{ github_runner_reset_script }}' || true
+residue=0
+for p in {{ github_runner_e2e_residue_paths | join(' ') }} '{{ github_runner_home }}/.kube'; do
+  if [ -e "$p" ]; then
+    echo "e2e start hook: residue left by a previous job: $p" >&2
+    residue=1
+  fi
+done
+exit "$residue"

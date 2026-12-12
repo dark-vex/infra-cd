@@ -100,22 +100,27 @@ variable "psp_e2e_runner" {
   }
 
   validation {
-    condition     = var.psp_e2e_runner == null || can(regex("^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$", var.psp_e2e_runner.mac_address))
-    error_message = "psp_e2e_runner: mac_address must look like AA:BB:CC:DD:EE:FF."
+    condition     = var.psp_e2e_runner == null ? true : can(regex("^[0-9A-Fa-f][02468AaCcEe](:[0-9A-Fa-f]{2}){5}$", var.psp_e2e_runner.mac_address))
+    error_message = "psp_e2e_runner: mac_address must be a unicast MAC like 02:BB:CC:DD:EE:FF."
   }
 
   validation {
-    condition     = var.psp_e2e_runner == null || var.psp_e2e_runner.ipv4_address == "dhcp" || can(cidrhost(var.psp_e2e_runner.ipv4_address, 1))
-    error_message = "psp_e2e_runner: ipv4_address must be dhcp or a CIDR (address/prefix)."
+    condition     = var.psp_e2e_runner == null ? true : (var.psp_e2e_runner.ipv4_address == "dhcp" || (can(cidrnetmask(var.psp_e2e_runner.ipv4_address)) && var.psp_e2e_runner.ipv4_gateway != null))
+    error_message = "psp_e2e_runner: ipv4_address must be dhcp, or a CIDR (address/prefix) with ipv4_gateway set."
   }
 
   validation {
-    condition     = var.psp_e2e_runner == null || (var.psp_e2e_runner.disk_size >= 100 && var.psp_e2e_runner.disk_size <= 400)
+    condition     = var.psp_e2e_runner == null ? true : (var.psp_e2e_runner.disk_size >= 100 && var.psp_e2e_runner.disk_size <= 400)
     error_message = "psp_e2e_runner: disk_size must be between 100 and 400 (GB)."
   }
 
   validation {
-    condition = var.psp_e2e_runner == null || (
+    condition     = var.psp_e2e_runner == null ? true : (var.psp_e2e_runner.vlan_id == null ? true : (var.psp_e2e_runner.vlan_id >= 1 && var.psp_e2e_runner.vlan_id <= 4094))
+    error_message = "psp_e2e_runner: vlan_id must be between 1 and 4094."
+  }
+
+  validation {
+    condition = var.psp_e2e_runner == null ? true : (
       lower(var.psp_e2e_runner.name) != lower(var.psp_runner.name) &&
       lower(var.psp_e2e_runner.name) != lower(var.gen8_runner.name) &&
       lower(var.psp_e2e_runner.mac_address) != lower(coalesce(var.psp_runner.mac_address, "-")) &&
@@ -154,22 +159,27 @@ variable "gen8_e2e_runner" {
   }
 
   validation {
-    condition     = var.gen8_e2e_runner == null || can(regex("^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$", var.gen8_e2e_runner.mac_address))
-    error_message = "gen8_e2e_runner: mac_address must look like AA:BB:CC:DD:EE:FF."
+    condition     = var.gen8_e2e_runner == null ? true : can(regex("^[0-9A-Fa-f][02468AaCcEe](:[0-9A-Fa-f]{2}){5}$", var.gen8_e2e_runner.mac_address))
+    error_message = "gen8_e2e_runner: mac_address must be a unicast MAC like 02:BB:CC:DD:EE:FF."
   }
 
   validation {
-    condition     = var.gen8_e2e_runner == null || var.gen8_e2e_runner.ipv4_address == "dhcp" || can(cidrhost(var.gen8_e2e_runner.ipv4_address, 1))
-    error_message = "gen8_e2e_runner: ipv4_address must be dhcp or a CIDR (address/prefix)."
+    condition     = var.gen8_e2e_runner == null ? true : (var.gen8_e2e_runner.ipv4_address == "dhcp" || (can(cidrnetmask(var.gen8_e2e_runner.ipv4_address)) && var.gen8_e2e_runner.ipv4_gateway != null))
+    error_message = "gen8_e2e_runner: ipv4_address must be dhcp, or a CIDR (address/prefix) with ipv4_gateway set."
   }
 
   validation {
-    condition     = var.gen8_e2e_runner == null || (var.gen8_e2e_runner.disk_size >= 100 && var.gen8_e2e_runner.disk_size <= 400)
+    condition     = var.gen8_e2e_runner == null ? true : (var.gen8_e2e_runner.disk_size >= 100 && var.gen8_e2e_runner.disk_size <= 400)
     error_message = "gen8_e2e_runner: disk_size must be between 100 and 400 (GB)."
   }
 
   validation {
-    condition = var.gen8_e2e_runner == null || (
+    condition     = var.gen8_e2e_runner == null ? true : (var.gen8_e2e_runner.vlan_id == null ? true : (var.gen8_e2e_runner.vlan_id >= 1 && var.gen8_e2e_runner.vlan_id <= 4094))
+    error_message = "gen8_e2e_runner: vlan_id must be between 1 and 4094."
+  }
+
+  validation {
+    condition = var.gen8_e2e_runner == null ? true : (
       lower(var.gen8_e2e_runner.name) != lower(var.gen8_runner.name) &&
       lower(var.gen8_e2e_runner.name) != lower(var.psp_runner.name) &&
       lower(var.gen8_e2e_runner.mac_address) != lower(coalesce(var.gen8_runner.mac_address, "-")) &&
@@ -180,7 +190,7 @@ variable "gen8_e2e_runner" {
   }
 
   validation {
-    condition = var.gen8_e2e_runner == null || var.psp_e2e_runner == null || (
+    condition = var.gen8_e2e_runner == null ? true : var.psp_e2e_runner == null ? true : (
       lower(var.gen8_e2e_runner.name) != lower(var.psp_e2e_runner.name) &&
       lower(var.gen8_e2e_runner.mac_address) != lower(var.psp_e2e_runner.mac_address)
     )

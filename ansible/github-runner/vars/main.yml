@@ -61,6 +61,17 @@ github_runner_e2e_packages:
   - iproute2
   - iptables
 
+# Paths the fail-closed start hook requires to be absent before a job may run.
+github_runner_e2e_residue_paths:
+  - /etc/rancher/k3s
+  - /var/lib/rancher/k3s
+  - /var/lib/kubelet
+  - /var/lib/cni
+  - /etc/cni
+  - /run/k3s
+  - /var/openebs
+  - /etc/systemd/system/k3s.service
+
 # Root-owned reset of everything the validate-* jobs leave on the host (e2e profile).
 github_runner_reset_script: /usr/local/lib/github-runner/e2e-reset.sh
 
