@@ -10,7 +10,7 @@ spec:
   chart:
     spec:
       chart: jenkins
-      version: "5.14.25"
+      version: "5.15.5"
       sourceRef:
         kind: HelmRepository
         name: jenkins-chart
