@@ -12,14 +12,18 @@ metadata:
   name: harbor-secrets
   namespace: flux-system
 spec:
-  dependsOn:
-    - name: 1p-operator
   interval: 15m
   sourceRef:
     kind: GitRepository
     name: flux-system
-  path: ./clusters/kubenuc/apps/harbor/secrets
+  path: ./clusters/kubenuc-test/test-credentials/harbor
   prune: true
+  # Static, SOPS-encrypted test-only credentials (CODE-152): the production OnePasswordItems of
+  # this app must not be synced into the throwaway cluster (they resolve against the real vault).
+  decryption:
+    provider: sops
+    secretRef:
+      name: sops-age
 ---
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
