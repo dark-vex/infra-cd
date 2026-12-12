@@ -113,10 +113,18 @@ in Proxmox, set its `create_*` flag to `false` (or the next plan recreates it), 
 module block itself has been deleted from the configuration, not while the count-gated block
 is still there. Finish with a plan that shows no changes.
 
-**Image bumps:** the VM module does not ignore `disk.file_id`, and a URL or checksum bump
-replaces the shared `proxmox_download_file`, so the plan may try to replace every runner VM
-(blocked by `prevent_destroy`). Read the plan before bumping the image and do not assume
-existing VMs are left alone; this applies to the Terraform runners too. **Empty-VM recovery:** if a VM is deleted by hand,
+**Image bumps:** changing `ubuntu_image_url` / `ubuntu_image_sha256` replaces the shared
+`proxmox_download_file` (its `url` and `checksum` force replacement). The VMs are given a
+composed image id (`local.psp_image_file_id` / `local.gen8_image_file_id` in `images.tf`:
+datastore, content type and the fixed `file_name`) instead of the download's `.id`, because
+that `.id` becomes "known after apply" on replacement and the VM module does not ignore
+`disk.file_id` (ForceNew): with `.id`, a bump planned to replace all four VMs and
+`prevent_destroy` failed the plan (checked offline with the real provider). With the composed
+id a bump replaces only the two downloads (the plan shows `2 to add, 2 to destroy` and no VM
+change); existing VMs keep their cloned disks, and only VMs created afterwards boot the new
+image. Keep `file_name` fixed: changing it changes the id and replaces the VMs. Read the plan
+before applying a bump anyway; this applies to the Terraform runners too.
+**Empty-VM recovery:** if a VM is deleted by hand,
 `terraform plan` shows a plain addition of `...[0]`.
 
 ## Retire the old runners

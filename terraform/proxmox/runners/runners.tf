@@ -27,7 +27,7 @@ module "psp_runner_vm" {
       datastore_id = var.psp_runner.datastore_id
       interface    = "scsi0"
       size         = var.psp_runner.disk_size
-      file_id      = proxmox_download_file.psp_ubuntu_24_04_cloud.id
+      file_id      = local.psp_image_file_id
       file_format  = "raw"
       ssd          = false
       discard      = "ignore"
@@ -78,7 +78,7 @@ module "gen8_runner_vm" {
       datastore_id = var.gen8_runner.datastore_id
       interface    = "scsi0"
       size         = var.gen8_runner.disk_size
-      file_id      = proxmox_download_file.gen8_ubuntu_24_04_cloud.id
+      file_id      = local.gen8_image_file_id
       file_format  = "raw"
       ssd          = false
       discard      = "ignore"
@@ -134,7 +134,7 @@ module "psp_e2e_runner_vm" {
       datastore_id = var.psp_e2e_runner.datastore_id
       interface    = "scsi0"
       size         = var.psp_e2e_runner.disk_size
-      file_id      = proxmox_download_file.psp_ubuntu_24_04_cloud.id
+      file_id      = local.psp_image_file_id
       file_format  = "raw"
       ssd          = false
       discard      = "ignore"
@@ -195,7 +195,7 @@ module "gen8_e2e_runner_vm" {
       datastore_id = var.gen8_e2e_runner.datastore_id
       interface    = "scsi0"
       size         = var.gen8_e2e_runner.disk_size
-      file_id      = proxmox_download_file.gen8_ubuntu_24_04_cloud.id
+      file_id      = local.gen8_image_file_id
       file_format  = "raw"
       ssd          = false
       discard      = "ignore"
