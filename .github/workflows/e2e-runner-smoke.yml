@@ -1,0 +1,85 @@
+---
+# Proves a freshly registered e2e runner (CODE-146) can do what the validate-* workflows
+# need, BEFORE any secret is exposed to it: sudo, node24, k3s, and the host reset. Manual
+# only, no secrets, read-only token. The placement labels (psp / gen8) are registered by the
+# ansible role's extra labels (ansible/github-runner README).
+name: e2e-runner-smoke
+
+on:
+  workflow_dispatch:
+    inputs:
+      placement:
+        description: Which host's e2e runner to test (a leg with no registered runner queues, so pick the one that exists)
+        type: choice
+        options: [psp, gen8, both]
+        default: both
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: smoke (${{ matrix.placement }})
+    strategy:
+      fail-fast: false
+      matrix:
+        placement: ${{ fromJSON(inputs.placement == 'both' && '["psp","gen8"]' || format('["{0}"]', inputs.placement)) }}
+    runs-on: [self-hosted, e2e, "${{ matrix.placement }}"]
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Privileges
+        run: |
+          set -euo pipefail
+          sudo -n true
+          # NoNewPrivileges is inherited from the runner unit: sudo works only if it is off.
+          grep -q '^NoNewPrivs:[[:space:]]*0' /proc/self/status
+          echo "sudo works, NoNewPrivileges is off"
+
+      - name: Node and tool cache
+        run: |
+          set -euo pipefail
+          node --version | grep -q '^v24\.'
+          test -w "${RUNNER_TOOL_CACHE}"
+          df -h / "${RUNNER_TEMP}"
+
+      - name: Setup Flux
+        uses: fluxcd/flux2/action@23dcfe98fe672acdf44ecd9c60cbac41b57f5de8 # v2.10.1
+        with:
+          version: 2.10.1
+
+      - name: Install k3s and start a pod
+        run: |
+          set -euo pipefail
+          curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="--disable=traefik --write-kubeconfig-mode=644" sh -
+          export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+          # The node object and the default service account appear a little after the
+          # installer returns; `kubectl wait` on nothing exits at once.
+          deadline=$((SECONDS + 180))
+          until [ "$(kubectl get nodes --no-headers 2>/dev/null | wc -l)" -ge 1 ] && kubectl get sa default >/dev/null 2>&1; do
+            if [ "$SECONDS" -ge "$deadline" ]; then echo "k3s did not come up" >&2; exit 1; fi
+            sleep 3
+          done
+          kubectl wait --for=condition=Ready node --all --timeout=180s
+          kubectl run smoke --image=registry.k8s.io/pause:3.10 --restart=Never
+          kubectl wait --for=condition=Ready pod/smoke --timeout=180s
+          flux --version
+
+      # The runner's job hook runs the same reset before and after every job; run it here
+      # explicitly so a broken reset fails THIS job, not the next one.
+      - name: Reset the host
+        if: always()
+        run: |
+          sudo -n /usr/local/lib/github-runner/e2e-reset.sh
+          for p in /etc/rancher/k3s /var/lib/rancher/k3s /var/lib/kubelet /var/openebs /etc/cni; do
+            if [ -e "$p" ]; then echo "residue left: $p" >&2; exit 1; fi
+          done
+          if systemctl list-unit-files 'k3s*' --no-legend | grep -q k3s; then
+            echo "k3s unit still present" >&2
+            exit 1
+          fi
+          df -h /

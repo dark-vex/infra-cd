@@ -1,0 +1,17 @@
+#!/bin/bash
+# {{ ansible_managed }}
+# e2e profile: ACTIONS_RUNNER_HOOK_JOB_STARTED. Runs the normal job hook (credential cleanup,
+# best effort), then the host reset, and FAILS CLOSED: if sudo is missing, or the reset reports
+# anything left (paths, an active k3s unit or process, a CNI interface), it exits non-zero so
+# the runner fails this job instead of letting it run next to a previous job's cluster and
+# kubeconfig. The completion hook stays best effort. Prints names only, never file content.
+/usr/local/lib/github-runner/job-hook.sh || true
+if ! sudo -n true 2>/dev/null; then
+  echo "e2e start hook: sudo is not available, refusing the job" >&2
+  exit 1
+fi
+if ! sudo -n '{{ github_runner_reset_script }}'; then
+  echo "e2e start hook: the host is not clean after the reset, refusing the job" >&2
+  exit 1
+fi
+exit 0

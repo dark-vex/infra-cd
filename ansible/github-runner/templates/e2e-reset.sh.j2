@@ -1,0 +1,52 @@
+#!/bin/bash
+# {{ ansible_managed }}
+# e2e profile only. Resets the host to "no k3s": run as root through sudo from the job hook
+# on JOB_STARTED and JOB_COMPLETED, and by the unit before the runner starts.
+# Removal is best effort, but the script then CHECKS the result and exits 1, naming what is
+# left (paths and names only, never file content), so the fail-closed JOB_STARTED hook can
+# refuse the job. It exits 0 when the host is clean, including when there was nothing to do.
+# Removes what the validate-* workflows leave behind (their own cleanup is an `if: always()`
+# step that does not run after a crash): a k3s that restarts at boot holding the job's
+# secrets, the OpenEBS hostpath data and the kube credentials.
+# --one-file-system: a mount that survived a failed uninstall is left in place (and reported)
+# instead of being walked into.
+for s in /usr/local/bin/k3s-killall.sh /usr/local/bin/k3s-uninstall.sh; do
+  if [ -x "$s" ]; then
+    "$s" >/dev/null 2>&1 || true
+  fi
+done
+# Without the uninstall script (a crashed install, a hand fix) the units would stay forever.
+systemctl disable --now k3s.service k3s-agent.service >/dev/null 2>&1 || true
+rm -f /etc/systemd/system/k3s.service /etc/systemd/system/k3s.service.env \
+  /etc/systemd/system/k3s-agent.service /etc/systemd/system/k3s-agent.service.env >/dev/null 2>&1 || true
+systemctl daemon-reload >/dev/null 2>&1 || true
+rm -rf --one-file-system -- /etc/rancher/k3s /var/lib/rancher/k3s /var/lib/kubelet /var/lib/cni /etc/cni \
+  /run/k3s /run/flannel /var/openebs /tmp/discovered-ingress-hosts.txt \
+  '{{ github_runner_home }}/.kube' >/dev/null 2>&1 || true
+
+residue=0
+for p in {{ github_runner_e2e_residue_paths | join(' ') }} '{{ github_runner_home }}/.kube'; do
+  if [ -e "$p" ]; then
+    echo "e2e reset: residue left: $p" >&2
+    residue=1
+  fi
+done
+for u in k3s.service k3s-agent.service; do
+  if systemctl is-active --quiet "$u" 2>/dev/null; then
+    echo "e2e reset: unit still active: $u" >&2
+    residue=1
+  fi
+done
+for proc in k3s k3s-server k3s-agent containerd-shim-runc-v2; do
+  if pgrep -x "$proc" >/dev/null 2>&1; then
+    echo "e2e reset: process still running: $proc" >&2
+    residue=1
+  fi
+done
+for ifc in cni0 flannel.1; do
+  if ip link show "$ifc" >/dev/null 2>&1; then
+    echo "e2e reset: network interface still present: $ifc" >&2
+    residue=1
+  fi
+done
+exit "$residue"

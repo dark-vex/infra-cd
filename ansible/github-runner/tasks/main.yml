@@ -97,7 +97,7 @@
 - name: Warn about the e2e profile
   ansible.builtin.debug:
     msg: >-
-      The e2e profile gives every job on this host root (passwordless sudo and docker).
+      The e2e profile gives every job on this host root (passwordless sudo).
       Use it only on a VM that holds nothing else, and give it no Terraform or production
       credentials.
   when: github_runner_profile == 'e2e'
@@ -115,7 +115,7 @@
 
 - name: Install the packages
   ansible.builtin.apt:
-    name: "{{ github_runner_packages + (['docker.io'] if github_runner_profile == 'e2e' else []) }}"
+    name: "{{ github_runner_packages + (github_runner_e2e_packages if github_runner_profile == 'e2e' else []) }}"
     state: present
 
 # GitHub's recommendation: needrestart would otherwise restart the runner in the middle of
@@ -138,21 +138,16 @@
     group: root
     mode: "0644"
 
-- name: Make sure the docker group exists (e2e profile)
-  ansible.builtin.group:
-    name: docker
-    system: true
-  when: github_runner_profile == 'e2e'
-
-# groups with append false REPLACES the secondary groups: on the terraform profile that
-# also removes sudo, adm, docker and anything else an older hand-made account had.
+# groups with append false REPLACES the secondary groups on both profiles: that removes sudo,
+# adm, docker and anything else an older hand-made account had (the e2e profile gets its
+# privileges from the sudoers drop-in only, and no docker at all).
 - name: Create the runner user
   ansible.builtin.user:
     name: "{{ github_runner_user }}"
     shell: /bin/bash
     home: "{{ github_runner_home }}"
     create_home: true
-    groups: "{{ ['docker'] if github_runner_profile == 'e2e' else [] }}"
+    groups: []
     append: false
     password_lock: true
 
@@ -266,6 +261,68 @@
     - not github_runner_listener.stat.exists
     - not ansible_check_mode
 
+# e2e host prerequisites for k3s (the validate-* workflows install k3s on the host).
+- name: Install the e2e sysctl drop-in
+  ansible.builtin.copy:
+    dest: /etc/sysctl.d/90-github-runner-e2e.conf
+    content: |
+      # Managed by ansible/github-runner (e2e profile): what k3s and many pods need.
+      fs.inotify.max_user_instances = 8192
+      fs.inotify.max_user_watches = 524288
+      net.ipv4.ip_forward = 1
+    owner: root
+    group: root
+    mode: "0644"
+  register: github_runner_sysctl_file
+  when: github_runner_profile == 'e2e'
+
+# A container shares the kernel of its host: do not touch that from Molecule.
+- name: Apply the e2e sysctl settings
+  ansible.builtin.command: sysctl -p /etc/sysctl.d/90-github-runner-e2e.conf
+  changed_when: false
+  when:
+    - github_runner_profile == 'e2e'
+    - github_runner_sysctl_file is changed
+    - not ansible_check_mode
+    - (ansible_facts['virtualization_type'] | default('')) not in ['docker', 'container', 'podman']
+
+- name: Make sure the journald drop-in directory exists
+  register: github_runner_journald_dir
+  ansible.builtin.file:
+    path: /etc/systemd/journald.conf.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: github_runner_profile == 'e2e'
+
+# k3s and its pods are chatty; cap the journal so it cannot fill the 250 GB disk.
+- name: Cap the journal size (e2e profile)
+  ansible.builtin.copy:
+    dest: /etc/systemd/journald.conf.d/90-github-runner-e2e.conf
+    content: |
+      # Managed by ansible/github-runner (e2e profile).
+      [Journal]
+      SystemMaxUse=1G
+    owner: root
+    group: root
+    mode: "0644"
+  register: github_runner_journald_file
+  # --check on a fresh host: the directory above is only simulated, and copy refuses a
+  # destination directory that does not exist.
+  when:
+    - github_runner_profile == 'e2e'
+    - not (ansible_check_mode and github_runner_journald_dir is changed)
+
+- name: Apply the journal cap
+  ansible.builtin.systemd:
+    name: systemd-journald
+    state: restarted
+  when:
+    - github_runner_profile == 'e2e'
+    - github_runner_journald_file is changed
+    - not ansible_check_mode
+
 - name: Create the directory for the job hook
   ansible.builtin.file:
     path: /usr/local/lib/github-runner
@@ -283,6 +340,37 @@
     owner: root
     group: root
     mode: "0755"
+
+# Root-owned, called from the job hook through sudo before and after every job, so a
+# crashed or cancelled job (whose own cleanup step never ran) cannot leave a k3s running
+# with the job's secrets, nor data for the next job.
+- name: Install the host reset script (e2e profile)
+  ansible.builtin.template:
+    src: "{{ github_runner_templates_dir }}/e2e-reset.sh.j2"
+    dest: "{{ github_runner_reset_script }}"
+    owner: root
+    group: root
+    mode: "0755"
+  when: github_runner_profile == 'e2e'
+
+# Fails the job when the host is not clean (the fail-closed JOB_STARTED hook of the unit).
+- name: Install the fail-closed start hook (e2e profile)
+  ansible.builtin.template:
+    src: "{{ github_runner_templates_dir }}/e2e-job-started.sh.j2"
+    dest: /usr/local/lib/github-runner/e2e-job-started.sh
+    owner: root
+    group: root
+    mode: "0755"
+  when: github_runner_profile == 'e2e'
+
+- name: Remove the e2e host reset script and start hook (terraform profile)
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ github_runner_reset_script }}"
+    - /usr/local/lib/github-runner/e2e-job-started.sh
+  when: github_runner_profile == 'terraform'
 
 # 14 Terraform workflows use setup-terraform's wrapper, a script that starts with
 # `#!/usr/bin/env node`; a fresh runner has no node, so `terraform init` died with

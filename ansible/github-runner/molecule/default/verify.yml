@@ -30,6 +30,7 @@
     arch: "{{ github_runner_arch_map[ansible_facts['architecture']] }}"
     tarball: "/var/tmp/{{ github_runner_archive }}"
     unit_path: "/etc/systemd/system/{{ github_runner_unit }}"
+    started_hook: "{{ 'e2e-job-started.sh' if profile == 'e2e' else 'job-hook.sh' }}"
   tasks:
     - name: Read the account, its groups and the sudo rules
       ansible.builtin.command: "{{ item }}"
@@ -57,10 +58,10 @@
           - sudo_try.rc != 0
       when: profile == 'terraform'
 
-    - name: The e2e profile has docker and passwordless sudo
+    - name: The e2e profile has passwordless sudo and no docker group
       ansible.builtin.assert:
         that:
-          - "'docker' in account.results[0].stdout.split()"
+          - "'docker' not in account.results[0].stdout.split()"
           - "'NOPASSWD' in account.results[1].stdout"
           - sudo_try.rc == 0
       when: profile == 'e2e'
@@ -279,7 +280,7 @@
         - "{{ github_runner_dir }}/.env"
       register: files
 
-    - name: The hook and the unit are root-owned, and the job account cannot edit them
+    - name: The hook and the unit are root-owned
       ansible.builtin.assert:
         that:
           - files.results[0].stat.pw_name == 'root'
@@ -299,7 +300,8 @@
         that:
           - "'User=' ~ github_runner_user in (unit_raw.content | b64decode)"
           - "'ExecStart=' ~ github_runner_dir ~ '/runsvc.sh' in (unit_raw.content | b64decode)"
-          - "'ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/lib/github-runner/job-hook.sh' in (unit_raw.content | b64decode)"
+          - "('JOB_STARTED=/usr/local/lib/github-runner/' ~ started_hook) in (unit_raw.content | b64decode)"
+          - "(('ExecStartPre=-+' ~ github_runner_reset_script) in (unit_raw.content | b64decode)) == (profile == 'e2e')"
           - "'ACTIONS_RUNNER_HOOK_JOB_COMPLETED=/usr/local/lib/github-runner/job-hook.sh' in (unit_raw.content | b64decode)"
           - ('NoNewPrivileges=yes' in (unit_raw.content | b64decode)) == (profile == 'terraform')
           - ('UMask=0077' in (unit_raw.content | b64decode)) == (profile == 'terraform')
@@ -328,7 +330,7 @@
     - name: The unrelated file survived (hosts that were prepared)
       ansible.builtin.assert:
         that: leftovers.results[-1].stat.exists
-      when: inventory_hostname != 'runner-fresh'
+      when: inventory_hostname not in ['runner-fresh', 'runner-e2e-fresh']
 
     # The hook is what protects the NEXT job, so run it as the runner user the way the
     # runner would, with fresh leftovers in place: the credential files, a tfrc file, a saved
@@ -412,3 +414,185 @@
       register: hook_again
       changed_when: false
       failed_when: hook_again.rc != 0 or hook_again.stdout != ''
+
+# --- e2e profile: no docker, host prerequisites, the host reset -------------------------
+- name: Verify the e2e host
+  hosts: runner-e2e:runner-e2e-fresh
+  become: true
+  gather_facts: true
+  vars_files:
+    - ../../vars/main.yml
+  vars:
+    github_runner_name: "{{ inventory_hostname }}"
+  tasks:
+    - name: Look for docker and the prerequisite packages
+      ansible.builtin.package_facts:
+        manager: apt
+
+    - name: No docker package, the prerequisites are installed
+      ansible.builtin.assert:
+        that:
+          - "'docker.io' not in ansible_facts.packages"
+          - github_runner_e2e_packages | difference(ansible_facts.packages.keys() | list) | length == 0
+
+    - name: Read the sysctl and journald drop-ins
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - /etc/sysctl.d/90-github-runner-e2e.conf
+        - /etc/systemd/journald.conf.d/90-github-runner-e2e.conf
+      register: dropins
+
+    - name: The drop-ins hold the intended settings
+      ansible.builtin.assert:
+        that:
+          - "'fs.inotify.max_user_instances = 8192' in (dropins.results[0].content | b64decode)"
+          - "'fs.inotify.max_user_watches = 524288' in (dropins.results[0].content | b64decode)"
+          - "'net.ipv4.ip_forward = 1' in (dropins.results[0].content | b64decode)"
+          - "'SystemMaxUse=1G' in (dropins.results[1].content | b64decode)"
+
+    - name: The unit does not set NoNewPrivileges
+      ansible.builtin.command: "grep -q NoNewPrivileges /etc/systemd/system/{{ github_runner_unit }}"
+      register: nnp
+      changed_when: false
+      failed_when: nnp.rc != 1
+
+    - name: Look at the reset script
+      ansible.builtin.stat:
+        path: "{{ github_runner_reset_script }}"
+      register: reset_stat
+
+    - name: It is root-owned (an e2e job has root through sudo anyway)
+      ansible.builtin.assert:
+        that:
+          - reset_stat.stat.pw_name == 'root'
+          - reset_stat.stat.mode == '0755'
+
+    - name: The hook calls the reset
+      ansible.builtin.command: "grep -q 'sudo -n .{{ github_runner_reset_script }}.' /usr/local/lib/github-runner/job-hook.sh"
+      changed_when: false
+
+    - name: The reset exits 0 under bash -e when there is nothing to remove
+      ansible.builtin.command: "/usr/bin/bash --noprofile --norc -e -o pipefail {{ github_runner_reset_script }}"
+      changed_when: false
+
+    - name: The fail-closed start hook passes on a clean host
+      ansible.builtin.command: /usr/bin/bash --noprofile --norc -e -o pipefail /usr/local/lib/github-runner/e2e-job-started.sh
+      become: true
+      become_user: "{{ github_runner_user }}"
+      changed_when: false
+
+    - name: The hook (as the runner user, through sudo) also exits 0
+      ansible.builtin.command: /usr/bin/bash --noprofile --norc -e -o pipefail /usr/local/lib/github-runner/job-hook.sh
+      become: true
+      become_user: "{{ github_runner_user }}"
+      changed_when: false
+
+    - name: Plant a fake uninstall script and the leftovers of a k3s job
+      ansible.builtin.shell: |
+        set -e
+        printf '#!/bin/sh\ntouch /tmp/uninstall-ran\n' > /usr/local/bin/k3s-uninstall.sh
+        chmod 0755 /usr/local/bin/k3s-uninstall.sh
+        mkdir -p /var/openebs/local /var/lib/rancher/k3s /etc/rancher/k3s {{ github_runner_home }}/.kube
+        touch /var/openebs/local/x /var/lib/rancher/k3s/x {{ github_runner_home }}/.kube/config
+      changed_when: false
+
+    - name: Run the hook as the runner user, as a job would
+      ansible.builtin.command: /usr/bin/bash --noprofile --norc -e -o pipefail /usr/local/lib/github-runner/job-hook.sh
+      become: true
+      become_user: "{{ github_runner_user }}"
+      changed_when: false
+
+    - name: Look at what is left
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /tmp/uninstall-ran
+        - /var/openebs
+        - /var/lib/rancher/k3s
+        - /etc/rancher/k3s
+        - "{{ github_runner_home }}/.kube"
+      register: after_reset
+
+    - name: The uninstall ran and everything else is gone
+      ansible.builtin.assert:
+        that:
+          - after_reset.results[0].stat.exists
+          - not (after_reset.results[1:] | map(attribute='stat.exists') | max)
+
+    - name: The start hook refuses a host whose residue cannot be removed
+      block:
+        - name: Make a path the reset cannot delete (an immutable file)
+          ansible.builtin.shell: |
+            set -e
+            mkdir -p /var/lib/kubelet/keep
+            touch /var/lib/kubelet/keep/x
+            chattr +i /var/lib/kubelet/keep/x
+          changed_when: false
+        - name: The start hook exits non-zero and names the path
+          ansible.builtin.command: /usr/bin/bash --noprofile --norc -e -o pipefail /usr/local/lib/github-runner/e2e-job-started.sh
+          become: true
+          become_user: "{{ github_runner_user }}"
+          register: closed
+          changed_when: false
+          failed_when: closed.rc != 1 or '/var/lib/kubelet' not in closed.stderr
+      always:
+        - name: Remove the immutable file
+          ansible.builtin.shell: chattr -i /var/lib/kubelet/keep/x; rm -rf /var/lib/kubelet
+          changed_when: false
+          failed_when: false
+
+    - name: The reset (and so the start hook) refuses a host with a surviving k3s process
+      block:
+        - name: Start a process that looks like a leftover k3s
+          ansible.builtin.shell: |
+            cp "$(command -v sleep)" /var/tmp/k3s
+            systemd-run --unit=fake-k3s /var/tmp/k3s 600
+            sleep 1
+          changed_when: false
+        - name: The reset exits 1 and names the process
+          ansible.builtin.command: "{{ github_runner_reset_script }}"
+          register: proc_reset
+          changed_when: false
+          failed_when: "proc_reset.rc != 1 or 'process still running' not in proc_reset.stderr"
+        - name: The start hook exits 1 as well
+          ansible.builtin.command: /usr/bin/bash --noprofile --norc -e -o pipefail /usr/local/lib/github-runner/e2e-job-started.sh
+          become: true
+          become_user: "{{ github_runner_user }}"
+          register: proc_hook
+          changed_when: false
+          failed_when: proc_hook.rc != 1
+      always:
+        - name: Stop the fake process
+          ansible.builtin.systemd:
+            name: fake-k3s
+            state: stopped
+          failed_when: false
+        - name: Remove the fake binary
+          ansible.builtin.file:
+            path: /var/tmp/k3s
+            state: absent
+
+    - name: The reset removes a k3s unit that has no uninstall script
+      block:
+        - name: Plant a unit file
+          ansible.builtin.copy:
+            dest: /etc/systemd/system/k3s.service
+            content: "[Service]\nExecStart=/bin/true\n"
+            mode: "0644"
+        - name: Run the reset
+          ansible.builtin.command: "{{ github_runner_reset_script }}"
+          changed_when: false
+        - name: The unit file is gone
+          ansible.builtin.stat:
+            path: /etc/systemd/system/k3s.service
+          register: unit_gone
+          failed_when: unit_gone.stat.exists
+
+    - name: Clean up the planted files
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /usr/local/bin/k3s-uninstall.sh
+        - /tmp/uninstall-ran

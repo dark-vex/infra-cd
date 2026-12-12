@@ -88,7 +88,7 @@ no-op that proves `~/.terraformrc` is absent at its start.
 | Profile | Use | Privileges |
 |---|---|---|
 | `terraform` (default) | Terraform workflows | no sudo, no docker group, `NoNewPrivileges=yes`, `UMask=0077` |
-| `e2e` | the `validate-*` workflows that install k3s on the host | passwordless sudo and docker: root for every job, so only on a VM that holds nothing else and with no Terraform or production credentials |
+| `e2e` | the `validate-*` workflows that install k3s on the host | passwordless sudo (no docker): root for every job, so only on a VM that holds nothing else and with no Terraform or production credentials |
 
 Pass `-e github_runner_profile=e2e` for the second one. The workflows must ask for the label
 (`runs-on: [self-hosted, terraform]` or `[self-hosted, e2e]`); the role cannot do that. With a
@@ -127,3 +127,33 @@ There is no password. The VMs are built with cloud-init key-only access: the use
 in 1Password that `terraform/proxmox/runners/data.tf` reads. Log in with the matching private
 key (your ssh-agent or the 1Password SSH agent). The `github-runner` account has no SSH key
 and a locked password: reach it with `sudo -iu github-runner` from `daniele`.
+
+## The e2e profile (CODE-146)
+
+For the dedicated e2e VMs (`terraform/proxmox/runners/`, "e2e runners"). Run
+`--check --diff` first, then with `-e github_runner_profile=e2e`. Add a placement label
+(`-e '{"github_runner_labels": ["psp"]}'`, or `gen8` on the other host) so
+`.github/workflows/e2e-runner-smoke.yml` can target each host.
+
+- No docker package or group. Packages `conntrack iptables ipset iproute2`; a sysctl drop-in
+  (`fs.inotify.max_user_instances=8192`, `max_user_watches=524288`, `net.ipv4.ip_forward=1`);
+  a journald cap (`SystemMaxUse=1G`).
+- **Host reset:** the job hook calls `/usr/local/lib/github-runner/e2e-reset.sh` with
+  `sudo -n ... || true` before and after every job, and the unit runs it once more at start
+  (`ExecStartPre=-+`, 20 min timeout), so a reboot after a crash does not leave k3s up with the last job's
+  secrets. The JOB_STARTED hook of this profile (`e2e-job-started.sh`) **fails closed**: if
+  sudo is missing or any k3s/kubelet/CNI/OpenEBS path or `~/.kube` is still there after the
+  reset, it exits non-zero and the runner fails that job instead of running it next to the
+  leftovers (a stuck runner is the intended result; fix the host). The completion hook stays
+  best effort. The files are root-owned, but an e2e job has root through sudo, so this is
+  cleanup and a tripwire, not a boundary. It runs `k3s-killall.sh` /
+  `k3s-uninstall.sh` when present, then deletes the k3s, kubelet, CNI and OpenEBS data,
+  `/tmp/discovered-ingress-hosts.txt` and `~/.kube`, and a k3s unit left without its uninstall
+  script. Removal is best effort, but the script then verifies the result and exits 1, naming
+  what is left (paths, an active k3s unit or process, a `cni0`/`flannel.1` interface); the
+  start hook turns that into a refused job. It exits 0 on a clean host.
+- **First-run checks** on the host: `systemctl show <unit> -p NoNewPrivileges` is `no`,
+  `sudo -u github-runner sudo -n true` works, `sysctl fs.inotify.max_user_watches`, `dpkg -l
+  conntrack ipset`. Then run `e2e-runner-smoke` on each host before any real job.
+- **Do not register these before** a test-only 1Password Connect token and the `*_TEST` SOPS
+  keys exist as `kubenuc-test` environment secrets: jobs otherwise get the production token.
