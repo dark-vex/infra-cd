@@ -40,25 +40,11 @@ creation_rules:
     age: age10zqzjdvku9q2qpq34pqjvss9jarc86wyqxe07x6f0qd8c2w9tvss03awl3
     encrypted_regex: ^(data|stringData)$
 
-  # kubenuc-test 1password bootstrap secret (external consumer of kubenuc's Connect
-  # server, dedicated per-consumer token per the CODE 1Password token-split plan)
-  - path_regex: clusters/kubenuc-test/1password-secrets/secrets/.*\.sops\.yaml$
-    age: age1qwhpwjgw3c7trgrtjv7k309suma9l6qu8yrh4at80clrymrczvss8xq69u
-    encrypted_regex: ^(data|stringData)$
-
   # kubenuc-test e2e: static, test-only credentials for apps whose production
   # OnePasswordItems must not reach the throwaway cluster (CODE-152). Fake values;
   # encrypted anyway to follow the repo rule against committed credentials.
   - path_regex: clusters/kubenuc-test/test-credentials/.*\.sops\.yaml$
     age: age1qwhpwjgw3c7trgrtjv7k309suma9l6qu8yrh4at80clrymrczvss8xq69u
-    encrypted_regex: ^(data|stringData)$
-
-  # k3s-prod-test 1password bootstrap secret (external consumer of kubenuc's Connect
-  # server, dedicated per-consumer token per the CODE 1Password token-split plan;
-  # this cluster is only ever bootstrapped through CI's synthetic flow, so this
-  # file/rule has no effect on the real committed root Kustomization used there)
-  - path_regex: clusters/k3s-prod-test/1password-secrets/secrets/.*\.sops\.yaml$
-    age: age1we4kjkxtqxd6ne9tx458tw2jsswwfzll8rs6mjsa4g40zn8nj97qk9mf46
     encrypted_regex: ^(data|stringData)$
 
   # Terraform DNS — Cloudflare zone IDs and DNS record definitions
