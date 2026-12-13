@@ -1,3 +1,4 @@
+# The Connect token and endpoint come from the terraform-prod environment secrets (OP_TOKEN, OP_ENDPOINT).
 provider "onepassword" {
   connect_url   = var.onepassword_endpoint
   connect_token = var.onepassword_token
