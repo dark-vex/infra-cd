@@ -1,0 +1,4 @@
+# Age PUBLIC keys that must not appear in .sops.yaml or in any SOPS file (CODE-139).
+# One key per line; text after # is a comment. Add a key here when its private half is retired
+# (re-keyed away from, or known exposed). Checked by .github/scripts/check-sops-recipients.py.
+# Public keys only: never put private key material (AGE-SECRET-KEY-...) in this file.

@@ -6,6 +6,7 @@ creation_rules:
   # k8s-vms-daniele cluster — replace with actual age public key after `age-keygen`
   - path_regex: clusters/k8s-vms-daniele/vars/.*\.sops\.yaml$
     age: age10zqzjdvku9q2qpq34pqjvss9jarc86wyqxe07x6f0qd8c2w9tvss03awl3
+    encrypted_regex: ^(data|stringData)$
 
   # k3s-rabbit cluster — replace with actual age public key after `age-keygen`
   - path_regex: clusters/k3s-rabbit/vars/.*\.sops\.yaml$

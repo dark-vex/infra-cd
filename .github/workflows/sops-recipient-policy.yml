@@ -1,0 +1,52 @@
+---
+# Checks every committed SOPS file against the creation rules of .sops.yaml and the retired-recipient
+# list (CODE-139, HCSEC-2026-64 re-key). Files are parsed (PyYAML, json), not pattern-matched. It reads
+# only the public `sops:` recipients, never decrypts, needs no key and no secret, so it is safe on pull
+# requests from forks. It is a structural check: it cannot prove encryption, a valid MAC, a rotated
+# data key or that a file decrypts.
+#
+# No `paths:` filter on purpose: the run takes seconds, and a path filter would leave the check
+# "pending" on unrelated pull requests if it is ever made a required check.
+name: sops-recipient-policy
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  policy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # The revision the retired list is compared with: the PR base, or the previous tip on a push.
+      BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.15'
+
+      - name: Install PyYAML
+        run: pip install pyyaml==6.0.2
+
+      - name: Check recipients against .sops.yaml and the retired list
+        run: |
+          base=""
+          if [ -n "$BASE_SHA" ] && [ -n "${BASE_SHA//0/}" ]; then
+            git fetch --no-tags --depth=1 origin "$BASE_SHA"
+            base="$BASE_SHA"
+          fi
+          python3 .github/scripts/check-sops-recipients.py ${base:+--base-ref "$base"}
+
+      - name: Run the tests of the check
+        run: python3 .github/scripts/test_check_sops_recipients.py
