@@ -1,3 +1,4 @@
+# CODE-152: the e2e no longer deploys the 1Password operator; this mirror needs no operator and no production credentials.
 ---
 apiVersion: v1
 kind: Namespace

@@ -10,6 +10,7 @@ on:
     paths:
       - 'clusters/k8s-vms-daniele/**'
       - 'clusters/k3s-prod-test/apps/**'
+      - '.github/workflows/validate-k8s-vms.yml'
 
 jobs:
   detect-changes:
@@ -387,7 +388,7 @@ jobs:
             [cert-manager]="letsencrypt ClusterIssuer is hardcoded to production ACME — its ingress-shim would auto-create real Certificate/Order objects for any already-reconciled Ingress carrying cert-manager.io/cluster-issuer: letsencrypt (fluxcd carries this annotation today and is separately excluded, but a future app that isn't could combine with an included cert-manager)"
             [teleport-agent]="real production Teleport join token synced via CI's real OP_TOKEN (the k3s-prod-test mirror applies the production secrets path) - a throwaway PR agent would join the real Teleport cluster (CODE-152)"
             [karakeep]="real production NextAuth, Meilisearch and OpenAI API keys synced via CI's real OP_TOKEN; it has no k3s-prod-test mirror, so the real deploy would be applied (CODE-152)"
-            [1password]="the e2e no longer deploys the 1Password operator or any 1Password token (CODE-152), so the k3s-prod-test 1password mirror would install an operator with no token; its manifests are validated offline"
+            [1password]="the e2e no longer deploys the 1Password operator or any 1Password token (CODE-152), so the k3s-prod-test 1password mirror would install an operator with no token; it gets no runtime test in this e2e"
           )
 
           for APP in $DEPLOY_APPS; do
