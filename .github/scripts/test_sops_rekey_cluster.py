@@ -1,0 +1,520 @@
+#!/usr/bin/env python3
+"""Tests for the production-cluster re-key tools (CODE-139/136):
+scripts/sops-rekey-cluster.sh, scripts/sops-rekey-connect-replace.py, scripts/sops-rekey-connect-vaults.sh.
+
+Part 1 checks the cluster table against the real repository (no sops needed). Part 2 runs the scripts in throwaway
+git repositories with the real sops and age and DISPOSABLE keys (skipped where they are not installed). No real
+key, no secret, no network. Run: python3 .github/scripts/test_sops_rekey_cluster.py
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+import unittest
+
+import yaml
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+CLUSTER = os.path.join(ROOT, "scripts", "sops-rekey-cluster.sh")
+HAVE = shutil.which("sops") and shutil.which("age-keygen")
+SOPS_NAME = re.compile(r"\.sops\.(yaml|yml|json)$")
+
+
+def jwt(tag="base"):
+    """A JWT-shaped test value built from pieces, so that no token-looking literal sits in the file."""
+    return ".".join(["eyJhbGciOi", "eyJ" + tag, "c2ln" + tag])
+
+
+def read(path):
+    with open(path) as fh:
+        return fh.read()
+
+
+def sh(*cmd, cwd=None, env=None, check=True):
+    r = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd, env=env)
+    if check and r.returncode != 0:
+        raise AssertionError(f"{cmd}: {r.stderr}{r.stdout}")
+    return r
+
+
+def rows(cluster, cwd=ROOT):
+    out = sh("bash", CLUSTER, "show", cluster, cwd=cwd).stdout
+    return [tuple(l.split("\t")) for l in out.splitlines() if l]
+
+
+class Table(unittest.TestCase):
+    """The table must not drift from the repository."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.clusters = sh("bash", CLUSTER, "list").stdout.split()
+        cls.rules = yaml.safe_load(read(os.path.join(ROOT, ".sops.yaml")))["creation_rules"]
+
+    def test_the_four_production_clusters_are_listed(self):
+        self.assertEqual(sorted(self.clusters), ["k3s-rabbit", "k8s-vms-daniele", "kubenuc", "oc-ampere"])
+
+    def test_the_table_lists_exactly_the_tracked_sops_files_of_those_clusters(self):
+        tracked = sh("git", "ls-files", "-z", "--", *[f"clusters/{c}" for c in self.clusters], cwd=ROOT).stdout.split("\0")
+        in_repo = {p for p in tracked if p and SOPS_NAME.search(p)}
+        in_table = {f for c in self.clusters for _k, _r, f in rows(c)}
+        self.assertEqual(in_table, in_repo, "a SOPS file of a production cluster is missing from, or extra in, scripts/sops-rekey-cluster.sh")
+
+    def test_each_rule_is_in_sops_yaml_and_is_the_first_match_of_its_file(self):
+        text = read(os.path.join(ROOT, ".sops.yaml"))
+        for c in self.clusters:
+            for _kind, rule, path in rows(c):
+                self.assertEqual(len(re.findall(r"(?m)^\s*-\s+path_regex:\s*" + re.escape(rule) + r"\s*$", text)), 1, f"{c}: {rule}")
+                first = next(r["path_regex"] for r in self.rules if re.search(r["path_regex"], path))
+                self.assertEqual(first, rule, f"{c}: another rule matches {path} first")
+
+    def test_each_cluster_has_one_key_for_all_its_files(self):
+        for c in self.clusters:
+            keys = set()
+            for _k, _r, f in rows(c):
+                keys.add(tuple(sorted(e["recipient"] for e in yaml.safe_load(read(os.path.join(ROOT, f)))["sops"]["age"])))
+            self.assertEqual(len(keys), 1, f"{c}: its files do not share one recipient set")
+        sets = {tuple(sorted(e["recipient"] for e in yaml.safe_load(read(os.path.join(ROOT, rows(c)[0][2])))["sops"]["age"])) for c in self.clusters}
+        self.assertEqual(len(sets), len(self.clusters), "two clusters share an age key")
+
+    def test_connect_files_are_secrets_with_stringdata_and_vars_files_are_not_connect(self):
+        for c in self.clusters:
+            for kind, _r, f in rows(c):
+                doc = yaml.safe_load(read(os.path.join(ROOT, f)))
+                if kind == "connect":
+                    self.assertEqual(doc["kind"], "Secret", f)
+                    self.assertIn("stringData", doc, f)
+                    self.assertNotIn("data", doc, f)
+                    self.assertEqual(doc["metadata"]["namespace"], "1password", f)
+
+    def test_flux_decrypts_with_sops_age_in_the_two_places_the_runbook_names(self):
+        for c in self.clusters:
+            docs = [d for d in yaml.safe_load_all(read(os.path.join(ROOT, "clusters", c, "cluster-vars.yaml"))) if d]
+            kus = [d for d in docs if d.get("kind") == "Kustomization" and d["metadata"]["name"] == "cluster-vars"]
+            self.assertEqual(len(kus), 1, c)
+            self.assertEqual(kus[0]["spec"]["decryption"], {"provider": "sops", "secretRef": {"name": "sops-age"}}, c)
+            if any(k == "connect" for k, _r, _f in rows(c)):
+                deploy = [p for p in ("deploy.yaml", "deploy.yml") if os.path.exists(os.path.join(ROOT, "clusters", c, "apps", "1password", p))][0]
+                names = {d["metadata"]["name"]: d for d in yaml.safe_load_all(read(os.path.join(ROOT, "clusters", c, "apps", "1password", deploy))) if d}
+                self.assertEqual(names["1password-secrets"]["spec"]["decryption"]["secretRef"]["name"], "sops-age", c)
+                self.assertEqual(names["1password-secrets"]["spec"]["targetNamespace"], "1password", c)
+                self.assertIn("1p-operator", names, c)
+
+    def test_the_helm_release_is_one_release_with_connect_and_operator(self):
+        for c in self.clusters:
+            d = os.path.join(ROOT, "clusters", c, "apps", "1password", "manifests")
+            if not os.path.isdir(d):
+                continue
+            rel = yaml.safe_load(read(os.path.join(d, [f for f in os.listdir(d) if f.startswith("release")][0])))
+            self.assertEqual(rel["metadata"]["name"], "1p-operator", c)
+            self.assertEqual(rel["metadata"]["namespace"], "1password", c)
+            self.assertTrue(rel["spec"]["values"]["connect"]["create"], c)
+            self.assertTrue(rel["spec"]["values"]["operator"]["create"], c)
+
+    def test_unknown_cluster_and_usage(self):
+        self.assertEqual(sh("bash", CLUSTER, "show", "nope", check=False).returncode, 2)
+        self.assertEqual(sh("bash", CLUSTER, check=False).returncode, 2)
+
+
+class Vaults(unittest.TestCase):
+    def test_counts_per_vault_and_fail_closed(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        repo = tmp.name
+        os.makedirs(os.path.join(repo, "scripts"))
+        shutil.copy(os.path.join(ROOT, "scripts", "sops-rekey-connect-vaults.sh"), os.path.join(repo, "scripts"))
+        sh("git", "init", "-q", repo)
+        os.makedirs(os.path.join(repo, "clusters", "c1"))
+        os.makedirs(os.path.join(repo, "clusters", "c2"))
+        with open(os.path.join(repo, "clusters", "c1", "a.yaml"), "w") as fh:
+            fh.write('kind: OnePasswordItem\nspec:\n  itemPath: "vaults/va/items/i1"\n---\nkind: OnePasswordItem\nspec:\n  itemPath: vaults/va/items/i2\n---\nspec:\n  itemPath: "vaults/vb/items/i3" # why\n')
+        sh("git", "add", "-A", cwd=repo)
+        script = os.path.join(repo, "scripts", "sops-rekey-connect-vaults.sh")
+        r = sh("bash", script, "c1", cwd=repo)
+        self.assertEqual(sorted(r.stdout.split("\n")[:2]), ["1 vb", "2 va"])
+        self.assertIn("no OnePasswordItem references", sh("bash", script, "c2", cwd=repo).stdout)
+        with open(os.path.join(repo, "clusters", "c2", "b.yaml"), "w") as fh:
+            fh.write("spec:\n  itemPath: something/else\n")
+        sh("git", "add", "-A", cwd=repo)
+        r = sh("bash", script, "c2", cwd=repo, check=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("not of the form", r.stderr)
+        self.assertEqual(sh("bash", script, "nope", cwd=repo, check=False).returncode, 2)
+        self.assertEqual(sh("bash", script, "../x", cwd=repo, check=False).returncode, 2)
+
+    def test_consumers_mode_lists_literal_vault_values_only(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        repo = tmp.name
+        os.makedirs(os.path.join(repo, "scripts"))
+        shutil.copy(os.path.join(ROOT, "scripts", "sops-rekey-connect-vaults.sh"), os.path.join(repo, "scripts"))
+        sh("git", "init", "-q", repo)
+        os.makedirs(os.path.join(repo, "clusters", "c1"))
+        os.makedirs(os.path.join(repo, "terraform"))
+        os.makedirs(os.path.join(repo, "ansible"))
+        with open(os.path.join(repo, "clusters", "c1", "a.yaml"), "w") as fh:
+            fh.write('spec:\n  itemPath: "vaults/va/items/i1"\n')
+        with open(os.path.join(repo, "terraform", "a.tf"), "w") as fh:
+            fh.write('data "onepassword_item" "x" {\n  vault = "abc123"\n}\ndata "onepassword_item" "y" {\n  vault = local.v\n}\ndata "onepassword_item" "z" {\n  vault = var.v\n}\n')
+        with open(os.path.join(repo, "ansible", "p.yml"), "w") as fh:
+            fh.write("- debug: {msg: x}\n  vars:\n    vault: k8s_vault\n")
+        with open(os.path.join(repo, "terraform", "b.sh"), "w") as fh:
+            fh.write("VAULT_ID=UpperVault9\n")
+        sh("git", "add", "-A", cwd=repo)
+        script = os.path.join(repo, "scripts", "sops-rekey-connect-vaults.sh")
+        plain = sh("bash", script, "c1", cwd=repo).stdout
+        self.assertNotIn("candidates", plain)
+        out = sh("bash", script, "c1", "--consumers", cwd=repo).stdout
+        self.assertIn("candidates", out)
+        self.assertIn("abc123", out)
+        self.assertIn("k8s_vault", out)
+        self.assertIn("UpperVault9", out)
+        self.assertNotIn("local", out.split("candidates")[1])
+        self.assertNotIn("var", out.split("candidates")[1].replace("variables", ""))
+        self.assertEqual(sh("bash", script, "c1", "--nope", cwd=repo, check=False).returncode, 2)
+
+    def test_the_real_repository_has_items_for_the_three_operator_clusters(self):
+        for c in ("kubenuc", "k8s-vms-daniele", "k3s-rabbit"):
+            out = sh("bash", os.path.join(ROOT, "scripts", "sops-rekey-connect-vaults.sh"), c).stdout.split("\n")
+            self.assertTrue(all(re.match(r"^[0-9]+ \S+$", l) for l in out if l), c)
+        self.assertIn("no OnePasswordItem", sh("bash", os.path.join(ROOT, "scripts", "sops-rekey-connect-vaults.sh"), "oc-ampere").stdout)
+
+
+def gen(path):
+    sh("age-keygen", "-o", path)
+    return sh("age-keygen", "-y", path).stdout.strip()
+
+
+VAR_RULE = {"kubenuc": r"clusters/kubenuc/vars/.*\.sops\.yaml$", "k3s-rabbit": r"clusters/k3s-rabbit/vars/.*\.sops\.yaml$", "oc-ampere": r"clusters/oc-ampere/vars/.*\.sops\.yaml$"}
+CON_RULE = {"kubenuc": r"clusters/kubenuc/apps/1password/secrets/.*\.sops\.yaml$", "k3s-rabbit": r"clusters/k3s-rabbit/apps/1password/secrets/.*\.sops\.yaml$"}
+CRED_JSON = json.dumps({"verifier": {"salt": "x"}, "version": "2", "deviceUuid": "d"})
+
+
+@unittest.skipUnless(HAVE, "sops and age-keygen are not installed")
+class Flow(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.repo = os.path.join(self.tmp.name, "repo")
+        self.K = os.path.join(self.tmp.name, "keys")
+        os.makedirs(self.K, mode=0o700)
+        os.makedirs(os.path.join(self.repo, "scripts"))
+        os.makedirs(os.path.join(self.repo, ".github", "scripts"))
+        for f in ("sops-rekey-cluster.sh", "sops-rekey-connect-replace.py", "sops-rekey-rules.py", "sops-rekey-verify.sh"):
+            shutil.copy(os.path.join(ROOT, "scripts", f), os.path.join(self.repo, "scripts", f))
+        shutil.copy(os.path.join(ROOT, ".github", "scripts", "check-sops-recipients.py"), os.path.join(self.repo, ".github", "scripts"))
+        sh("git", "init", "-q", "-b", "trunk", self.repo)
+        self.pub = {}
+        rules = "creation_rules:\n"
+        for c in ("kubenuc", "k3s-rabbit", "oc-ampere"):
+            self.pub[c] = gen(os.path.join(self.K, f"{c}-old.txt"))
+            rules += f"  - path_regex: {VAR_RULE[c]}\n    age: {self.pub[c]}\n"
+            if c in CON_RULE:
+                rules += f"  - path_regex: {CON_RULE[c]}\n    age: {self.pub[c]}\n    encrypted_regex: ^(data|stringData)$\n"
+        self.write(".sops.yaml", rules)
+        self.write(".sops-retired-recipients", "# none\n")
+        for c in ("kubenuc", "k3s-rabbit", "oc-ampere"):
+            self.write(f"clusters/{c}/vars/cluster-vars.sops.yaml", "CLUSTER_NAME: demo\nTOKEN: fake-token\n")
+        self.secret("clusters/kubenuc/apps/1password/secrets/1password-connect-credentials.sops.yaml", "1password-connect-credentials", {"credentials": CRED_JSON, "token": jwt()}, "kubenuc")
+        self.secret("clusters/k3s-rabbit/apps/1password/secrets/op-credentials.sops.yaml", "op-credentials", {"1password-credentials.json": CRED_JSON}, "k3s-rabbit")
+        self.secret("clusters/k3s-rabbit/apps/1password/secrets/onepassword-token.sops.yaml", "onepassword-token", {"token": jwt()}, "k3s-rabbit")
+        for c in ("kubenuc", "k3s-rabbit", "oc-ampere"):
+            sh("sops", "-e", "--age", self.pub[c], "-i", f"clusters/{c}/vars/cluster-vars.sops.yaml", cwd=self.repo)
+        self.commit("base")
+        sh("git", "switch", "-q", "-c", "work", cwd=self.repo)
+        for c in ("kubenuc", "k3s-rabbit", "oc-ampere"):
+            self.pub[c + "-new"] = gen(os.path.join(self.K, f"{c}-new.txt"))
+
+    def write(self, rel, text):
+        p = os.path.join(self.repo, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as fh:
+            fh.write(text)
+
+    def secret(self, rel, name, values, cluster):
+        body = {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": name, "namespace": "1password"}, "stringData": values}
+        self.write(rel, yaml.safe_dump(body, sort_keys=False))
+        sh("sops", "-e", "--age", self.pub[cluster], "--encrypted-regex", "^(data|stringData)$", "-i", rel, cwd=self.repo)
+
+    def commit(self, msg):
+        sh("git", "add", "-A", "-f", cwd=self.repo)
+        env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+        sh("git", "-c", "commit.gpgsign=false", "commit", "-qm", msg, cwd=self.repo, env=env)
+        sh("git", "update-ref", "refs/remotes/origin/main", "HEAD", cwd=self.repo)
+
+    def env(self, **extra):
+        return dict(os.environ, PYTHONDONTWRITEBYTECODE="1", K=self.K, **extra)
+
+    def cluster(self, phase, c, check=True):
+        time.sleep(1.1)  # sops stamps lastmodified to the second
+        return sh("bash", "scripts/sops-rekey-cluster.sh", phase, c, cwd=self.repo, env=self.env(), check=check)
+
+    def inputs(self, c, **files):
+        d = os.path.join(self.K, f"{c}-connect")
+        os.makedirs(d, exist_ok=True)
+        for k, v in files.items():
+            with open(os.path.join(d, k.replace("__", "-")), "w") as fh:
+                fh.write(v)
+
+    def replace(self, c, check=True, **extra_env):
+        time.sleep(1.1)
+        return sh("python3", "scripts/sops-rekey-connect-replace.py", c, cwd=self.repo, env=self.env(**extra_env), check=check)
+
+    def keys(self, f):
+        return sorted(e["recipient"] for e in yaml.safe_load(read(os.path.join(self.repo, f)))["sops"]["age"])
+
+    def decrypt(self, f, key, extract=None):
+        cmd = ["sops", "-d"] + (["--extract", extract] if extract else []) + [f]
+        env = dict(os.environ, SOPS_AGE_KEY_FILE=os.path.join(self.K, key), HOME=self.tmp.name, XDG_CONFIG_HOME=self.tmp.name)
+        return sh(*cmd, cwd=self.repo, env=env, check=False)
+
+    def state(self):
+        return sh("git", "diff", "HEAD", cwd=self.repo).stdout
+
+    KC = "clusters/kubenuc/apps/1password/secrets/1password-connect-credentials.sops.yaml"
+    KV = "clusters/kubenuc/vars/cluster-vars.sops.yaml"
+
+    # ---- phase A and b-vars
+    def test_phase_a_adds_the_new_recipient_to_every_file_and_is_repeatable(self):
+        r = self.cluster("a", "kubenuc")
+        self.assertIn("OK: phase a of kubenuc", r.stdout)
+        for f in (self.KV, self.KC):
+            self.assertEqual(self.keys(f), sorted([self.pub["kubenuc"], self.pub["kubenuc-new"]]))
+        first = self.state()
+        self.cluster("a", "kubenuc")
+        self.assertEqual(self.state(), first)
+        self.assertTrue(sh("grep", "-c", "recipient:", self.KV, cwd=self.repo).stdout.strip() == "2")
+
+    def test_b_vars_changes_only_the_vars_file_and_says_what_is_next(self):
+        self.cluster("a", "kubenuc")
+        self.commit("A")
+        r = self.cluster("b-vars", "kubenuc")
+        self.assertIn("sops-rekey-connect-replace.py kubenuc", r.stdout)
+        self.assertEqual(self.keys(self.KV), [self.pub["kubenuc-new"]])
+        self.assertEqual(self.keys(self.KC), sorted([self.pub["kubenuc"], self.pub["kubenuc-new"]]), "the connect secret must be untouched by b-vars")
+        self.assertNotEqual(self.decrypt(self.KV, "kubenuc-old.txt").returncode, 0)
+
+    def test_oc_ampere_is_done_after_b_vars(self):
+        self.cluster("a", "oc-ampere")
+        self.commit("A")
+        r = self.cluster("b-vars", "oc-ampere")
+        self.assertNotIn("next:", r.stdout)
+        self.assertEqual(self.keys("clusters/oc-ampere/vars/cluster-vars.sops.yaml"), [self.pub["oc-ampere-new"]])
+        r = self.replace("oc-ampere", check=False)
+        self.assertEqual((r.returncode, "no Connect secrets" in r.stderr), (1, True))
+
+    def test_b_vars_needs_phase_a_in_the_base(self):
+        self.cluster("a", "kubenuc")  # in the working tree only
+        r = self.cluster("b-vars", "kubenuc", check=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("does not have phase A", r.stderr)
+
+    def test_b_vars_replaces_a_data_key_that_updatekeys_kept(self):
+        self.cluster("a", "kubenuc")
+        self.commit("A")
+        sh("python3", "scripts/sops-rekey-rules.py", "remove", "--rule", VAR_RULE["kubenuc"], "--old", self.pub["kubenuc"], "--new", self.pub["kubenuc-new"], cwd=self.repo)
+        sh("sops", "updatekeys", "-y", self.KV, cwd=self.repo, env=dict(os.environ, SOPS_AGE_KEY_FILE=os.path.join(self.K, "kubenuc-new.txt")))
+        mac = sh("grep", "mac:", self.KV, cwd=self.repo).stdout
+        r = self.cluster("b-vars", "kubenuc")
+        self.assertIn("data key was replaced again", r.stdout)
+        self.assertNotEqual(sh("grep", "mac:", self.KV, cwd=self.repo).stdout, mac)
+
+    # ---- the preconditions
+    def test_main_dirty_tree_and_missing_keys_are_refused(self):
+        self.write("README.md", "x\n")
+        r = self.cluster("a", "kubenuc", check=False)
+        self.assertEqual((r.returncode, "unexpected change" in r.stderr), (1, True))
+        os.remove(os.path.join(self.repo, "README.md"))
+        sh("git", "switch", "-q", "-c", "main", cwd=self.repo)
+        r = self.cluster("a", "kubenuc", check=False)
+        self.assertEqual((r.returncode, "you are on main" in r.stderr), (1, True))
+        sh("git", "switch", "-q", "work", cwd=self.repo)
+        os.remove(os.path.join(self.K, "kubenuc-new.txt"))
+        r = self.cluster("a", "kubenuc", check=False)
+        self.assertEqual((r.returncode, "key file not found" in r.stderr), (1, True))
+        self.assertEqual(self.state(), "")
+
+    def test_unknown_cluster_and_usage(self):
+        self.assertEqual(sh("bash", "scripts/sops-rekey-cluster.sh", "a", "nope", cwd=self.repo, env=self.env(), check=False).returncode, 2)
+        self.assertEqual(sh("bash", "scripts/sops-rekey-cluster.sh", "z", "kubenuc", cwd=self.repo, env=self.env(), check=False).returncode, 2)
+
+    # ---- the Connect replacement
+    def phase_a_and_b_vars(self, c):
+        self.cluster("a", c)
+        self.commit("A")
+        self.cluster("b-vars", c)
+
+    def test_replace_connect_secret_end_to_end(self):
+        self.phase_a_and_b_vars("kubenuc")
+        new_cred = json.dumps({"verifier": {"salt": "NEW"}, "version": "2", "deviceUuid": "NEW"})
+        new_tok = jwt("NEWNEWNEWNEW")
+        self.inputs("kubenuc", credentials=new_cred + "\n", token=new_tok + "\n")
+        r = self.replace("kubenuc")
+        self.assertIn("OK: the Connect secrets of kubenuc are replaced", r.stdout)
+        self.assertNotIn("NEW", r.stdout + r.stderr, "no value may be printed")
+        self.assertEqual(self.keys(self.KC), [self.pub["kubenuc-new"]])
+        self.assertEqual(self.decrypt(self.KC, "kubenuc-new.txt", '["stringData"]["token"]').stdout.strip(), new_tok)
+        self.assertEqual(json.loads(self.decrypt(self.KC, "kubenuc-new.txt", '["stringData"]["credentials"]').stdout)["deviceUuid"], "NEW")
+        self.assertNotEqual(self.decrypt(self.KC, "kubenuc-old.txt").returncode, 0)
+        doc = yaml.safe_load(read(os.path.join(self.repo, self.KC)))
+        self.assertEqual((doc["kind"], doc["metadata"]["name"], doc["metadata"]["namespace"], sorted(doc["stringData"])), ("Secret", "1password-connect-credentials", "1password", ["credentials", "token"]))
+        self.assertEqual(sh("python3", "scripts/sops-rekey-rules.py", "show", "--rule", CON_RULE["kubenuc"], cwd=self.repo).stdout.strip(), self.pub["kubenuc-new"])
+        # no plaintext anywhere in the working tree
+        self.assertNotIn("NEW", sh("git", "grep", "-l", "NEWNEW", "--", ".", cwd=self.repo, check=False).stdout)
+        self.assertEqual([p for p in os.listdir(os.path.dirname(os.path.join(self.repo, self.KC))) if p.startswith(".replace-")], [])
+
+    def test_replace_is_resumable_and_repeatable(self):
+        self.phase_a_and_b_vars("kubenuc")
+        self.inputs("kubenuc", credentials=json.dumps({"verifier": {"salt": "N2"}}), token=jwt("N2N2N2"))
+        self.replace("kubenuc")
+        again = self.replace("kubenuc")
+        self.assertIn("already has only the new recipient", again.stdout)
+        self.assertIn("connect rule already lists only the new key", again.stdout)
+        # interrupted after the files but before the rule: put the rule back to old,new
+        sh("git", "checkout", "--", ".sops.yaml", cwd=self.repo)
+        sh("python3", "scripts/sops-rekey-rules.py", "remove", "--rule", VAR_RULE["kubenuc"], "--old", self.pub["kubenuc"], "--new", self.pub["kubenuc-new"], cwd=self.repo)  # vars rule is new only, as after b-vars
+        r = self.replace("kubenuc")
+        self.assertIn("OK:", r.stdout)
+
+    def test_k3s_rabbit_two_files_and_key_names(self):
+        self.phase_a_and_b_vars("k3s-rabbit")
+        self.inputs("k3s-rabbit", **{"1password-credentials.json": json.dumps({"verifier": {"salt": "RB"}}), "token": jwt("RBRBRB")})
+        r = self.replace("k3s-rabbit")
+        self.assertIn("OK:", r.stdout)
+        for f in ("op-credentials", "onepassword-token"):
+            self.assertEqual(self.keys(f"clusters/k3s-rabbit/apps/1password/secrets/{f}.sops.yaml"), [self.pub["k3s-rabbit-new"]])
+
+    def test_refusals_leave_the_repository_untouched(self):
+        self.phase_a_and_b_vars("kubenuc")
+        base = self.state()
+        good_cred = json.dumps({"verifier": {"salt": "G"}})
+        # 1. a missing input
+        self.inputs("kubenuc", credentials=good_cred)
+        r = self.replace("kubenuc", check=False)
+        self.assertEqual((r.returncode, "input file missing" in r.stderr), (1, True))
+        # 2. wrong format: base64 where the Secret holds raw JSON
+        import base64
+        self.inputs("kubenuc", credentials=base64.b64encode(good_cred.encode()).decode(), token=jwt("G"))
+        r = self.replace("kubenuc", check=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("format of credentials: the current value is json, the input is base64-json", r.stderr)
+        # 3. the same value as today
+        self.inputs("kubenuc", credentials=CRED_JSON, token=jwt("G"))
+        r = self.replace("kubenuc", check=False)
+        self.assertEqual((r.returncode, "equals the CURRENT value" in r.stderr), (1, True))
+        # 4. whitespace and an empty file
+        self.inputs("kubenuc", credentials=good_cred, token="  " + jwt("G"))
+        self.assertIn("whitespace", self.replace("kubenuc", check=False).stderr)
+        self.inputs("kubenuc", credentials=good_cred, token="")
+        self.assertEqual(self.replace("kubenuc", check=False).returncode, 1)
+        # 5. a token that is not shaped like the current one
+        self.inputs("kubenuc", credentials=good_cred, token="notajwt")
+        self.assertIn("format of token", self.replace("kubenuc", check=False).stderr)
+        self.assertEqual(self.state(), base)
+
+    def test_replace_needs_phase_a_in_the_base_and_the_expected_rule_state(self):
+        self.cluster("a", "kubenuc")  # phase A only in the working tree
+        self.inputs("kubenuc", credentials=json.dumps({"x": 1}), token=jwt("X"))
+        r = self.replace("kubenuc", check=False)
+        self.assertEqual((r.returncode, "does not have phase A" in r.stderr), (1, True))
+
+    # ---- the review findings
+    def shortcut(self, c="kubenuc"):
+        """The mistake the guardrail's hint invites: only sops rotate --rm-age, the OLD credentials stay in the file."""
+        for rule, f in ((CON_RULE[c], self.KC),):
+            sh("python3", "scripts/sops-rekey-rules.py", "remove", "--rule", rule, "--old", self.pub[c], "--new", self.pub[c + "-new"], cwd=self.repo)
+            sh("sops", "rotate", "-i", "--rm-age", self.pub[c], f, cwd=self.repo, env=dict(os.environ, SOPS_AGE_KEY_FILE=os.path.join(self.K, f"{c}-new.txt")))
+
+    def test_a_new_key_only_file_with_the_old_values_is_never_certified(self):
+        self.phase_a_and_b_vars("kubenuc")
+        time.sleep(1.1)
+        self.shortcut()
+        r = self.replace("kubenuc", check=False)               # no inputs at all
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("prepared inputs must be present", r.stderr)
+        self.assertNotIn("OK:", r.stdout)
+        self.inputs("kubenuc", credentials=json.dumps({"verifier": {"salt": "FRESH"}}), token=jwt("FRESH"))
+        r = self.replace("kubenuc", check=False)               # inputs prepared, but the file still has the old values
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("is NOT the prepared input", r.stderr)
+
+    def test_an_already_merged_new_key_only_file_needs_its_inputs_too(self):
+        self.phase_a_and_b_vars("kubenuc")
+        time.sleep(1.1)
+        self.shortcut()
+        self.commit("shortcut merged")
+        r = self.replace("kubenuc", check=False)
+        self.assertEqual((r.returncode, "prepared inputs must be present" in r.stderr), (1, True))
+
+    def test_a_replaced_file_is_accepted_again_when_the_inputs_still_match(self):
+        self.phase_a_and_b_vars("kubenuc")
+        self.inputs("kubenuc", credentials=json.dumps({"verifier": {"salt": "OK1"}}), token=jwt("OK1"))
+        self.replace("kubenuc")
+        again = self.replace("kubenuc")
+        self.assertIn("OK:", again.stdout)
+        self.inputs("kubenuc", credentials=json.dumps({"verifier": {"salt": "OK2"}}), token=jwt("OK2"))   # inputs changed since
+        r = self.replace("kubenuc", check=False)
+        self.assertEqual((r.returncode, "is NOT the prepared input" in r.stderr), (1, True))
+
+    def test_the_files_mode_is_kept(self):
+        self.phase_a_and_b_vars("kubenuc")
+        os.chmod(os.path.join(self.repo, self.KC), 0o644)
+        self.inputs("kubenuc", credentials=json.dumps({"verifier": {"salt": "M"}}), token=jwt("M"))
+        self.replace("kubenuc")
+        self.assertEqual(os.stat(os.path.join(self.repo, self.KC)).st_mode & 0o777, 0o644)
+
+    def test_the_encryption_ignores_a_decoy_config_in_the_environment_and_tmpdir(self):
+        self.phase_a_and_b_vars("kubenuc")
+        decoy = os.path.join(self.tmp.name, "decoy")
+        os.makedirs(decoy)
+        with open(os.path.join(decoy, ".sops.yaml"), "w") as fh:
+            fh.write("creation_rules:\n  - path_regex: nothing-matches-this\n    age: " + self.pub["kubenuc"] + "\n")
+        self.inputs("kubenuc", credentials=json.dumps({"verifier": {"salt": "D"}}), token=jwt("D"))
+        r = self.replace("kubenuc", SOPS_CONFIG=os.path.join(decoy, ".sops.yaml"), TMPDIR=decoy)
+        self.assertIn("OK:", r.stdout)
+
+    def test_the_format_classifier_is_strict_about_jwt_and_json(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("connect_replace", os.path.join(ROOT, "scripts", "sops-rekey-connect-replace.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        self.assertEqual(mod.classify("not.a.jwt"), "text")
+        self.assertEqual(mod.classify(jwt("x")), "jwt")
+        self.assertEqual(mod.classify('{"a": 1}'), "json")
+        self.assertEqual(mod.classify("eyJhbGciOi"), "text")
+        import base64
+        self.assertEqual(mod.classify(base64.b64encode(b'{"a": 1}').decode()), "base64-json")
+        self.assertEqual(mod.classify("two words"), "text-with-whitespace")
+
+    def test_a_dirty_file_of_another_cluster_is_refused(self):
+        with open(os.path.join(self.repo, self.KV), "a") as fh:
+            fh.write("# touched\n")
+        r = self.cluster("a", "oc-ampere", check=False)
+        self.assertEqual((r.returncode, "unexpected change" in r.stderr), (1, True))
+        self.inputs("oc-ampere")
+        r = self.replace("kubenuc", check=False)
+        self.assertEqual(r.returncode, 1)
+
+    def test_k3s_rabbit_resumes_when_interrupted_between_its_two_files(self):
+        self.phase_a_and_b_vars("k3s-rabbit")
+        self.inputs("k3s-rabbit", **{"1password-credentials.json": json.dumps({"verifier": {"salt": "R1"}}), "token": jwt("R1")})
+        self.replace("k3s-rabbit")
+        tok = "clusters/k3s-rabbit/apps/1password/secrets/onepassword-token.sops.yaml"
+        sh("git", "checkout", "--", tok, ".sops.yaml", cwd=self.repo)         # the second file and the rules go back
+        sh("python3", "scripts/sops-rekey-rules.py", "remove", "--rule", VAR_RULE["k3s-rabbit"], "--old", self.pub["k3s-rabbit"], "--new", self.pub["k3s-rabbit-new"], cwd=self.repo)
+        self.assertEqual(self.keys(tok), sorted([self.pub["k3s-rabbit"], self.pub["k3s-rabbit-new"]]))
+        r = self.replace("k3s-rabbit")
+        self.assertIn("already has only the new recipient", r.stdout)
+        self.assertEqual(self.keys(tok), [self.pub["k3s-rabbit-new"]])
+        self.assertIn("OK:", r.stdout)
+
+    def test_the_old_credentials_stay_decryptable_with_the_old_key_until_replaced(self):
+        # rollback property: before the replacement, git still has the old server's credentials, readable with the old key
+        self.cluster("a", "kubenuc")
+        self.assertEqual(json.loads(self.decrypt(self.KC, "kubenuc-old.txt", '["stringData"]["credentials"]').stdout), json.loads(CRED_JSON))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)
