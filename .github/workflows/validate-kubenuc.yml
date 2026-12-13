@@ -10,6 +10,7 @@ on:
       # detect-changes step below already maps clusters/kubenuc-test/apps/<app> changes.
       - 'clusters/kubenuc-test/**'
       - '.github/workflows/validate-kubenuc.yml'
+      - '.github/scripts/e2e-preflight-opi.sh'
 
 permissions:
   contents: read
@@ -400,6 +401,20 @@ jobs:
             [film-tv-exporter]="real production API credentials synced from the real 1Password item (film-tv-secret) via CI's real OP_TOKEN; it has no kubenuc-test mirror, so the real deploy would be applied. The e2e only validates its manifests offline until a mirror with static test credentials exists (CODE-152)"
             [1password]="production-only: the real 1password app is the operator plus a production-secrets Kustomization encrypted to a key this e2e does not hold, and the e2e no longer deploys the operator or any 1Password token (CODE-152); it gets no runtime test here"
           )
+
+          # --- preflight: no OnePasswordItem may reach this cluster (CODE-152) ---
+          # This job has no 1Password operator and no token, so such an item can never resolve here.
+          # Refuse, before any app below is deployed, a non-excluded app whose mirror directory or real
+          # deploy file (followed through `path:` lines and kustomize resources/components) holds one.
+          # A fast tripwire for committed YAML, not a renderer: see the header of the script.
+          PREFLIGHT_APPS=()
+          for APP in $DEPLOY_APPS; do
+            if [[ ! -v EXCLUDED_APPS[$APP] ]]; then
+              PREFLIGHT_APPS+=("$APP")
+            fi
+          done
+          bash .github/scripts/e2e-preflight-opi.sh clusters/kubenuc-test/apps clusters/kubenuc/apps "${PREFLIGHT_APPS[@]}"
+          # --- end preflight ---
 
           for APP in $DEPLOY_APPS; do
             if [[ -v EXCLUDED_APPS[$APP] ]]; then
