@@ -230,17 +230,22 @@ def check_doc(doc, rule):
         return None, ["has no top-level 'sops' mapping, so it is not a SOPS file"]
     meta = doc["sops"]
     recipients = set()
+    listed = []
     ages = meta.get("age")
     if isinstance(ages, list):
         for e in ages:
             if isinstance(e, dict) and isinstance(e.get("recipient"), str) and AGE_KEY.fullmatch(e["recipient"]):
                 recipients.add(e["recipient"])
+                listed.append(e["recipient"])
                 if not (isinstance(e.get("enc"), str) and ARMOR in e["enc"]):
                     problems.append("a recipient has no encrypted data key")
             else:
                 problems.append("the sops block has an age entry without a valid recipient")
     if not recipients:
         return None, problems + ["the sops block lists no age recipient"]
+    if len(listed) != len(recipients):
+        # a retried `sops rotate --add-age` does this; a later `--rm-age` was seen to panic or to leave the duplicate
+        problems.append("the sops block lists the same age recipient more than once")
     if not (isinstance(meta.get("mac"), str) and ENC_VALUE.match(meta["mac"])):
         problems.append("the sops block has no mac in the SOPS format")
     if not meta.get("lastmodified"):
