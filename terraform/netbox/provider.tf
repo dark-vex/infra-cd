@@ -1,3 +1,4 @@
+# Runs of this stack wait for a required reviewer on the terraform-prod environment.
 provider "onepassword" {
   connect_url   = var.onepassword_endpoint
   connect_token = var.onepassword_token
