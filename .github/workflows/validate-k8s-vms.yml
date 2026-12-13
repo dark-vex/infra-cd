@@ -10,6 +10,8 @@ on:
     paths:
       - 'clusters/k8s-vms-daniele/**'
       - 'clusters/k3s-prod-test/apps/**'
+      - '.github/workflows/validate-k8s-vms.yml'
+      - '.github/scripts/e2e-preflight-opi.sh'
 
 jobs:
   detect-changes:
@@ -220,11 +222,6 @@ jobs:
             selfSigned: {}
           EOF
 
-      - name: Deploy 1password
-        run: |
-          kubectl create ns 1password || true
-          kubectl create secret generic onepassword-secret --from-literal=token=${{ secrets.OP_TOKEN }} --namespace=1password || true
-
       - name: Setup GitRepository source
         run: |
           CURRENT_BRANCH="${GITHUB_HEAD_REF:-${GITHUB_REF#refs/heads/}}"
@@ -251,14 +248,6 @@ jobs:
             --timeout=10m \
             --wait
 
-          flux create kustomization charts-test \
-            --source=flux-system \
-            --path=./clusters/k3s-prod-test/charts \
-            --interval=5m \
-            --prune=true \
-            --timeout=10m \
-            --wait || true
-
           kubectl -n flux-system wait kustomization/charts --for=condition=ready --timeout=10m
 
       - name: Create SOPS age secret and cluster-vars
@@ -277,18 +266,6 @@ jobs:
             --wait --timeout=5m
 
           kubectl -n flux-system wait kustomization/cluster-vars --for=condition=ready --timeout=5m
-
-      - name: Deploy 1password operator
-        run: |
-          flux create kustomization 1p-operator \
-            --source=flux-system \
-            --path=./clusters/k3s-prod-test/apps/1password/manifests \
-            --interval=5m \
-            --prune=true \
-            --timeout=10m \
-            --wait
-
-          kubectl -n flux-system wait kustomization/1p-operator --for=condition=ready --timeout=10m
 
       - name: Deploy generic top-level cluster resources
         run: |
@@ -387,10 +364,14 @@ jobs:
           # verified reason. See clusters/CLAUDE.md and the
           # project_k8s_vms_e2e_ci_gap memory for the full per-app
           # rationale. Same shape as kubenuc's EXCLUDED_APPS (PR #1791).
+          # CODE-152: this job no longer deploys the 1Password operator and no longer receives OP_TOKEN,
+          # so no OnePasswordItem can resolve here. Reasons below that say "via CI's real OP_TOKEN" are
+          # historical: they explain why an app cannot be deployed with its real credentials. A
+          # non-excluded app that still ships a OnePasswordItem now fails loudly (the CRD is missing).
           declare -A EXCLUDED_APPS=(
             [wiz]="live Wiz Kubernetes connector with real production API credentials via CI's real OP_TOKEN — a throwaway PR deployment would register a real connector in Wiz; the e2e run only validates this app's manifests offline, runtime auth is confirmed by watching the connector appear in the Wiz portal after real deployment"
             [cloudflare]="real production tunnel token via CI's real OP_TOKEN — a throwaway PR pod would register as a live tunnel connector"
-            [fluxcd]="real shared slack-url webhook — a real e2e run would post real Flux events into the real #infrastructure Slack channel"
+            [fluxcd]="real shared slack-url webhook — a real e2e run would post real Flux events into the real #infrastructure Slack channel; the production fluxcd directory also has no deploy.yaml, so without this entry the per-app loop would fail closed"
             [system-upgrade-controller]="real upgrade.cattle.io Plan CRDs with cordon: true against real k3s versions — distinct from the safe top-level system-upgrade-controller.yaml Kustomization already applied generically earlier in this workflow; do not remove this exclusion just because that top-level one is safe"
             [external-dns]="real Cloudflare API token, policy: upsert-only, real txtOwnerId — reconciling would mutate real production DNS records"
             [falco]="real Slack webhook credentials via falcosidekick-credentials"
@@ -398,7 +379,24 @@ jobs:
             [awx]="real admin/secret-key credentials fetched via the awx-secrets child Kustomization that awx's own deploy.yaml applies (the backup CronJob's separate B2 credentials are NOT pulled in by this path, but that's not why this is excluded)"
             [awx-test]="disposable Ascender rehearsal instance (CIQ's official ascender-operator chart) for the AWX-to-Ascender migration procedure — real admin/secret-key credentials fetched via the awx-test-secrets child Kustomization, same exclusion reasoning as awx; stood up empty for now, may later be seeded from a copy of the real production AWX backup for an actual migration rehearsal"
             [cert-manager]="letsencrypt ClusterIssuer is hardcoded to production ACME — its ingress-shim would auto-create real Certificate/Order objects for any already-reconciled Ingress carrying cert-manager.io/cluster-issuer: letsencrypt (fluxcd carries this annotation today and is separately excluded, but a future app that isn't could combine with an included cert-manager)"
+            [teleport-agent]="real production Teleport join token and a live agent that would join the real Teleport cluster; its production deploy applies production secrets that this e2e (no 1Password operator, no OP_TOKEN) cannot resolve (CODE-152); it gets no runtime test here"
+            [karakeep]="real production NextAuth, Meilisearch and OpenAI API keys synced via CI's real OP_TOKEN; it has no k3s-prod-test mirror, so the real deploy would be applied (CODE-152)"
+            [1password]="production-only: the real 1password app is the operator plus a production-secrets Kustomization encrypted to a key this e2e does not hold, and the e2e no longer deploys the operator or any 1Password token (CODE-152); it gets no runtime test here"
           )
+
+          # --- preflight: no OnePasswordItem may reach this cluster (CODE-152) ---
+          # This job has no 1Password operator and no token, so such an item can never resolve here.
+          # Refuse, before any app below is deployed, a non-excluded app whose mirror directory or real
+          # deploy file (followed through `path:` lines and kustomize resources/components) holds one.
+          # A fast tripwire for committed YAML, not a renderer: see the header of the script.
+          PREFLIGHT_APPS=()
+          for APP in $DEPLOY_APPS; do
+            if [[ ! -v EXCLUDED_APPS[$APP] ]]; then
+              PREFLIGHT_APPS+=("$APP")
+            fi
+          done
+          bash .github/scripts/e2e-preflight-opi.sh clusters/k3s-prod-test/apps clusters/k8s-vms-daniele/apps "${PREFLIGHT_APPS[@]}"
+          # --- end preflight ---
 
           for APP in $DEPLOY_APPS; do
             if [[ -v EXCLUDED_APPS[$APP] ]]; then

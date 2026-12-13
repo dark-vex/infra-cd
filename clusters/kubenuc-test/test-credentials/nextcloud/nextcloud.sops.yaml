@@ -1,0 +1,24 @@
+apiVersion: v1
+kind: Secret
+metadata:
+    name: nextcloud
+    namespace: nextcloud-fastnetserv
+type: Opaque
+stringData:
+    nextcloud-username: ENC[AES256_GCM,data:OwaYgR1oatE=,iv:e54v4zTR3XFLikwMP/IdL4w3S6MA2uIXJAPZ4x7xgYQ=,tag:6ubobp9FLsD4YcUfjZ8dzw==,type:str]
+    nextcloud-password: ENC[AES256_GCM,data:uRgKCfcIw0FZUrx1QhpFfpi79XNVcH0Q47h+5w==,iv:yxRl5fA3B//gRBlgaJ8yy9rTd07V0VCigzkPdX5yHLM=,tag:jTFsSMWhE+2FZYsJwki/Aw==,type:str]
+sops:
+    age:
+        - enc: |
+            -----BEGIN AGE ENCRYPTED FILE-----
+            YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSBHcWJVTGwyaDlSWDh4UjFz
+            aHYvYkxEZ3N6WHBVWWx3RVltOFlqaHdTUWhjCnFOVElGdU44dDJtM08yNTJqdHJ0
+            L1c5anQrOVhIQ285RVhncFRXYUZQalEKLS0tIFc2RGZKTkZkRStLMjlqenNvclJD
+            dXRUaDlDQzRheWpleHVGSXRXcGorcUkKOtgG7/pSR6B7DHImAK+xXYOEZler8YZd
+            MYQwDhT3k7+77hsW5i4YFMZk7rnj13XlMZrydp4rCobkgBSjk8F93g==
+            -----END AGE ENCRYPTED FILE-----
+          recipient: age1qwhpwjgw3c7trgrtjv7k309suma9l6qu8yrh4at80clrymrczvss8xq69u
+    encrypted_regex: ^(data|stringData)$
+    lastmodified: "2026-12-12T22:12:16Z"
+    mac: ENC[AES256_GCM,data:YDyLOmfaQMcYXcyzfYleXXq3Z+NWBeV9GKbx2CgFeZAkLFSYjJ+UBkqSe4QCKsGnj03x0KSCO3KhWvDF+NkBqBru0UcT9SMEdY14ybHMQ2b81iXwtvCzPrjt1gYI6VjWRmoM6JGyKl/7YtrksEoM0ISY+bR2uQIEUk+yOXmXdtI=,iv:8yrzqAlNm850DOilLeHUpzzbwP2MCyX8kbAdsprZI8k=,tag:++m0K66dNCegNbGIgfpMNQ==,type:str]
+    version: 3.13.3
