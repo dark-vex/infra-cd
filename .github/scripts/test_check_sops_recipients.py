@@ -150,6 +150,13 @@ class Recipients(Case):
         glued = sops_yaml(A).replace(f"recipient: {A}", f"recipient: x{A}")
         self.bad(self.build({".sops.yaml": R_ONE, F: glued}), "without a valid recipient")
 
+    def test_the_same_recipient_listed_twice_is_rejected(self):
+        # what a retried `sops rotate --add-age` produces: the set of recipients is right, the file is not
+        doubled = sops_yaml(A, A)
+        self.bad(self.build({".sops.yaml": R_ONE, F: doubled}), "more than once")
+        r = rules((r"a/.*\.sops\.json$", [A]))
+        self.bad(self.build({".sops.yaml": r, "a/f.sops.json": sops_json(A, A)}), "more than once")
+
     def test_duplicate_keys_are_rejected(self):
         dup = sops_yaml(A).replace("    age:\n", "    age:\n    age:\n", 1)
         self.bad(self.build({".sops.yaml": R_ONE, F: dup}), "duplicate key")

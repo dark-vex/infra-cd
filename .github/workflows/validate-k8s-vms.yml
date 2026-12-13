@@ -10,6 +10,9 @@ on:
     paths:
       - 'clusters/k8s-vms-daniele/**'
       - 'clusters/k3s-prod-test/apps/**'
+      # The cluster vars are decrypted by Flux in this e2e with SOPS_AGE_KEY_K3S_PROD_TEST, so a re-key of
+      # that file must run it (docs/sops-rekey-runbook.md, CODE-139).
+      - 'clusters/k3s-prod-test/vars/**'
       - '.github/workflows/validate-k8s-vms.yml'
       - '.github/scripts/e2e-preflight-opi.sh'
 
