@@ -10,6 +10,26 @@ Rules that hold for every item: keys are generated and handled only on the owner
 key goes into a NEW 1Password item (never the old `SOPS Keys` note), nothing with a key or a hostname goes into
 Jira or a PR, and an old key is retired only after the proof the runbook asks for.
 
+## 0. Time-critical: evidence that expires, and one finding (CODE-141)
+
+- [ ] **Preserve it first, today.** Proxmox, on each node: copy `/var/log/pveproxy/access.log*` (rotates daily,
+      7 kept, so 12-04 and 12-05 are about to be lost) and `journalctl -u pveproxy -u pvedaemon -u ssh --since
+      2026-12-04`, search them for the three IOC addresses and list the source of successful logins. GitHub keeps
+      git events only 7 days: export your personal Security log and the Fastnetserv org audit log (Settings,
+      Audit log). The exact commands are in the CODE-141 comment.
+- [ ] **Finding: the Cloudflare API token named `Terraform` was used from Azure address ranges, outside our
+      CI**, 11 times on 12-05 and 12-06: 77 read-only reads of exactly the objects the `cloudflare-tunnel` stack
+      manages (the footprint of a Terraform refresh of that one stack), no writes, nothing after 12-06. It fits an
+      HCP Terraform run and it fits someone using the token; HCP's own audit is gone, so the two cannot be told
+      apart. After exporting the Cloudflare audit log, **rotate that token first** (CODE-138), and review the token
+      list (names, last used, creation dates).
+- [ ] **Delete the HCP webhook** on the repository and **revoke the HCP GitHub authorization** (personal and
+      org), after the evidence above is saved. Do not wait for CODE-145.
+- [ ] **Confirm what only you can:** the Snyk webhook edited today 15:16 UTC; the three DNS records created in one
+      batch on 12-06 around 11:40 UTC and the TLS setting changes on 12-09 (from one IPv6 /48: yours?); that PR #2598
+      (a two-line haproxy TLS change) came from your own Claude Code session; and what the old repository secrets
+      `REPO_SCOPED_TOKEN` and `PUB_KEY` (2022) are (delete or rotate if unused).
+
 ## 1. Next actions, in order
 
 - [ ] **Make `policy` a required status check on `main`** (Settings, Branches, the `main` rule, required
@@ -43,9 +63,10 @@ Jira or a PR, and an old key is retired only after the proof the runbook asks fo
       (`OP_ENDPOINT`/`OP_TOKEN` in `terraform-prod`), your shell and `docker/agents`.
 - [ ] **Ansible** (19 files under one shared key, to be split per family; 6 Zabbix files with the AWX key;
       4 symlinks never re-keyed in place): the runbook. PR: *(see CODE-139)*.
-- [ ] **The remaining IOC checks** that only you can run (Authentik events, Hetzner, OCI Audit, Backblaze key
-      list, Teleport audit, VirtFusion, the Fastnetserv GitHub org audit-log export, Proxmox pveproxy logs,
-      DNS or egress logs for the two IOC domains): the owner checklist is in the CODE-141 comment. *(CODE-141)*
+- [ ] **The remaining IOC checks** that only you can run (Authentik events, Hetzner, OCI Audit in both
+      tenancies, Backblaze key list, Teleport audit, VirtFusion, Zabbix and Grafana and Portainer audit or token
+      lists, `gh auth refresh -s admin:org` so org secrets and app installations can be listed, DNS or egress logs for
+      the two IOC domains): the twelve-step owner checklist is in the CODE-141 comment. *(CODE-141)*
 
 ## 3. When the stacks migrate to the new backend (CODE-143, CODE-144)
 
