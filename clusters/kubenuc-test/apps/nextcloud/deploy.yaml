@@ -91,3 +91,5 @@ spec:
         metadata:
           name: nextcloud-db-backup
         $patch: delete
+
+# canary

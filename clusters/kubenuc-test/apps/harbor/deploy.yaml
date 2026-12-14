@@ -100,3 +100,5 @@ spec:
         metadata:
           name: harbor-db-backup
         $patch: delete
+
+# canary

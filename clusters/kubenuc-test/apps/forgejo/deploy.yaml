@@ -145,3 +145,5 @@ spec:
         metadata:
           name: forgejo-db-backup
         $patch: delete
+
+# canary
