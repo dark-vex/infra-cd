@@ -73,3 +73,6 @@ jobs:
 
       - name: Run the tests of the phase script (real sops and age, disposable keys)
         run: python3 .github/scripts/test_sops_rekey_phase.py
+
+      - name: Run the tests of the Ansible area runner (real sops and age, disposable keys)
+        run: python3 .github/scripts/test_sops_rekey_area.py

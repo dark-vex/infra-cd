@@ -136,7 +136,7 @@ def key(n):
     return "age1" + (str(n) * 58)[:58].replace("0", "q")
 
 
-A, B, C = key(1), key(2), key(3)
+A, B, C, D = key(1), key(2), key(3), key(4)
 SHARED = f"""# header comment {A}
 creation_rules:
   # aws
@@ -202,11 +202,11 @@ class RuleEditor(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertEqual(out, dup)
 
-    def test_folded_scalar_is_refused(self):
+    def test_a_folded_rule_with_a_third_recipient_is_refused_by_add(self):
         folded = f"creation_rules:\n  - path_regex: {AWS}\n    age: >-\n      {A},\n      {C}\n"
         r, out = self.edit(folded, "add", "--rule", AWS, "--old", A, "--new", B)
         self.assertEqual(r.returncode, 1)
-        self.assertIn("single-line", r.stderr)
+        self.assertIn("exactly", r.stderr)
         self.assertEqual(out, folded)
 
     def test_bad_keys_and_same_key_are_usage_errors(self):
@@ -223,6 +223,67 @@ class RuleEditor(unittest.TestCase):
         r, out = self.edit(SHARED, "add", "--rule", r"terraform/x/secrets\.sops\.yaml$", "--old", C, "--new", B)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn(f"    age: {C},{B}\n    encrypted_regex: ^(data)$\n", out)
+
+    # ---- `set`: exact expected recipients, several keys at once, both layouts (the Zabbix rule is folded)
+    def test_set_on_a_folded_rule_keeps_the_layout_and_round_trips(self):
+        folded = f"creation_rules:\n  - path_regex: {AWS}\n    age: >-\n      {A},\n      {B}\n\n  - path_regex: {BB}\n    age: {A}\n"
+        r, up = self.edit(folded, "set", "--rule", AWS, "--from", f"{A},{B}", "--to", f"{A},{B},{C},{D}")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(up, folded.replace(f"      {B}\n", f"      {B},\n      {C},\n      {D}\n", 1))
+        r, down = self.edit(up, "set", "--rule", AWS, "--from", f"{A},{B},{C},{D}", "--to", f"{C},{D}")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(down, folded.replace(f"      {A},\n      {B}\n", f"      {C},\n      {D}\n", 1))
+
+    def test_set_on_a_single_line_rule(self):
+        r, out = self.edit(SHARED, "set", "--rule", AWS, "--from", A, "--to", f"{A},{B}")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f"    age: {A},{B}\n", out)
+        self.assertEqual(out.count(B), 1)
+
+    def test_set_refuses_a_rule_that_is_not_exactly_the_from_set(self):
+        text = f"creation_rules:\n  - path_regex: {AWS}\n    age: {A},{C}\n"
+        for frm in (A, f"{A},{B}", f"{A},{C},{B}"):
+            r, out = self.edit(text, "set", "--rule", AWS, "--from", frm, "--to", f"{A},{C},{D}")
+            self.assertEqual(r.returncode, 1, frm)
+            self.assertEqual(out, text)
+
+    def test_set_accepts_any_order_in_from_and_refuses_the_same_set_and_bad_keys(self):
+        text = f"creation_rules:\n  - path_regex: {AWS}\n    age: {A},{B}\n"
+        r, out = self.edit(text, "set", "--rule", AWS, "--from", f"{B},{A}", "--to", f"{B},{A},{C}")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f"    age: {B},{A},{C}\n", out)
+        self.assertEqual(self.edit(text, "set", "--rule", AWS, "--from", f"{A},{B}", "--to", f"{B},{A}")[0].returncode, 2)
+        self.assertEqual(self.edit(text, "set", "--rule", AWS, "--from", f"{A},{B}", "--to", "nope")[0].returncode, 2)
+        self.assertEqual(self.edit(text, "set", "--rule", AWS, "--from", f"{A},{A}", "--to", f"{A},{B},{C}")[0].returncode, 2)
+
+    def test_a_comment_inside_a_folded_age_value_is_refused(self):
+        text = f"creation_rules:\n  - path_regex: {AWS}\n    age: >-\n      {A}, # old\n      {B}\n"
+        r, out = self.edit(text, "set", "--rule", AWS, "--from", f"{A},{B}", "--to", f"{A},{B},{C}")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("comment", r.stderr)
+        self.assertEqual(out, text)
+
+    def test_folded_rule_crlf_and_the_rule_after_it_are_untouched(self):
+        folded = f"creation_rules:\n  - path_regex: {AWS}\n    age: >-\n      {A},\n      {B}\n\n  - path_regex: {BB}\n    age: {A}\n".replace("\n", "\r\n")
+        r, out = self.edit(folded, "set", "--rule", AWS, "--from", f"{A},{B}", "--to", f"{A},{B},{C}")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("\r\r", out)
+        self.assertEqual(out.count("\r\n"), folded.count("\r\n") + 1)
+        self.assertIn(f"  - path_regex: {BB}\r\n    age: {A}\r\n", out)
+
+    def test_a_blank_line_inside_a_folded_age_value_is_refused(self):
+        text = f"creation_rules:\n  - path_regex: {AWS}\n    age: >-\n      {A},\n\n      {B}\n"
+        for args in (("show", "--rule", AWS), ("set", "--rule", AWS, "--from", f"{A},{B}", "--to", f"{A},{B},{C}")):
+            r, out = self.edit(text, *args)
+            self.assertEqual(r.returncode, 1, args)
+            self.assertIn("blank line", r.stderr)
+            self.assertEqual(out, text)
+
+    def test_add_and_remove_also_work_on_a_folded_single_key_rule(self):
+        folded = f"creation_rules:\n  - path_regex: {AWS}\n    age: >-\n      {A}\n"
+        r, out = self.edit(folded, "add", "--rule", AWS, "--old", A, "--new", B)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f"      {A},\n      {B}\n", out)
 
     def test_the_real_file_can_be_edited_rule_by_rule(self):
         real = read(os.path.join(ROOT, ".sops.yaml"), newline="")
