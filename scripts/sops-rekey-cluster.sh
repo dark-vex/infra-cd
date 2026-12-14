@@ -144,7 +144,8 @@ finally:
 ' "$keyfile" "$@"
 }
 
-# Parse sops.age recipients from YAML on stdin; exit 1 if malformed, exit 3 if duplicates exist.
+# Parse sops.age recipients from YAML on stdin; prints sorted comma-separated list.
+# Exit 1 if malformed, exit 3 if duplicates exist.
 parse_recips() {
   python3 -c '
 import sys, yaml
@@ -158,21 +159,19 @@ except Exception:
     sys.exit(1)
 if len(recs) != len(set(recs)):
     sys.exit(3)
-for r in recs:
-    print(r)
+print(",".join(sorted(recs)))
 '
 }
 
 file_has() {
   local want="$1" f="$2" recs
   recs="$(parse_recips < "$f")" || return 1
-  printf '%s\n' "$recs" | grep -Fx -- "$want" > /dev/null
+  case ",$recs," in *,"$want",*) return 0 ;; *) return 1 ;; esac
 }
-base_has() {
-  local want="$1" f="$2" content recs
+base_recips() {
+  local f="$1" content
   content="$(git show "$base:$f" 2> /dev/null)" || return 1
-  recs="$(printf '%s\n' "$content" | parse_recips)" || return 1
-  printf '%s\n' "$recs" | grep -Fx -- "$want" > /dev/null
+  printf '%s\n' "$content" | parse_recips
 }
 
 # the rows this phase works on: all for A, only `vars` for b-vars
@@ -198,17 +197,30 @@ while IFS= read -r rule; do
     case "$keys" in "$old_pub,$new_pub" | "$new_pub,$old_pub" | "$new_pub") ;; *) die "rule $rule must list exactly old and new (or only new when resuming)" ;; esac
   fi
 done <<< "$distinct_rules"
+if [[ "$old_pub" < "$new_pub" ]]; then pair_sorted="$old_pub,$new_pub"; else pair_sorted="$new_pub,$old_pub"; fi
 while IFS= read -r f; do
   [ -n "$f" ] || continue
   rc=0
-  parse_recips < "$f" > /dev/null || rc=$?
+  recs="$(parse_recips < "$f")" || rc=$?
   [ "$rc" -ne 3 ] || die "$f lists a recipient more than once (duplicate recipient; fix or reset the file first)"
   [ "$rc" -eq 0 ] || die "$f: cannot parse sops.age recipients"
   if [ "$phase" = a ]; then
-    file_has "$old_pub" "$f" || die "the old key is not a recipient of $f (wrong key file, or phase B already done)"
+    case "$recs" in
+      "$old_pub" | "$pair_sorted") ;;
+      *) die "$f must list exactly the old key (or old and new when resuming; refusing unexpected/third recipient or phase B state)" ;;
+    esac
   else
-    file_has "$new_pub" "$f" || die "the new key is not a recipient of $f: do phase A first"
-    base_has "$new_pub" "$f" || die "$base does not have phase A of $f yet (merge phase A and fetch, or set SOPS_REKEY_BASE)"
+    case "$recs" in
+      "$pair_sorted" | "$new_pub") ;;
+      *) die "$f must list exactly old and new (or only new when resuming; do phase A first and remove any unexpected recipient)" ;;
+    esac
+    b_rc=0
+    brecs="$(base_recips "$f")" || b_rc=$?
+    [ "$b_rc" -eq 0 ] || die "$base does not have phase A of $f yet (merge phase A and fetch, or set SOPS_REKEY_BASE)"
+    case "$brecs" in
+      "$pair_sorted" | "$new_pub") ;;
+      *) die "$base does not have phase A of $f yet (expected old+new or new-only at $base; merge phase A and fetch, or set SOPS_REKEY_BASE)" ;;
+    esac
   fi
 done <<< "$files"
 

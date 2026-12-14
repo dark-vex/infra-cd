@@ -130,23 +130,28 @@ of the cluster's files.
 ### Step 1: prepare the new Connect server and tokens (1Password side, no cluster change)
 Skip for `oc-ampere`.
 
-1. **Check whether the three clusters share one old Connect server (do this once, before your first Connect cluster).**
-   Compare SHA-256 hashes of the decrypted credentials locally (prints hashes only, never values, with `sops` isolated
-   from your default key file) and cross-check in the 1Password console:
+1. **Check whether the three clusters share one old Connect server (mandatory once, before your first Connect cluster).**
+   Fetch all three old cluster keys (`k3s-rabbit`, `k8s-vms-daniele`, `kubenuc`) into `$K/<cluster>-old.txt` first (as
+   in step 0). This script is **fail-closed**: it refuses to continue if any of the three old keys is missing or fails
+   to decrypt, compares SHA-256 prefixes of the decrypted credentials locally (prints hashes only, never values, with
+   `sops` isolated), persists the non-secret topology record to `$K/connect-server-topology.txt` (mode `600`, checked
+   by step 7 before any server deletion), and prints a summary to paste on CODE-136. Cross-check against the
+   1Password console:
    ```sh
    python3 - "$K" <<'EOF'
-   import hashlib, os, shutil, subprocess, sys, tempfile
+   import datetime, hashlib, os, shutil, subprocess, sys, tempfile
    K = sys.argv[1]
    targets = [
        ("k3s-rabbit", "clusters/k3s-rabbit/apps/1password/secrets/op-credentials.sops.yaml", "1password-credentials.json"),
        ("k8s-vms-daniele", "clusters/k8s-vms-daniele/apps/1password/secrets/1password-connect-credentials.sops.yaml", "credentials"),
        ("kubenuc", "clusters/kubenuc/apps/1password/secrets/1password-connect-credentials.sops.yaml", "credentials"),
    ]
+   missing = [c for c, _p, _k in targets if not os.path.isfile(os.path.join(K, f"{c}-old.txt"))]
+   if missing:
+       sys.exit(f"STOP: fetch all three old keys before deciding server topology (missing: {', '.join(missing)})")
+   hashes = {}
    for c, path, key in targets:
        kf = os.path.join(K, f"{c}-old.txt")
-       if not os.path.isfile(kf):
-           print(c, "skipped (old key not fetched yet)")
-           continue
        home = tempfile.mkdtemp()
        try:
            env = {k: v for k, v in os.environ.items() if not k.startswith("SOPS_")}
@@ -154,12 +159,29 @@ Skip for `oc-ampere`.
            r = subprocess.run(["sops", "-d", "--extract", f'["stringData"]["{key}"]', path], capture_output=True, text=True, env=env, check=True)
        finally:
            shutil.rmtree(home, ignore_errors=True)
-       print(c, hashlib.sha256(r.stdout.strip().encode()).hexdigest()[:16])
+       hashes[c] = hashlib.sha256(r.stdout.strip().encode()).hexdigest()[:16]
+   unique = len(set(hashes.values()))
+   mode = "DISTINCT" if unique == len(targets) else "SHARED"
+   out_lines = [f"date={datetime.date.today().isoformat()}", f"mode={mode}"]
+   for c, h in hashes.items():
+       out_lines.append(f"{c}={h}")
+   body = "\n".join(out_lines) + "\n"
+   dest = os.path.join(K, "connect-server-topology.txt")
+   tmp = tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=K, prefix=".topology-", delete=False)
+   try:
+       tmp.write(body)
+       tmp.close()
+       os.chmod(tmp.name, 0o600)
+       os.replace(tmp.name, dest)
+   finally:
+       if os.path.exists(tmp.name):
+           os.remove(tmp.name)
+   print(body, end="")
+   print(f"recorded: {dest} (paste the lines above on CODE-136)")
    EOF
    ```
-   If two or more clusters print the same hash (or the 1Password console shows one shared old server), **do not delete
-   the old server after `k3s-rabbit` or `k8s-vms-daniele`** — revoke only each cluster's old operator token in step 7
-   and delete the shared old server once after `kubenuc`.
+   If `mode=SHARED`, **do not delete the old server after `k3s-rabbit` or `k8s-vms-daniele`** — revoke only each
+   cluster's old operator token in step 7 and delete the shared old server once after `kubenuc`.
 2. **Which vaults?** The new server must be granted the **union** of the vaults its operator reads and (on `kubenuc`)
    the vaults its external consumers read, because a token can only be scoped to vaults its server has. This prints
    the operator vaults from git to your terminal only (do not paste or commit the output):
@@ -194,12 +216,13 @@ Skip for `oc-ampere`.
    Secret: raw JSON versus base64 is a classic outage. The helper in step 4 compares the two (printing only a format
    class: `json`, `base64-json`, `jwt`, `text`) and refuses a mismatch. If a Secret ever needs base64:
    `base64 < file | tr -d '\n' > "$K/$c-connect/credentials"`.
-5. **Pre-flight, optional but recommended, not rehearsed by the author:** run a throwaway Connect with the new
-   credentials locally (`1password/connect-api` and `1password/connect-sync` at the version the cluster runs, one
-   shared data volume, the credentials file mounted) and verify that `GET /v1/vaults` with the operator's token
-   returns HTTP `200` and includes the vaults from step 1.2 (pass the token via a mode-`600` header file with
-   `curl -H @file`, never on the command line, and do not paste vault names or responses anywhere). If it does not
-   come up in a few minutes, skip it: the swap is reversible until the old server is revoked.
+5. **Pre-flight authentication of the new operator token (strongly recommended before step 5; not rehearsed by the
+   author):** run a throwaway local Connect with the new credentials (`1password/connect-api` and
+   `1password/connect-sync` at the version the cluster runs, one shared data volume, the credentials file mounted)
+   and authenticate the **new operator token** (`$K/$c-connect/token`) against `GET /v1/vaults` before restarting any
+   production pod: it must return HTTP `200` and include every vault from step 1.2 (pass the token via a mode-`600`
+   header file with `curl -H @file`, never on the command line, and do not paste vault names or responses anywhere).
+   Doing this before step 5 catches a bad credentials/token pair before any consumer outage begins.
 
 ### Step 2: the age key into the cluster, old and new together
 Do this **before** the phase A PR is merged.
@@ -212,25 +235,20 @@ kubectl --context "$CTX" -n flux-system get secret sops-age -o json \
 ```
 The data list must be `['age.agekey']`. Note any non-default labels or annotations you want to preserve, because
 `kubectl replace` replaces metadata cleanly (avoiding `kubectl apply` and its `last-applied-configuration` copy of
-the key). Now pipe both keys directly via stdin (no temporary two-key file on disk) and verify both the key count
-(`2`) and that the two public keys match `old` and `new` (prints nothing private):
+the key). First validate locally that both key files hold one distinct key each, then pipe both keys directly via
+stdin (no temporary two-key file on disk) and verify the live Secret via `python3 -c` (consuming the pipe directly —
+never combine a pipe with a heredoc) that both public keys match `old` and `new` (prints nothing private):
 ```sh
-grep -h '^AGE-SECRET-KEY-' "$K/$c-old.txt" "$K/$c-new.txt" \
-  | kubectl --context "$CTX" -n flux-system create secret generic sops-age \
-      --from-file=age.agekey=/dev/stdin --dry-run=client -o yaml \
-  | kubectl --context "$CTX" replace -f -
-
-kubectl --context "$CTX" -n flux-system get secret sops-age -o jsonpath='{.data.age\.agekey}' \
-  | base64 --decode \
-  | python3 - "$K/$c-old.txt" "$K/$c-new.txt" <<'EOF'
-import subprocess, sys
-lines = [l.strip() for l in sys.stdin if l.startswith("AGE-SECRET-KEY-")]
-got = sorted(subprocess.run(["age-keygen", "-y"], input=l + "\n", capture_output=True, text=True, check=True).stdout.strip() for l in lines)
-want = sorted(subprocess.run(["age-keygen", "-y", p], capture_output=True, text=True, check=True).stdout.strip() for p in sys.argv[1:])
-if len(lines) != 2 or got != want:
-    sys.exit(f"mismatch: expected 2 matching keys, got {len(lines)}")
-print("sops-age verified: 2 keys matching old and new")
-EOF
+test "$(grep -c '^AGE-SECRET-KEY-' "$K/$c-old.txt")" -eq 1 \
+  && test "$(grep -c '^AGE-SECRET-KEY-' "$K/$c-new.txt")" -eq 1 \
+  && test "$(age-keygen -y "$K/$c-old.txt")" != "$(age-keygen -y "$K/$c-new.txt")" \
+  && grep -h '^AGE-SECRET-KEY-' "$K/$c-old.txt" "$K/$c-new.txt" \
+    | kubectl --context "$CTX" -n flux-system create secret generic sops-age \
+        --from-file=age.agekey=/dev/stdin --dry-run=client -o yaml \
+    | kubectl --context "$CTX" replace -f - \
+  && kubectl --context "$CTX" -n flux-system get secret sops-age -o jsonpath='{.data.age\.agekey}' \
+    | base64 --decode \
+    | python3 -c 'import subprocess,sys; lines=[l.strip() for l in sys.stdin if l.startswith("AGE-SECRET-KEY-")]; got=sorted(subprocess.run(["age-keygen","-y"],input=l+"\n",capture_output=True,text=True,check=True).stdout.strip() for l in lines); want=sorted(subprocess.run(["age-keygen","-y",p],capture_output=True,text=True,check=True).stdout.strip() for p in sys.argv[1:]); sys.exit(f"mismatch: expected 2 matching keys, got {len(lines)}") if (len(lines)!=2 or got!=want) else print("sops-age verified: 2 keys matching old and new")' "$K/$c-old.txt" "$K/$c-new.txt"
 ```
 Then make Flux reconcile and confirm it still decrypts cleanly (skip `1password-secrets` on `oc-ampere`):
 ```sh
@@ -309,35 +327,64 @@ If a Connect or operator pod restarts by itself between this point and step 5 (a
 often), it picks up the new Secret while the other still has the old one: syncing fails until step 5 is done, nothing
 is lost. Do step 5 right away.
 
-### Step 5: the swap (the only moment consumers are affected)
+### Step 5: the swap (planned maintenance window; all consumers cut simultaneously)
 Skip for `oc-ampere`.
 
+**Maintenance window and impact:** restarting `onepassword-connect` immediately invalidates the old operator token
+and **every** old external token at the same instant. Consumers are cut over simultaneously and restored **serially**,
+one by one:
+- `k3s-rabbit` and `k8s-vms-daniele`: operator only (~5–15 minutes; existing Kubernetes Secrets remain intact while
+  syncing pauses).
+- `kubenuc`: operator plus Terraform CI, local Terraform/external-data scripts, shell, `docker/agents`, and Ansible
+  (~15–30 minutes including a Terraform CI plan check). Pause Terraform and Ansible runs for this window.
+
 **Before restarting:**
-1. Verify every consumer's **new** token is ready AND every consumer's **old** token can still be read from its
+1. Authenticate the **new operator token** (`$K/$c-connect/token`) against the new Connect credentials using the
+   local pre-flight in step 1.5 (`GET /v1/vaults` -> `200`) before starting the outage, so a bad credentials/token
+   pair is caught before any production pod is restarted.
+2. Verify every consumer's **new** token is ready AND every consumer's **old** token can still be read from its
    1Password item (GitHub secrets are write-only; rollback requires the old tokens).
-2. Because `main` requires a PR + CI cycle, rolling back step 5 takes a full PR merge. On `kubenuc` (where Terraform
+3. Because `main` requires a PR + CI cycle, rolling back step 5 takes a full PR merge. On `kubenuc` (where Terraform
    CI and Ansible depend on Connect), consider opening the `git revert` PR of phase B as a **draft** beforehand so
    its CI checks are already green if you need to roll back quickly.
-3. On `k3s-rabbit` (not visible through the viewer contexts), verify the HelmRelease and Deployments exist and are
+4. On `k3s-rabbit` (not visible through the viewer contexts), verify the HelmRelease and Deployments exist and are
    healthy before restarting:
    ```sh
    kubectl --context "$CTX" -n 1password get helmrelease 1p-operator
    kubectl --context "$CTX" -n 1password get deploy onepassword-connect onepassword-connect-operator
    ```
 
-Now restart Connect first, and **only if Connect succeeds** (`&&`) restart the operator. If `onepassword-connect`
-fails to roll out, **stop** — do not restart the operator (the old Connect pod is still serving with old
-credentials); diagnose or roll back:
+Now restart Connect first and wait for readiness. `rollout status` proves only pod readiness, **not** authenticated
+access — if `onepassword-connect` fails to roll out, **stop** (do not restart the operator; the old Connect pod is
+still serving with old credentials):
 ```sh
 kubectl --context "$CTX" -n 1password rollout restart deployment/onepassword-connect \
-  && kubectl --context "$CTX" -n 1password rollout status deployment/onepassword-connect --timeout=180s \
-  && kubectl --context "$CTX" -n 1password rollout restart deployment/onepassword-connect-operator \
+  && kubectl --context "$CTX" -n 1password rollout status deployment/onepassword-connect --timeout=180s
+```
+Before restarting `onepassword-connect-operator`, authenticate the **new operator token** (`$K/$c-connect/token`)
+against the live new Connect server (`GET /v1/vaults` must return `200`; set `ENDPOINT` to this cluster's Connect
+base URL, or port-forward `kubectl --context "$CTX" -n 1password port-forward deploy/onepassword-connect 18080:8080`
+and use `http://127.0.0.1:18080`):
+```sh
+ENDPOINT=CONNECT_ENDPOINT
+(
+  umask 077
+  trap 'rm -f "$K/hdr"' EXIT
+  { printf 'Authorization: Bearer '; tr -d '\r\n' < "$K/$c-connect/token"; printf '\n'; } > "$K/hdr"
+  code="$(curl -sS -o /dev/null -w '%{http_code}' -H @"$K/hdr" "$ENDPOINT/v1/vaults")"
+  echo "operator token check: HTTP $code"
+  test "$code" = "200"
+)
+```
+Only after the operator token returns HTTP `200`, restart `onepassword-connect-operator`:
+```sh
+kubectl --context "$CTX" -n 1password rollout restart deployment/onepassword-connect-operator \
   && kubectl --context "$CTX" -n 1password rollout status deployment/onepassword-connect-operator --timeout=180s
 ```
 (`rollout restart` sets a `restartedAt` annotation; Flux's `driftDetection: warn` may log harmless drift on it.)
 
-Verify Connect is healthy first, wait one operator polling interval (typically ~60 s for `connect-sync` initial sync
-and the operator poll), then check operator logs and items:
+Wait one operator polling interval (typically ~60 s for `connect-sync` initial sync and the operator poll), then
+check pods, operator logs, and items:
 ```sh
 kubectl --context "$CTX" -n 1password get pods
 kubectl --context "$CTX" -n 1password logs deployment/onepassword-connect-operator --since=5m \
@@ -345,20 +392,20 @@ kubectl --context "$CTX" -n 1password logs deployment/onepassword-connect-operat
 kubectl --context "$CTX" get onepassworditem -A
 ```
 
-Then switch the external consumers one at a time, proving each before the next (the endpoint does not change, only
-the token; set `ENDPOINT` to this cluster's Connect base URL, e.g. from your 1Password item, never committed):
+Then restore the external consumers serially, proving each before the next (the endpoint does not change, only the
+token):
 - **Verify each new consumer token against the new server** (HTTP status code only; token written inside a `umask 077`
   subshell with `trap` cleanup, never expanded in argv; `curl -H @file` requires curl >= 7.55):
   ```sh
-  ENDPOINT=CONNECT_ENDPOINT
   (
     umask 077
     trap 'rm -f "$K/hdr"' EXIT
     { printf 'Authorization: Bearer '; tr -d '\r\n' < "$K/$c-connect/CONSUMER_TOKEN_FILE"; printf '\n'; } > "$K/hdr"
-    curl -sS -o /dev/null -w '%{http_code}\n' -H @"$K/hdr" "$ENDPOINT/v1/vaults"
+    code="$(curl -sS -o /dev/null -w '%{http_code}' -H @"$K/hdr" "$ENDPOINT/v1/vaults")"
+    echo "consumer token check: HTTP $code"
+    test "$code" = "200"
   )
   ```
-  Must print `200`.
 - **Terraform CI** (`kubenuc`):
   ```sh
   tr -d '\r\n' < "$K/$c-connect/terraform-token" \
@@ -381,20 +428,51 @@ Do not delete the old tokens or the old 1Password items yet.
 
 ### Step 6: finalize, the cluster key on the new key only
 
-**Before switching `sops-age`**, prove (fail-closed) that:
-1. No open PR from before phase B touches this cluster's SOPS files (`gh pr list --state open`).
+**Before switching `sops-age`**, run this **fail-closed** gate (do not proceed if it exits non-zero; any failure
+here leaves the cluster safely on the two-key `sops-age` Secret). It verifies:
+1. No open PR touches `.sops.yaml` or any SOPS file of this cluster (`gh pr list --json` inspected programmatically).
 2. Every Kustomization for this cluster is **not suspended**, is `Ready=True`, is **not reconciling**
    (`Reconciling != True`), has `lastAppliedRevision == lastAttemptedRevision`, and has applied the phase B merge
    commit or a descendant of it.
+3. `$K/$c-new.txt` holds exactly one private key whose public key matches the sole recipient of every SOPS file of
+   this cluster at `origin/main`.
 
-Set `MERGE` to the merge commit SHA of the phase B PR and run this gate **first** (do not proceed if it exits non-zero):
+Set `MERGE` to the merge commit SHA of the phase B PR and run the gate **first**:
 ```sh
 git fetch origin main
 MERGE=PHASE_B_MERGE_SHA
-gh pr list --state open --repo dark-vex/infra-cd
-python3 - "$CTX" "$c" "$MERGE" <<'EOF'
-import json, subprocess, sys
-ctx, cluster, merge = sys.argv[1], sys.argv[2], sys.argv[3]
+python3 - "$CTX" "$c" "$MERGE" "$K/$c-new.txt" <<'EOF'
+import json, subprocess, sys, yaml
+ctx, cluster, merge, new_key_file = sys.argv[1:5]
+rows = subprocess.run(["bash", "scripts/sops-rekey-cluster.sh", "show", cluster], capture_output=True, text=True, check=True).stdout.splitlines()
+cluster_files = {line.split("\t")[2] for line in rows if line}
+watched = cluster_files | {".sops.yaml"}
+
+prs = json.loads(subprocess.run(
+    ["gh", "pr", "list", "--state", "open", "--repo", "dark-vex/infra-cd", "--limit", "100", "--json", "number,headRefName,files"],
+    capture_output=True, text=True, check=True,
+).stdout)
+conflicts = []
+for pr in prs:
+    hit = sorted({f["path"] for f in pr.get("files", [])} & watched)
+    if hit:
+        conflicts.append(f"#{pr['number']} ({pr['headRefName']}): {', '.join(hit)}")
+if conflicts:
+    sys.exit("STOP: conflicting open PR(s) touch this cluster's SOPS files:\n  " + "\n  ".join(conflicts))
+print("OK: no conflicting open PRs")
+
+with open(new_key_file, encoding="utf-8") as fh:
+    key_lines = [l.strip() for l in fh if l.startswith("AGE-SECRET-KEY-")]
+if len(key_lines) != 1:
+    sys.exit(f"STOP: {new_key_file} must hold exactly 1 private key, found {len(key_lines)}")
+new_pub = subprocess.run(["age-keygen", "-y", new_key_file], capture_output=True, text=True, check=True).stdout.strip()
+for f in sorted(cluster_files):
+    doc = yaml.safe_load(subprocess.run(["git", "show", f"origin/main:{f}"], capture_output=True, text=True, check=True).stdout)
+    recs = [e["recipient"] for e in doc["sops"]["age"]]
+    if recs != [new_pub]:
+        sys.exit(f"STOP: origin/main:{f} does not have exactly the new key as sole recipient")
+print("OK: local new key matches every file of", cluster, "on origin/main")
+
 ks_list = ["cluster-vars"] if cluster == "oc-ampere" else ["cluster-vars", "1password-secrets"]
 for k in ks_list:
     raw = subprocess.run(["kubectl", "--context", ctx, "-n", "flux-system", "get", "kustomization", k, "-o", "json"], capture_output=True, text=True, check=True).stdout
@@ -418,28 +496,22 @@ for k in ks_list:
 EOF
 ```
 
-Only after the gate prints `OK` for every Kustomization, switch `sops-age` to the new key only (via stdin, no temp
-file on disk), verify count == `1` and public key matches `new`, and confirm Flux reconciles cleanly at the latest
-GitRepository artifact revision:
+Only after the gate prints `OK` for every check, switch `sops-age` to the new key only (via stdin, no temp file on
+disk) and verify live via `python3 -c` (chained with `&&`, consuming piped stdin directly — never a heredoc). If the
+verification fails, **stop** (do not run Flux reconcile) and restore the two-key Secret with the step 2 command:
 ```sh
 grep -h '^AGE-SECRET-KEY-' "$K/$c-new.txt" \
   | kubectl --context "$CTX" -n flux-system create secret generic sops-age \
       --from-file=age.agekey=/dev/stdin --dry-run=client -o yaml \
-  | kubectl --context "$CTX" replace -f -
-
-kubectl --context "$CTX" -n flux-system get secret sops-age -o jsonpath='{.data.age\.agekey}' \
-  | base64 --decode \
-  | python3 - "$K/$c-new.txt" <<'EOF'
-import subprocess, sys
-lines = [l.strip() for l in sys.stdin if l.startswith("AGE-SECRET-KEY-")]
-got = [subprocess.run(["age-keygen", "-y"], input=l + "\n", capture_output=True, text=True, check=True).stdout.strip() for l in lines]
-want = subprocess.run(["age-keygen", "-y", sys.argv[1]], capture_output=True, text=True, check=True).stdout.strip()
-if lines != lines[:1] or got != [want]:
-    sys.exit(f"mismatch: expected 1 new key, got {len(lines)}")
-print("sops-age verified: 1 key matching new")
-EOF
-
-flux --context "$CTX" reconcile kustomization cluster-vars -n flux-system
+  | kubectl --context "$CTX" replace -f - \
+  && kubectl --context "$CTX" -n flux-system get secret sops-age -o jsonpath='{.data.age\.agekey}' \
+    | base64 --decode \
+    | python3 -c 'import subprocess,sys; lines=[l.strip() for l in sys.stdin if l.startswith("AGE-SECRET-KEY-")]; got=[subprocess.run(["age-keygen","-y"],input=l+"\n",capture_output=True,text=True,check=True).stdout.strip() for l in lines]; want=subprocess.run(["age-keygen","-y",sys.argv[1]],capture_output=True,text=True,check=True).stdout.strip(); sys.exit(f"mismatch: expected 1 matching new key, got {len(lines)}") if (len(lines)!=1 or got!=[want]) else print("sops-age verified: 1 key matching new")' "$K/$c-new.txt" \
+  && flux --context "$CTX" reconcile kustomization cluster-vars -n flux-system
+```
+If `c` is not `oc-ampere`, also reconcile `1password-secrets` and check both Kustomizations (`Ready=True`, no
+decryption error):
+```sh
 if [ "$c" != "oc-ampere" ]; then
   flux --context "$CTX" reconcile kustomization 1password-secrets -n flux-system
   kubectl --context "$CTX" -n flux-system get kustomization cluster-vars 1password-secrets
@@ -449,29 +521,60 @@ fi
 ```
 
 ### Step 7: observe, then revoke the old server or tokens (irreversible)
-Wait a few hours, not days (the old server is assumed exposed): operator logs quiet, items syncing, every consumer
-working.
-- **If each cluster had its own old Connect server:** delete that cluster's **old Connect server** in 1Password
-  (which kills all its tokens at once) and delete the old token items.
-- **If step 1.1 showed the three clusters share one old Connect server:** revoke **only this cluster's** old operator
-  token now (if separate), and delete the shared **old Connect server** once after `kubenuc` (the last cluster) is
-  swapped and observed.
+Skip for `oc-ampere`. Wait a few hours, not days (the old server is assumed exposed): operator logs quiet, items
+syncing, every consumer working.
 
-After an old server is deleted, rollback for it is forward-only.
+**Mandatory fail-closed gate before deleting any old Connect server:** read the persisted topology record from
+step 1.1 (`$K/connect-server-topology.txt`). Do **not** delete any old server if this check fails:
+```sh
+python3 - "$K" "$c" <<'EOF'
+import os, sys
+K, cluster = sys.argv[1], sys.argv[2]
+path = os.path.join(K, "connect-server-topology.txt")
+if not os.path.isfile(path):
+    sys.exit(f"STOP: {path} missing — run step 1.1 with all three old cluster keys before revoking any server")
+kv = dict(line.split("=", 1) for line in open(path, encoding="utf-8").read().splitlines() if "=" in line)
+for req in ("mode", "k3s-rabbit", "k8s-vms-daniele", "kubenuc"):
+    if not kv.get(req):
+        sys.exit(f"STOP: {path} is incomplete (missing {req}) — re-run step 1.1")
+mode = kv["mode"]
+if mode == "SHARED" and cluster != "kubenuc":
+    print(f"GATE: mode=SHARED, cluster={cluster} -> FORBIDDEN to delete the old Connect server yet. Revoke ONLY {cluster}'s old operator token (if separate); delete the shared old server once after kubenuc.")
+elif mode == "SHARED" and cluster == "kubenuc":
+    print("GATE: mode=SHARED, cluster=kubenuc (last cluster) -> ALLOWED to delete the shared old Connect server and remaining old token items.")
+elif mode == "DISTINCT":
+    print(f"GATE: mode=DISTINCT, cluster={cluster} -> ALLOWED to delete {cluster}'s old Connect server and its old token items.")
+else:
+    sys.exit(f"STOP: unknown mode {mode!r} in {path}")
+EOF
+```
+Record the decision and topology hashes on CODE-136. After an old server is deleted, rollback for it is forward-only.
 
 ### Step 8: retire the old age key, clean up, record
-A last PR, the same day, with no other SOPS change in parallel, from the clean worktree:
+A last PR, the same day, with no other SOPS change in parallel, from the clean worktree. The retirement step is
+**fail-closed and atomic**: run the guardrail first, preflight the old key against `.sops.yaml`,
+`.sops-retired-recipients`, and **every tracked SOPS file**, write once via atomic replace (so on any failure
+nothing is left written), then re-run the guardrail:
 ```sh
 git fetch origin main
 git switch -c "chore/sops-rekey-$c-retire" origin/main
+python3 .github/scripts/check-sops-recipients.py --base-ref origin/main
 STEMS=("$c")
 python3 - "$K" "${STEMS[@]}" <<'EOF'
-import datetime, re, subprocess, sys
+import datetime, os, re, subprocess, sys, tempfile
 K, stems = sys.argv[1], sys.argv[2:]
 with open(".sops.yaml", encoding="utf-8") as fh:
     rules = fh.read()
 with open(".sops-retired-recipients", encoding="utf-8") as fh:
     retired = fh.read()
+sops_re = re.compile(r"\.sops\.(yaml|yml|json)$")
+tracked = []
+for rec in subprocess.run(["git", "ls-files", "-s", "-z"], capture_output=True, text=True, check=True).stdout.split("\0"):
+    if not rec:
+        continue
+    meta, _, path = rec.partition("\t")
+    if meta.split()[0] in ("100644", "100755") and sops_re.search(path) and path != ".sops.yaml":
+        tracked.append(path)
 lines = []
 for stem in stems:
     pub = subprocess.run(["age-keygen", "-y", f"{K}/{stem}-old.txt"], capture_output=True, text=True, check=True).stdout.strip()
@@ -481,10 +584,21 @@ for stem in stems:
         sys.exit(f"{stem}: the old key is still in .sops.yaml, phase B is not done")
     if pub in retired:
         sys.exit(f"{stem}: already retired")
+    still_in = [p for p in tracked if pub in open(p, encoding="utf-8").read()]
+    if still_in:
+        sys.exit(f"{stem}: the old key still appears in SOPS file(s): {', '.join(still_in)}")
     lines.append(f"{pub}  # {stem}, retired {datetime.date.today().isoformat()}\n")
 prefix = "\n" if retired and not retired.endswith("\n") else ""
-with open(".sops-retired-recipients", "a", encoding="utf-8") as fh:
-    fh.write(prefix + "".join(lines))
+new_text = retired + prefix + "".join(lines)
+tmp = tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=".", prefix=".retired-", delete=False)
+try:
+    tmp.write(new_text)
+    tmp.close()
+    os.chmod(tmp.name, os.stat(".sops-retired-recipients").st_mode & 0o7777)
+    os.replace(tmp.name, ".sops-retired-recipients")
+finally:
+    if os.path.exists(tmp.name):
+        os.remove(tmp.name)
 print("retired", len(lines), "keys")
 EOF
 python3 .github/scripts/check-sops-recipients.py --base-ref origin/main
@@ -494,8 +608,10 @@ Commit with `git commit -s`, push, open the PR, and merge.
 Then clean up local key and Connect files:
 1. Delete `"$K/$c-old.txt"`.
 2. Once the new key and Connect credentials/tokens are verified in their **Private** 1Password items, delete
-   `"$K/$c-new.txt"`, every file inside `"$K/$c-connect/"`, and `rmdir "$K/$c-connect"`. Check `ls -la "$K"` and
-   `~/Downloads/` to ensure no leftover token, header, or credentials file remains.
+   `"$K/$c-new.txt"`, every file inside `"$K/$c-connect/"`, and `rmdir "$K/$c-connect"`. Keep
+   `"$K/connect-server-topology.txt"` until all three Connect clusters (`k3s-rabbit`, `k8s-vms-daniele`, `kubenuc`)
+   are finished, then delete it. Check `ls -la "$K"` and `~/Downloads/` to ensure no leftover token, header, or
+   credentials file remains.
 3. Mark the cluster's entry `RETIRED` in the old `SOPS Keys` note.
 4. Comment on CODE-139 and CODE-136 (cluster, **masked** retired key, PR numbers, the Ready checks, the date the old
    Connect server/tokens were revoked; no values, no hostnames).

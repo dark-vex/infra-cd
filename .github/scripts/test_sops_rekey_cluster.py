@@ -625,6 +625,160 @@ class Flow(unittest.TestCase):
         r = self.replace("kubenuc", check=False)
         self.assertEqual((r.returncode, "stringData" in r.stderr), (1, True))
 
+    def test_third_recipient_in_cluster_sh_is_refused_before_mutating(self):
+        third_path = os.path.join(self.tmp.name, "third.txt")
+        third_pub = gen(third_path)
+        time.sleep(1.1)
+        # Phase A: old + third must fail upfront and leave .sops.yaml and files untouched
+        sh("sops", "rotate", "-i", "--add-age", third_pub, self.KV, cwd=self.repo, env=self.sops_env("kubenuc-old.txt"))
+        before = self.state()
+        r = self.cluster("a", "kubenuc", check=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("unexpected/third recipient", r.stderr)
+        self.assertEqual(self.state(), before)
+        # Phase B: old + new + third must also fail upfront before mutating
+        sh("git", "checkout", "--", self.KV, cwd=self.repo)
+        self.cluster("a", "kubenuc")
+        self.commit("A")
+        time.sleep(1.1)
+        sh("sops", "rotate", "-i", "--add-age", third_pub, self.KV, cwd=self.repo, env=self.sops_env("kubenuc-new.txt"))
+        before_b = self.state()
+        r2 = self.cluster("b-vars", "kubenuc", check=False)
+        self.assertEqual(r2.returncode, 1)
+        self.assertIn("unexpected recipient", r2.stderr)
+        self.assertEqual(self.state(), before_b)
+
+    def test_runbook_step_2_and_step_6_live_key_verifiers_consume_piped_stdin(self):
+        doc = read(os.path.join(ROOT, "docs", "sops-rekey-clusters-runbook.md"))
+        # Must NOT have any `| python3 - ... <<'EOF'` pipe+heredoc bug anywhere in the runbook
+        self.assertIsNone(re.search(r"\|\s*python3\s+-[^\n]*<<", doc), "pipe + heredoc discards piped stdin")
+        # Extract Step 2 and Step 6 python3 -c verification snippets and run them against real piped disposable keys
+        m2 = re.search(r"### Step 2:.*?python3 -c '([^']+)' \"\$K/\$c-old\.txt\" \"\$K/\$c-new\.txt\"", doc, re.S)
+        m6 = re.search(r"### Step 6:.*?python3 -c '([^']+)' \"\$K/\$c-new\.txt\"", doc, re.S)
+        self.assertIsNotNone(m2, "Step 2 python3 -c verifier not found")
+        self.assertIsNotNone(m6, "Step 6 python3 -c verifier not found")
+        old_txt = read(os.path.join(self.K, "kubenuc-old.txt"))
+        new_txt = read(os.path.join(self.K, "kubenuc-new.txt"))
+        old_p = os.path.join(self.K, "kubenuc-old.txt")
+        new_p = os.path.join(self.K, "kubenuc-new.txt")
+        # Step 2: 2 matching keys succeed; 1 key or empty stdin fails
+        r2_ok = subprocess.run(["python3", "-c", m2.group(1), old_p, new_p], input=old_txt + new_txt, capture_output=True, text=True)
+        self.assertEqual(r2_ok.returncode, 0, r2_ok.stderr)
+        self.assertIn("2 keys matching", r2_ok.stdout)
+        r2_bad = subprocess.run(["python3", "-c", m2.group(1), old_p, new_p], input=old_txt, capture_output=True, text=True)
+        self.assertNotEqual(r2_bad.returncode, 0)
+        # Step 6: 1 matching new key succeeds; wrong key or 2 keys fail
+        r6_ok = subprocess.run(["python3", "-c", m6.group(1), new_p], input=new_txt, capture_output=True, text=True)
+        self.assertEqual(r6_ok.returncode, 0, r6_ok.stderr)
+        self.assertIn("1 key matching new", r6_ok.stdout)
+        r6_wrong = subprocess.run(["python3", "-c", m6.group(1), new_p], input=old_txt, capture_output=True, text=True)
+        self.assertNotEqual(r6_wrong.returncode, 0)
+        r6_two = subprocess.run(["python3", "-c", m6.group(1), new_p], input=old_txt + new_txt, capture_output=True, text=True)
+        self.assertNotEqual(r6_two.returncode, 0)
+
+    def test_runbook_step_1_and_step_7_topology_gate_is_fail_closed(self):
+        import textwrap
+        doc = read(os.path.join(ROOT, "docs", "sops-rekey-clusters-runbook.md"))
+        m1 = re.search(r"### Step 1:.*?python3 - \"\$K\" <<'EOF'\n(.*?)\n[ \t]*EOF", doc, re.S)
+        m7 = re.search(r"### Step 7:.*?python3 - \"\$K\" \"\$c\" <<'EOF'\n(.*?)\n[ \t]*EOF", doc, re.S)
+        self.assertIsNotNone(m1, "Step 1.1 topology script not found")
+        self.assertIsNotNone(m7, "Step 7 topology gate script not found")
+        s1, s7 = textwrap.dedent(m1.group(1)), textwrap.dedent(m7.group(1))
+        # Step 7 refuses when topology file is missing
+        r7_missing = subprocess.run(["python3", "-c", s7, self.K, "k3s-rabbit"], cwd=self.repo, capture_output=True, text=True)
+        self.assertNotEqual(r7_missing.returncode, 0)
+        # Step 1.1 refuses when k8s-vms-daniele-old.txt is missing
+        r1_missing = subprocess.run(["python3", "-c", s1, self.K], cwd=self.repo, capture_output=True, text=True)
+        self.assertNotEqual(r1_missing.returncode, 0)
+        self.assertIn("missing: k8s-vms-daniele", r1_missing.stderr)
+        # Add k8s-vms-daniele with SAME credentials as kubenuc/k3s-rabbit -> mode=SHARED
+        self.pub["k8s-vms-daniele"] = gen(os.path.join(self.K, "k8s-vms-daniele-old.txt"))
+        kd_rel = "clusters/k8s-vms-daniele/apps/1password/secrets/1password-connect-credentials.sops.yaml"
+        self.write(kd_rel, yaml.safe_dump({"apiVersion": "v1", "kind": "Secret",
+                                           "metadata": {"name": "1password-connect-credentials", "namespace": "1password"},
+                                           "stringData": {"credentials": CRED_JSON, "token": jwt()}}, sort_keys=False))
+        sh("sops", "--config", "/dev/null", "-e", "--age", self.pub["k8s-vms-daniele"], "--encrypted-regex", "^(data|stringData)$", "-i", kd_rel, cwd=self.repo, env=self.sops_env())
+        r1_ok = subprocess.run(["python3", "-c", s1, self.K], cwd=self.repo, capture_output=True, text=True)
+        self.assertEqual(r1_ok.returncode, 0, r1_ok.stderr)
+        self.assertIn("mode=SHARED", r1_ok.stdout)
+        topo = os.path.join(self.K, "connect-server-topology.txt")
+        self.assertEqual(os.stat(topo).st_mode & 0o777, 0o600)
+        # Step 7 forbids deleting on k3s-rabbit, allows on kubenuc
+        r7_rabbit = subprocess.run(["python3", "-c", s7, self.K, "k3s-rabbit"], cwd=self.repo, capture_output=True, text=True)
+        self.assertEqual(r7_rabbit.returncode, 0, r7_rabbit.stderr)
+        self.assertIn("FORBIDDEN", r7_rabbit.stdout)
+        r7_kubenuc = subprocess.run(["python3", "-c", s7, self.K, "kubenuc"], cwd=self.repo, capture_output=True, text=True)
+        self.assertEqual(r7_kubenuc.returncode, 0, r7_kubenuc.stderr)
+        self.assertIn("ALLOWED", r7_kubenuc.stdout)
+
+    def test_runbook_step_6_gate_blocks_conflicting_open_pr(self):
+        doc = read(os.path.join(ROOT, "docs", "sops-rekey-clusters-runbook.md"))
+        m6 = re.search(r"### Step 6:.*?python3 - \"\$CTX\" \"\$c\" \"\$MERGE\" \"\$K/\$c-new\.txt\" <<'EOF'\n(.*?)\nEOF", doc, re.S)
+        self.assertIsNotNone(m6, "Step 6 fail-closed gate not found")
+        gate = m6.group(1)
+        # Complete phase A + B for oc-ampere so origin/main has new-only key
+        self.cluster("a", "oc-ampere")
+        self.commit("A-oc")
+        self.cluster("b-vars", "oc-ampere")
+        self.commit("B-oc")
+        merge_sha = sh("git", "rev-parse", "HEAD", cwd=self.repo).stdout.strip()
+        fake_bin = os.path.join(self.tmp.name, "fakebin")
+        os.makedirs(fake_bin)
+        # Fake kubectl returns a Ready, idle Kustomization at merge_sha
+        kjson = json.dumps({"spec": {"suspend": False}, "status": {
+            "conditions": [{"type": "Ready", "status": "True"}],
+            "lastAppliedRevision": f"main@sha1:{merge_sha}",
+            "lastAttemptedRevision": f"main@sha1:{merge_sha}",
+        }})
+        with open(os.path.join(fake_bin, "kubectl"), "w") as fh:
+            fh.write(f"#!/usr/bin/env bash\ncat <<'JSON'\n{kjson}\nJSON\n")
+        os.chmod(os.path.join(fake_bin, "kubectl"), 0o755)
+        # Fake gh returns a conflicting PR touching .sops.yaml -> MUST fail non-zero
+        gh_path = os.path.join(fake_bin, "gh")
+        conflict_json = json.dumps([{"number": 999, "headRefName": "old-branch", "files": [{"path": ".sops.yaml"}]}])
+        with open(gh_path, "w") as fh:
+            fh.write(f"#!/usr/bin/env bash\ncat <<'JSON'\n{conflict_json}\nJSON\n")
+        os.chmod(gh_path, 0o755)
+        env = dict(os.environ, PATH=fake_bin + ":" + os.environ["PATH"])
+        r_bad = subprocess.run(["python3", "-c", gate, "ctx", "oc-ampere", merge_sha, os.path.join(self.K, "oc-ampere-new.txt")],
+                               cwd=self.repo, env=env, capture_output=True, text=True)
+        self.assertNotEqual(r_bad.returncode, 0)
+        self.assertIn("conflicting open PR", r_bad.stderr)
+        # Fake gh returns only unrelated PR -> gate passes
+        clean_json = json.dumps([{"number": 1000, "headRefName": "docs", "files": [{"path": "README.md"}]}])
+        with open(gh_path, "w") as fh:
+            fh.write(f"#!/usr/bin/env bash\ncat <<'JSON'\n{clean_json}\nJSON\n")
+        os.chmod(gh_path, 0o755)
+        r_ok = subprocess.run(["python3", "-c", gate, "ctx", "oc-ampere", merge_sha, os.path.join(self.K, "oc-ampere-new.txt")],
+                              cwd=self.repo, env=env, capture_output=True, text=True)
+        self.assertEqual(r_ok.returncode, 0, r_ok.stderr)
+        self.assertIn("no conflicting open PRs", r_ok.stdout)
+
+    def test_runbook_step_8_retirement_is_atomic_and_preflights_sops_files(self):
+        doc = read(os.path.join(ROOT, "docs", "sops-rekey-clusters-runbook.md"))
+        m8 = re.search(r"### Step 8:.*?python3 - \"\$K\" \"\$\{STEMS\[@\]\}\" <<'EOF'\n(.*?)\nEOF", doc, re.S)
+        self.assertIsNotNone(m8, "Step 8 retirement snippet not found")
+        snippet = m8.group(1)
+        self.cluster("a", "oc-ampere")
+        self.commit("A-oc")
+        self.cluster("b-vars", "oc-ampere")
+        self.commit("B-oc")
+        # Re-introduce old key into tracked file while .sops.yaml is new-only
+        oc_vars = "clusters/oc-ampere/vars/cluster-vars.sops.yaml"
+        sh("sops", "rotate", "-i", "--add-age", self.pub["oc-ampere"], oc_vars, cwd=self.repo, env=self.sops_env("oc-ampere-new.txt"))
+        retired_path = os.path.join(self.repo, ".sops-retired-recipients")
+        with open(retired_path, "w", encoding="utf-8") as fh:
+            fh.write("# no newline")
+        r_bad = subprocess.run(["python3", "-c", snippet, self.K, "oc-ampere"], cwd=self.repo, capture_output=True, text=True)
+        self.assertNotEqual(r_bad.returncode, 0)
+        self.assertIn("still appears in SOPS file", r_bad.stderr)
+        self.assertEqual(read(retired_path), "# no newline")
+        # Clean file -> retires atomically and preserves newline
+        sh("git", "checkout", "HEAD", "--", oc_vars, cwd=self.repo)
+        r_ok = subprocess.run(["python3", "-c", snippet, self.K, "oc-ampere"], cwd=self.repo, capture_output=True, text=True)
+        self.assertEqual(r_ok.returncode, 0, r_ok.stderr)
+        self.assertIn("\n" + self.pub["oc-ampere"], read(retired_path))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)
