@@ -141,6 +141,8 @@ class Vaults(unittest.TestCase):
         r = sh("bash", script, "c2", cwd=repo, check=False)
         self.assertEqual(r.returncode, 1)
         self.assertIn("not of the form", r.stderr)
+        self.assertIn("clusters/c2/b.yaml:2", r.stderr)
+        self.assertNotIn("something/else", r.stderr)
         self.assertEqual(sh("bash", script, "nope", cwd=repo, check=False).returncode, 2)
         self.assertEqual(sh("bash", script, "../x", cwd=repo, check=False).returncode, 2)
 
@@ -184,6 +186,7 @@ class Vaults(unittest.TestCase):
 
 def gen(path):
     sh("age-keygen", "-o", path)
+    os.chmod(path, 0o600)
     return sh("age-keygen", "-y", path).stdout.strip()
 
 
@@ -199,7 +202,10 @@ class Flow(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.repo = os.path.join(self.tmp.name, "repo")
         self.K = os.path.join(self.tmp.name, "keys")
+        self.empty_home = os.path.join(self.tmp.name, "empty-home")
         os.makedirs(self.K, mode=0o700)
+        os.chmod(self.K, 0o700)
+        os.makedirs(self.empty_home, mode=0o700)
         os.makedirs(os.path.join(self.repo, "scripts"))
         os.makedirs(os.path.join(self.repo, ".github", "scripts"))
         for f in ("sops-rekey-cluster.sh", "sops-rekey-connect-replace.py", "sops-rekey-rules.py", "sops-rekey-verify.sh"):
@@ -221,11 +227,18 @@ class Flow(unittest.TestCase):
         self.secret("clusters/k3s-rabbit/apps/1password/secrets/op-credentials.sops.yaml", "op-credentials", {"1password-credentials.json": CRED_JSON}, "k3s-rabbit")
         self.secret("clusters/k3s-rabbit/apps/1password/secrets/onepassword-token.sops.yaml", "onepassword-token", {"token": jwt()}, "k3s-rabbit")
         for c in ("kubenuc", "k3s-rabbit", "oc-ampere"):
-            sh("sops", "-e", "--age", self.pub[c], "-i", f"clusters/{c}/vars/cluster-vars.sops.yaml", cwd=self.repo)
+            sh("sops", "-e", "--age", self.pub[c], "-i", f"clusters/{c}/vars/cluster-vars.sops.yaml", cwd=self.repo, env=self.sops_env())
         self.commit("base")
         sh("git", "switch", "-q", "-c", "work", cwd=self.repo)
         for c in ("kubenuc", "k3s-rabbit", "oc-ampere"):
             self.pub[c + "-new"] = gen(os.path.join(self.K, f"{c}-new.txt"))
+
+    def sops_env(self, key=None):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("SOPS_")}
+        env.update(HOME=self.empty_home, XDG_CONFIG_HOME=self.empty_home)
+        if key is not None:
+            env["SOPS_AGE_KEY_FILE"] = os.path.join(self.K, key)
+        return env
 
     def write(self, rel, text):
         p = os.path.join(self.repo, rel)
@@ -236,7 +249,7 @@ class Flow(unittest.TestCase):
     def secret(self, rel, name, values, cluster):
         body = {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": name, "namespace": "1password"}, "stringData": values}
         self.write(rel, yaml.safe_dump(body, sort_keys=False))
-        sh("sops", "-e", "--age", self.pub[cluster], "--encrypted-regex", "^(data|stringData)$", "-i", rel, cwd=self.repo)
+        sh("sops", "-e", "--age", self.pub[cluster], "--encrypted-regex", "^(data|stringData)$", "-i", rel, cwd=self.repo, env=self.sops_env())
 
     def commit(self, msg):
         sh("git", "add", "-A", "-f", cwd=self.repo)
@@ -247,16 +260,23 @@ class Flow(unittest.TestCase):
     def env(self, **extra):
         return dict(os.environ, PYTHONDONTWRITEBYTECODE="1", K=self.K, **extra)
 
-    def cluster(self, phase, c, check=True):
+    def cluster(self, phase, c, check=True, **extra_env):
         time.sleep(1.1)  # sops stamps lastmodified to the second
-        return sh("bash", "scripts/sops-rekey-cluster.sh", phase, c, cwd=self.repo, env=self.env(), check=check)
+        return sh("bash", "scripts/sops-rekey-cluster.sh", phase, c, cwd=self.repo, env=self.env(**extra_env), check=check)
 
     def inputs(self, c, **files):
         d = os.path.join(self.K, f"{c}-connect")
-        os.makedirs(d, exist_ok=True)
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        os.chmod(d, 0o700)
         for k, v in files.items():
-            with open(os.path.join(d, k.replace("__", "-")), "w") as fh:
-                fh.write(v)
+            p = os.path.join(d, k.replace("__", "-"))
+            if isinstance(v, bytes):
+                with open(p, "wb") as fh:
+                    fh.write(v)
+            else:
+                with open(p, "w", newline="") as fh:
+                    fh.write(v)
+            os.chmod(p, 0o600)
 
     def replace(self, c, check=True, **extra_env):
         time.sleep(1.1)
@@ -267,8 +287,7 @@ class Flow(unittest.TestCase):
 
     def decrypt(self, f, key, extract=None):
         cmd = ["sops", "-d"] + (["--extract", extract] if extract else []) + [f]
-        env = dict(os.environ, SOPS_AGE_KEY_FILE=os.path.join(self.K, key), HOME=self.tmp.name, XDG_CONFIG_HOME=self.tmp.name)
-        return sh(*cmd, cwd=self.repo, env=env, check=False)
+        return sh(*cmd, cwd=self.repo, env=self.sops_env(key), check=False)
 
     def state(self):
         return sh("git", "diff", "HEAD", cwd=self.repo).stdout
@@ -315,7 +334,7 @@ class Flow(unittest.TestCase):
         self.cluster("a", "kubenuc")
         self.commit("A")
         sh("python3", "scripts/sops-rekey-rules.py", "remove", "--rule", VAR_RULE["kubenuc"], "--old", self.pub["kubenuc"], "--new", self.pub["kubenuc-new"], cwd=self.repo)
-        sh("sops", "updatekeys", "-y", self.KV, cwd=self.repo, env=dict(os.environ, SOPS_AGE_KEY_FILE=os.path.join(self.K, "kubenuc-new.txt")))
+        sh("sops", "updatekeys", "-y", self.KV, cwd=self.repo, env=self.sops_env("kubenuc-new.txt"))
         mac = sh("grep", "mac:", self.KV, cwd=self.repo).stdout
         r = self.cluster("b-vars", "kubenuc")
         self.assertIn("data key was replaced again", r.stdout)
@@ -425,7 +444,7 @@ class Flow(unittest.TestCase):
         """The mistake the guardrail's hint invites: only sops rotate --rm-age, the OLD credentials stay in the file."""
         for rule, f in ((CON_RULE[c], self.KC),):
             sh("python3", "scripts/sops-rekey-rules.py", "remove", "--rule", rule, "--old", self.pub[c], "--new", self.pub[c + "-new"], cwd=self.repo)
-            sh("sops", "rotate", "-i", "--rm-age", self.pub[c], f, cwd=self.repo, env=dict(os.environ, SOPS_AGE_KEY_FILE=os.path.join(self.K, f"{c}-new.txt")))
+            sh("sops", "rotate", "-i", "--rm-age", self.pub[c], f, cwd=self.repo, env=self.sops_env(f"{c}-new.txt"))
 
     def test_a_new_key_only_file_with_the_old_values_is_never_certified(self):
         self.phase_a_and_b_vars("kubenuc")
@@ -514,6 +533,97 @@ class Flow(unittest.TestCase):
         # rollback property: before the replacement, git still has the old server's credentials, readable with the old key
         self.cluster("a", "kubenuc")
         self.assertEqual(json.loads(self.decrypt(self.KC, "kubenuc-old.txt", '["stringData"]["credentials"]').stdout), json.loads(CRED_JSON))
+
+    def test_extra_sops_env_vars_like_kms_arn_are_stripped(self):
+        self.phase_a_and_b_vars("kubenuc")
+        self.inputs("kubenuc", credentials=json.dumps({"verifier": {"salt": "KMS"}}), token=jwt("KMS"))
+        r = self.replace("kubenuc", SOPS_KMS_ARN="arn:aws:kms:eu-west-1:000000000000:key/fake")
+        self.assertIn("OK:", r.stdout)
+        doc = yaml.safe_load(read(os.path.join(self.repo, self.KC)))
+        self.assertIsNone(doc["sops"].get("kms"))
+        # Commit kubenuc's changes, then verify cluster.sh strips SOPS_KMS_ARN during rotate
+        self.commit("B-kubenuc")
+        r2 = self.cluster("a", "oc-ampere", SOPS_KMS_ARN="arn:aws:kms:eu-west-1:000000000000:key/fake")
+        self.assertIn("OK:", r2.stdout)
+
+    def test_merged_shortcut_with_old_values_in_inputs_is_refused(self):
+        self.phase_a_and_b_vars("kubenuc")
+        time.sleep(1.1)
+        self.shortcut()
+        self.commit("shortcut merged")
+        # Owner mistakenly puts the OLD credentials in the input files
+        self.inputs("kubenuc", credentials=CRED_JSON, token=jwt())
+        r = self.replace("kubenuc", check=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("equals the OLD value in history", r.stderr)
+
+    def test_duplicate_recipient_in_cluster_sh_is_refused_before_mutating(self):
+        time.sleep(1.1)
+        sh("sops", "rotate", "-i", "--add-age", self.pub["kubenuc-new"], self.KV, cwd=self.repo, env=self.sops_env("kubenuc-old.txt"))
+        sh("sops", "rotate", "-i", "--add-age", self.pub["kubenuc-new"], self.KV, cwd=self.repo, env=self.sops_env("kubenuc-old.txt"))
+        before = self.state()
+        r = self.cluster("a", "kubenuc", check=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("more than once", r.stderr)
+        self.assertEqual(self.state(), before)
+
+    def test_non_utf8_and_crlf_inputs_handled_cleanly(self):
+        self.phase_a_and_b_vars("kubenuc")
+        self.inputs("kubenuc", credentials=b"\xff\xfe\x00", token=jwt("U"))
+        r = self.replace("kubenuc", check=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("not valid UTF-8", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        # CRLF trailing newline is accepted and stripped cleanly
+        new_cred = json.dumps({"verifier": {"salt": "CRLF"}})
+        new_tok = jwt("CRLF")
+        self.inputs("kubenuc", credentials=new_cred + "\r\n", token=new_tok + "\r\n")
+        r = self.replace("kubenuc")
+        self.assertIn("OK:", r.stdout)
+        self.assertEqual(self.decrypt(self.KC, "kubenuc-new.txt", '["stringData"]["token"]').stdout.strip(), new_tok)
+
+    def test_k_inside_repo_and_loose_permissions_are_refused(self):
+        self.phase_a_and_b_vars("kubenuc")
+        self.inputs("kubenuc", credentials=json.dumps({"verifier": {"salt": "P"}}), token=jwt("P"))
+        # Group/world readable key file refused by both scripts
+        kf = os.path.join(self.K, "kubenuc-new.txt")
+        os.chmod(kf, 0o644)
+        try:
+            r1 = self.cluster("b-vars", "kubenuc", check=False)
+            self.assertEqual((r1.returncode, "group/world accessible" in r1.stderr), (1, True))
+            r2 = self.replace("kubenuc", check=False)
+            self.assertEqual((r2.returncode, "group/world accessible" in r2.stderr), (1, True))
+        finally:
+            os.chmod(kf, 0o600)
+        # Group/world readable input file refused by connect-replace
+        tokf = os.path.join(self.K, "kubenuc-connect", "token")
+        os.chmod(tokf, 0o644)
+        try:
+            r3 = self.replace("kubenuc", check=False)
+            self.assertEqual((r3.returncode, "group/world accessible" in r3.stderr), (1, True))
+        finally:
+            os.chmod(tokf, 0o600)
+        # K inside repository (even when gitignored) refused by both scripts
+        inside_k = os.path.join(self.repo, ".git", "tmp-keys")
+        shutil.copytree(self.K, inside_k)
+        os.chmod(inside_k, 0o700)
+        try:
+            r4 = sh("bash", "scripts/sops-rekey-cluster.sh", "b-vars", "kubenuc", cwd=self.repo, env=dict(os.environ, K=inside_k), check=False)
+            self.assertEqual((r4.returncode, "outside the repository" in r4.stderr), (1, True))
+            r5 = sh("python3", "scripts/sops-rekey-connect-replace.py", "kubenuc", cwd=self.repo, env=dict(os.environ, K=inside_k), check=False)
+            self.assertEqual((r5.returncode, "outside the repository" in r5.stderr), (1, True))
+        finally:
+            shutil.rmtree(inside_k)
+
+    def test_data_key_connect_secret_is_refused(self):
+        self.phase_a_and_b_vars("kubenuc")
+        # Rewrite KC with data: instead of stringData:
+        body = {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "1password-connect-credentials", "namespace": "1password"}, "data": {"credentials": "e30=", "token": "e30="}}
+        self.write(self.KC, yaml.safe_dump(body, sort_keys=False))
+        sh("sops", "-e", "--age", f"{self.pub['kubenuc']},{self.pub['kubenuc-new']}", "--encrypted-regex", "^(data|stringData)$", "-i", self.KC, cwd=self.repo, env=self.sops_env())
+        self.inputs("kubenuc", credentials=json.dumps({"verifier": {"salt": "D2"}}), token=jwt("D2"))
+        r = self.replace("kubenuc", check=False)
+        self.assertEqual((r.returncode, "stringData" in r.stderr), (1, True))
 
 
 if __name__ == "__main__":

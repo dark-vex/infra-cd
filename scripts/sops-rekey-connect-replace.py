@@ -33,6 +33,8 @@ import base64
 import json
 import os
 import re
+import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -42,6 +44,7 @@ import yaml
 HERE = os.path.dirname(os.path.abspath(__file__))
 AGE_KEY = re.compile(r"age1[a-z0-9]{58}")
 MAX_VALUE = 64 * 1024
+EXTRA_SOPS_KEY_TYPES = ("kms", "pgp", "gcp_kms", "azure_kv", "hc_vault")
 
 
 def die(msg):
@@ -59,7 +62,8 @@ def run(*cmd, check=True):
 
 def isolated_env(keyfile):
     home = tempfile.mkdtemp()
-    env = {k: v for k, v in os.environ.items() if k not in ("SOPS_AGE_KEY", "SOPS_AGE_KEY_CMD", "SOPS_AGE_SSH_PRIVATE_KEY_FILE")}
+    # Strip EVERY SOPS_* var (SOPS_KMS_ARN, SOPS_PGP_FP, SOPS_CONFIG, SOPS_AGE_KEY*, etc.).
+    env = {k: v for k, v in os.environ.items() if not k.startswith("SOPS_")}
     env.update(HOME=home, XDG_CONFIG_HOME=home, SOPS_AGE_KEY_FILE=keyfile)
     return env, home
 
@@ -70,7 +74,7 @@ def decrypt_value(path, key, keyfile):
     try:
         r = subprocess.run(["sops", "-d", "--extract", f'["stringData"]["{key}"]', path], capture_output=True, text=True, env=env)
     finally:
-        subprocess.run(["rm", "-rf", home])
+        shutil.rmtree(home, ignore_errors=True)
     if r.returncode != 0:
         return None
     return r.stdout[:-1] if r.stdout.endswith("\n") else r.stdout
@@ -87,13 +91,54 @@ def base_ciphertext_path(base, f, tmpdir):
     return path
 
 
+def last_old_ciphertext_path(base, f, old_pub, tmpdir):
+    """Most recent commit reachable from base where f listed old_pub as a recipient, written to tmpdir (or None)."""
+    revs = subprocess.run(["git", "log", "--format=%H", base, "--", f], capture_output=True, text=True)
+    if revs.returncode != 0:
+        return None
+    for rev in revs.stdout.splitlines():
+        r = subprocess.run(["git", "show", f"{rev}:{f}"], capture_output=True, text=True)
+        if r.returncode != 0:
+            continue
+        try:
+            doc = yaml.safe_load(r.stdout)
+            recs = [e["recipient"] for e in doc["sops"]["age"]]
+        except Exception:
+            continue
+        if old_pub in recs:
+            path = os.path.join(tmpdir, "old.yaml")
+            with open(path, "w") as fh:
+                fh.write(r.stdout)
+            return path
+    return None
+
+
+def check_private_path(path, label):
+    if os.path.islink(path):
+        die(f"refusing symlinked {label}: {path}")
+    mode = stat.S_IMODE(os.stat(path).st_mode)
+    if mode & 0o077:
+        die(f"{path}: permissions {oct(mode)} are group/world accessible (chmod 700 on directories, chmod 600 on secret files)")
+
+
 def read_input(inputs_dir, key):
-    src = f"{inputs_dir}/{key}"
+    if os.path.islink(inputs_dir):
+        return None, f"refusing symlinked inputs directory: {inputs_dir}"
+    if not os.path.isdir(inputs_dir):
+        return None, f"inputs directory missing: {inputs_dir}"
+    check_private_path(inputs_dir, "inputs directory")
+    src = os.path.join(inputs_dir, key)
     if not os.path.isfile(src) or os.path.islink(src):
         return None, f"input file missing: {src}"
-    raw = open(src, encoding="utf-8").read()
-    if len(raw) > MAX_VALUE:
+    check_private_path(src, f"input file {key}")
+    with open(src, "rb") as fh:
+        raw_bytes = fh.read(MAX_VALUE + 1)
+    if len(raw_bytes) > MAX_VALUE:
         return None, f"input too large: {src}"
+    try:
+        raw = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        return None, f"input {key}: not valid UTF-8"
     val = raw[:-2] if raw.endswith("\r\n") else raw[:-1] if raw.endswith("\n") else raw
     if not val or val != val.strip():
         return None, f"input {key}: empty, or with leading or trailing whitespace"
@@ -140,9 +185,14 @@ def main(argv):
     K = os.environ.get("K")
     if not K or not os.path.isdir(K):
         die("set K to the directory that holds the key files")
+    if os.path.islink(K):
+        die(f"refusing symlinked K directory: {K}")
     K = os.path.realpath(K)
 
-    top = run("git", "-C", HERE, "rev-parse", "--show-toplevel").stdout.strip()
+    top = os.path.realpath(run("git", "-C", HERE, "rev-parse", "--show-toplevel").stdout.strip())
+    if K == top or K.startswith(top + os.sep):
+        die(f"K must be outside the repository: {K}")
+    check_private_path(K, "K directory")
     os.chdir(top)
     base = os.environ.get("SOPS_REKEY_BASE", "origin/main")
 
@@ -166,8 +216,10 @@ def main(argv):
     for f in (old_key, new_key):
         if not os.path.isfile(f):
             die(f"key file not found: {f}")
-        if open(f).read().count("AGE-SECRET-KEY-") != 1:
-            die(f"{f} must hold exactly one private key")
+        check_private_path(f, "key file")
+        with open(f, encoding="utf-8") as fh:
+            if fh.read().count("AGE-SECRET-KEY-") != 1:
+                die(f"{f} must hold exactly one private key")
     old_pub = run("age-keygen", "-y", old_key).stdout.strip()
     new_pub = run("age-keygen", "-y", new_key).stdout.strip()
     if old_pub == new_pub or not AGE_KEY.fullmatch(old_pub) or not AGE_KEY.fullmatch(new_pub):
@@ -177,9 +229,21 @@ def main(argv):
     verify = os.path.join(HERE, "sops-rekey-verify.sh")
     inputs_dir = f"{K}/{cluster}-connect"
 
-    def file_recipients(path):
-        doc = yaml.safe_load(open(path))
-        return sorted(e["recipient"] for e in doc["sops"]["age"])
+    def parse_doc(text, label):
+        try:
+            doc = yaml.safe_load(text)
+            if not isinstance(doc, dict) or not isinstance(doc.get("sops"), dict) or not isinstance(doc["sops"].get("age"), list):
+                die(f"{label}: malformed SOPS YAML (missing sops.age list)")
+            recips = sorted(e["recipient"] for e in doc["sops"]["age"])
+        except SystemExit:
+            raise
+        except Exception:
+            die(f"{label}: cannot parse SOPS YAML")
+        return doc, recips
+
+    def file_doc_and_recipients(path):
+        with open(path, encoding="utf-8") as fh:
+            return parse_doc(fh.read(), path)
 
     # ---- validate everything before changing anything
     rule_keys = {}
@@ -189,19 +253,28 @@ def main(argv):
             die(f"the connect rule of {cluster} must list exactly old and new (or only new when resuming)")
         rule_keys[rule] = keys
     plans = []
+    seen_values = []
     for _rule, f in connect:
         if not os.path.isfile(f):
             die(f"{f} does not exist (run from a checkout of main)")
-        recips = file_recipients(f)
+        doc, recips = file_doc_and_recipients(f)
+        body = {k: v for k, v in doc.items() if k != "sops"}
+        if "data" in body or not isinstance(body.get("stringData"), dict) or not body["stringData"]:
+            die(f"{f} must carry its values in stringData (no data:)")
         if recips == [new_pub]:
-            # Already new-key-only: only accept it if it carries the prepared values (see the docstring).
-            keys_here = list((yaml.safe_load(open(f)).get("stringData") or {}))
-            if not keys_here:
-                die(f"{f} must carry its values in stringData")
+            # Already new-key-only: only accept it if it carries the prepared values and differs from the old credentials.
+            keys_here = list(body["stringData"])
             merged = run("git", "diff", "--quiet", base, "--", f, check=False).returncode == 0
+            if not merged:
+                at_base = run("git", "show", f"{base}:{f}", check=False)
+                if at_base.returncode != 0:
+                    die(f"{base} does not have {f}: cannot compare with the old values")
+                _, base_recips = parse_doc(at_base.stdout, f"{base}:{f}")
+                if new_pub not in base_recips:
+                    die(f"{base} does not have phase A of {f} yet (merge phase A and fetch, or set SOPS_REKEY_BASE)")
             scratch = tempfile.mkdtemp()
             try:
-                old_copy = None if merged else base_ciphertext_path(base, f, scratch)
+                old_copy = last_old_ciphertext_path(base, f, old_pub, scratch) if merged else base_ciphertext_path(base, f, scratch)
                 if not merged and old_copy is None:
                     die(f"{base} does not have {f}: cannot compare with the old values")
                 for key in keys_here:
@@ -214,20 +287,20 @@ def main(argv):
                     if old_copy is not None:
                         old_val = decrypt_value(old_copy, key, old_key)
                         if old_val is None or old_val == have:
-                            die(f"{f}: the value of {key} equals the OLD value in {base}")
+                            die(f"{f}: the value of {key} equals the OLD value in history (the old credentials must be replaced)")
+                    seen_values.append(val)
             finally:
-                subprocess.run(["rm", "-rf", scratch])
+                shutil.rmtree(scratch, ignore_errors=True)
             plans.append((f, None, "done"))
             continue
         if sorted(recips) != sorted([old_pub, new_pub]):
             die(f"{f} must have exactly the old and the new recipient (phase A first)")
         at_base = run("git", "show", f"{base}:{f}", check=False)
-        if at_base.returncode != 0 or new_pub not in at_base.stdout:
+        if at_base.returncode != 0:
             die(f"{base} does not have phase A of {f} yet (merge phase A and fetch, or set SOPS_REKEY_BASE)")
-        doc = yaml.safe_load(open(f))
-        body = {k: v for k, v in doc.items() if k != "sops"}
-        if "data" in body or not isinstance(body.get("stringData"), dict) or not body["stringData"]:
-            die(f"{f} must carry its values in stringData (no data:)")
+        _, base_recips = parse_doc(at_base.stdout, f"{base}:{f}")
+        if new_pub not in base_recips:
+            die(f"{base} does not have phase A of {f} yet (merge phase A and fetch, or set SOPS_REKEY_BASE)")
         new_values = {}
         for key in body["stringData"]:
             val, err = read_input(inputs_dir, key)
@@ -243,6 +316,7 @@ def main(argv):
                 die(f"format of {key}: the current value is {a}, the input is {b} (convert the input; for base64: base64 < file | tr -d '\\n')")
             print(f"  {os.path.basename(f)}: {key}: input differs from the current value, same format ({a})")
             new_values[key] = val
+            seen_values.append(val)
         plans.append((f, (body, new_values), "replace"))
 
     # ---- act
@@ -259,7 +333,6 @@ def main(argv):
         # from an empty directory with an empty HOME. The plaintext is never in a file.
         scratch = tempfile.mkdtemp()
         env, home = isolated_env(new_key)
-        env.pop("SOPS_CONFIG", None)
         try:
             enc = subprocess.run(
                 ["sops", "--config", "/dev/null", "encrypt", "--age", new_pub, "--encrypted-regex", "^(data|stringData)$",
@@ -267,7 +340,8 @@ def main(argv):
                 input=plaintext, capture_output=True, text=True, cwd=scratch, env=env,
             )
         finally:
-            subprocess.run(["rm", "-rf", scratch, home])
+            shutil.rmtree(scratch, ignore_errors=True)
+            shutil.rmtree(home, ignore_errors=True)
         del plaintext
         if enc.returncode != 0 or not enc.stdout:
             die(f"sops could not encrypt {f}: {enc.stderr.strip().splitlines()[-1] if enc.stderr.strip() else enc.returncode}")
@@ -275,11 +349,18 @@ def main(argv):
         try:
             tmp.write(enc.stdout)
             tmp.close()
-            doc = yaml.safe_load(open(tmp.name))
+            with open(tmp.name, encoding="utf-8") as fh:
+                doc = yaml.safe_load(fh)
             if sorted(e["recipient"] for e in doc["sops"]["age"]) != [new_pub]:
                 die(f"the new {f} does not have exactly the new recipient")
+            for extra in EXTRA_SOPS_KEY_TYPES:
+                if doc["sops"].get(extra):
+                    die(f"the new {f} unexpectedly carries a non-age master key ({extra})")
             if sorted(doc["stringData"]) != sorted(new_values):
                 die(f"the new {f} does not have the same keys")
+            for k, v in doc["stringData"].items():
+                if not isinstance(v, str) or not v.startswith("ENC[AES256_GCM,"):
+                    die(f"the new {f}: key {k} is not encrypted in ENC[AES256_GCM,...] form")
             os.chmod(tmp.name, os.stat(f).st_mode & 0o7777)  # keep the file's mode (NamedTemporaryFile is 0600)
             os.replace(tmp.name, f)
         finally:
@@ -315,12 +396,25 @@ def main(argv):
             bad |= r.returncode != 0
     if bad:
         die("a proof step failed (see above)")
-    if "AGE-SECRET-KEY" in run("git", "diff", "HEAD").stdout:
+    diff_text = run("git", "diff", "HEAD").stdout
+    if "AGE-SECRET-KEY" in diff_text:
         die("a private key is in the diff; do not commit")
-    for line in run("git", "ls-files", "--others", "--exclude-standard").stdout.splitlines():
-        if "AGE-SECRET-KEY" in open(line, errors="replace").read():
-            die(f"a private key is in an untracked file: {line}")
-    print("  no private key in the diff or in an untracked file")
+    if any(v in diff_text for v in seen_values):
+        die("a plaintext Connect credential or token is in the diff; do not commit")
+    raw_untracked = subprocess.run(["git", "ls-files", "--others", "--exclude-standard", "-z"], capture_output=True, check=True).stdout
+    for raw_path in raw_untracked.split(b"\0"):
+        if not raw_path:
+            continue
+        p = os.fsdecode(raw_path)
+        if not os.path.isfile(p) or os.path.islink(p):
+            continue
+        with open(p, "rb") as fh:
+            data = fh.read().decode("utf-8", errors="replace")
+        if "AGE-SECRET-KEY" in data:
+            die(f"a private key is in an untracked file: {p}")
+        if any(v in data for v in seen_values):
+            die(f"a plaintext Connect credential or token is in an untracked file: {p}")
+    print("  no private key or plaintext Connect value in the diff or in an untracked file")
     print(f"OK: the Connect secrets of {cluster} are replaced and proven. Next: merge, then the swap steps of the runbook.")
     return 0
 

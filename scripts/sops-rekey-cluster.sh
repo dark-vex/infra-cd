@@ -51,7 +51,7 @@ table() {
 }
 
 usage() {
-  sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//' >&2
+  sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//' >&2
   exit 2
 }
 die() {
@@ -82,7 +82,8 @@ table "$cluster" > /dev/null || { echo "unknown cluster: $cluster (see: $0 list)
 K="$(cd "$K" && pwd)"
 
 here="$(cd "$(dirname "$0")" && pwd)"
-cd "$(git -C "$here" rev-parse --show-toplevel)"
+top="$(git -C "$here" rev-parse --show-toplevel)"
+cd "$top"
 base="${SOPS_REKEY_BASE:-origin/main}"
 rules="$here/sops-rekey-rules.py"
 verify="$here/sops-rekey-verify.sh"
@@ -108,18 +109,70 @@ for f in "$old_key" "$new_key"; do
   [ -f "$f" ] || die "key file not found: $f"
   [ "$(grep -c '^AGE-SECRET-KEY-' "$f")" -eq 1 ] || die "$f must hold exactly one private key"
 done
+perm_err="$(python3 -c '
+import os, stat, sys
+top, kdir, files = os.path.realpath(sys.argv[1]), os.path.realpath(sys.argv[2]), sys.argv[3:]
+if kdir == top or kdir.startswith(top + os.sep):
+    print(f"K must be outside the repository: {kdir}")
+    sys.exit(1)
+for p in [kdir, *files]:
+    if os.path.islink(p):
+        print(f"refusing symlinked key path: {p}")
+        sys.exit(1)
+    mode = stat.S_IMODE(os.stat(p).st_mode)
+    if mode & 0o077:
+        print(f"{p}: permissions {oct(mode)} are group/world accessible (chmod 700 on K, chmod 600 on key files)")
+        sys.exit(1)
+' "$top" "$K" "$old_key" "$new_key")" || die "$perm_err"
 old_pub="$(age-keygen -y "$old_key")"
 new_pub="$(age-keygen -y "$new_key")"
 [ "$old_pub" != "$new_pub" ] || die "the old and the new key are the same key"
 
-sops_as() { # sops with exactly one key file, nothing from the environment or the machine's default key file
-  local keyfile="$1" empty_home rc=0
+sops_as() { # sops with exactly one key file, no SOPS_* from the environment and no machine default key file
+  local keyfile="$1"
   shift
-  empty_home="$(mktemp -d)"
-  env -u SOPS_AGE_KEY -u SOPS_AGE_KEY_CMD -u SOPS_AGE_SSH_PRIVATE_KEY_FILE \
-    HOME="$empty_home" XDG_CONFIG_HOME="$empty_home" SOPS_AGE_KEY_FILE="$keyfile" sops "$@" || rc=$?
-  rm -rf "$empty_home"
-  return "$rc"
+  python3 -c '
+import os, shutil, subprocess, sys, tempfile
+keyfile, args = sys.argv[1], sys.argv[2:]
+home = tempfile.mkdtemp()
+try:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("SOPS_")}
+    env.update(HOME=home, XDG_CONFIG_HOME=home, SOPS_AGE_KEY_FILE=keyfile)
+    sys.exit(subprocess.run(["sops", *args], env=env).returncode)
+finally:
+    shutil.rmtree(home, ignore_errors=True)
+' "$keyfile" "$@"
+}
+
+# Parse sops.age recipients from YAML on stdin; exit 1 if malformed, exit 3 if duplicates exist.
+parse_recips() {
+  python3 -c '
+import sys, yaml
+try:
+    doc = yaml.safe_load(sys.stdin.read())
+    age = doc["sops"]["age"]
+    if not isinstance(age, list) or not age:
+        sys.exit(1)
+    recs = [e["recipient"] for e in age]
+except Exception:
+    sys.exit(1)
+if len(recs) != len(set(recs)):
+    sys.exit(3)
+for r in recs:
+    print(r)
+'
+}
+
+file_has() {
+  local want="$1" f="$2" recs
+  recs="$(parse_recips < "$f")" || return 1
+  printf '%s\n' "$recs" | grep -Fx -- "$want" > /dev/null
+}
+base_has() {
+  local want="$1" f="$2" content recs
+  content="$(git show "$base:$f" 2> /dev/null)" || return 1
+  recs="$(printf '%s\n' "$content" | parse_recips)" || return 1
+  printf '%s\n' "$recs" | grep -Fx -- "$want" > /dev/null
 }
 
 # the rows this phase works on: all for A, only `vars` for b-vars
@@ -132,8 +185,6 @@ while IFS=$'\t' read -r _kind rule f; do
   files="$files$f"$'\n'
   case "$distinct_rules" in *"$rule"$'\n'*) ;; *) distinct_rules="$distinct_rules$rule"$'\n' ;; esac
 done <<< "$rows"
-file_has() { grep -q "$1" "$2"; }
-base_has() { git show "$base:$2" 2> /dev/null | grep -q "$1"; }
 
 echo "cluster $cluster, phase $phase, branch $branch, base $base"
 
@@ -149,6 +200,10 @@ while IFS= read -r rule; do
 done <<< "$distinct_rules"
 while IFS= read -r f; do
   [ -n "$f" ] || continue
+  rc=0
+  parse_recips < "$f" > /dev/null || rc=$?
+  [ "$rc" -ne 3 ] || die "$f lists a recipient more than once (duplicate recipient; fix or reset the file first)"
+  [ "$rc" -eq 0 ] || die "$f: cannot parse sops.age recipients"
   if [ "$phase" = a ]; then
     file_has "$old_pub" "$f" || die "the old key is not a recipient of $f (wrong key file, or phase B already done)"
   else
@@ -206,8 +261,19 @@ done <<< "$files"
 [ "$fail" -eq 0 ] || die "a proof step failed (see above)"
 # No `grep -q` on a pipe: it can close the pipe early and, with pipefail, turn a match into "no match".
 if git diff HEAD | grep -F 'AGE-SECRET-KEY' > /dev/null; then die "a private key is in the diff; do not commit"; fi
-untracked="$(git ls-files --others --exclude-standard -z | xargs -0 grep -l -F 'AGE-SECRET-KEY' 2> /dev/null || true)"
-[ -z "$untracked" ] || die "a private key is in an untracked file: $untracked"
+untracked_err="$(python3 -c '
+import os, subprocess, sys
+r = subprocess.run(["git", "ls-files", "--others", "--exclude-standard", "-z"], capture_output=True, check=True)
+for raw in r.stdout.split(b"\0"):
+    if not raw:
+        continue
+    p = os.fsdecode(raw)
+    if os.path.isfile(p) and not os.path.islink(p):
+        with open(p, "rb") as fh:
+            if b"AGE-SECRET-KEY" in fh.read():
+                print(f"a private key is in an untracked file: {p}")
+                sys.exit(1)
+')" || die "$untracked_err"
 echo "  no private key in the diff or in an untracked file"
 changed="$(git diff HEAD --name-only | tr '\n' ' ')"
 if [ -z "$changed" ]; then echo "  no change in the working tree (nothing to commit)"; else echo "  changed: $changed"; fi

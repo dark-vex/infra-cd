@@ -8,18 +8,20 @@
 # server of that cluster must be granted AT LEAST these vaults, or the operator will fail to sync the items
 # of a vault it cannot read. The output goes to your terminal only; do not paste or commit it.
 #
-# With --consumers it also lists the literal vault values that terraform/ and ansible/ name (`vault = "..."`,
-# `vault: ...`), because the tokens of Terraform CI and Ansible need vaults too. These are CANDIDATES: variables and
-# locals (`local.x`, `var.x`) are not resolved and Jinja or shell variable names can show up as values: check them
-# in the code and in the 1Password console.
+# With --consumers it also lists literal vault values that terraform/ and ansible/ name (`vault = "..."`,
+# `vault: ...`), because the tokens of Terraform CI and Ansible need vaults too. These are CANDIDATES ONLY:
+# variables, locals, Jinja expressions and JSON-quoted keys are NOT resolved, so values may be missing as well
+# as extra (check the code and the 1Password console). This script only scans clusters/<cluster>/ for
+# OnePasswordItem `itemPath:` lines; any future annotation-based items or shared bases outside that tree would
+# need to be checked separately.
 #
-# Fail-closed: if any `itemPath` line cannot be read as vaults/<vault>/items/<item> the script stops, because
-# a vault would be missing from the answer. Exit 0: ok (also when the cluster has no items: it says so).
-# Exit 1: an unreadable itemPath. Exit 2: bad usage or unknown cluster.
+# Fail-closed: if any `itemPath` line cannot be read as vaults/<vault>/items/<item> the script stops (printing
+# file:line only, never values), because a vault would be missing from the answer. Exit 0: ok (also when the
+# cluster has no items: it says so). Exit 1: an unreadable itemPath. Exit 2: bad usage or unknown cluster.
 # Needs bash >= 3.2 and git. Run from anywhere inside the repository.
 set -euo pipefail
 
-[ "$#" -ge 1 ] && [ "$#" -le 2 ] || { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+[ "$#" -ge 1 ] && [ "$#" -le 2 ] || { sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
 cluster="$1"
 consumers=0
 if [ "$#" -eq 2 ]; then
@@ -51,7 +53,10 @@ total="$(printf '%s\n' "$lines" | grep -c .)"
 parsed="$(printf '%s\n' "$lines" | sed -nE 's/^[[:space:]]*itemPath:[[:space:]]*"?vaults\/([^\/" ]+)\/items\/[^\/" ]+"?[[:space:]]*(#.*)?$/\1/p')"
 n="$(printf '%s\n' "$parsed" | grep -c . || true)"
 if [ "$n" -ne "$total" ]; then
-  echo "$((total - n)) of $total itemPath line(s) in clusters/$cluster are not of the form vaults/<vault>/items/<item>; fix or list them by hand" >&2
+  echo "$((total - n)) of $total itemPath line(s) in clusters/$cluster are not of the form vaults/<vault>/items/<item>; fix or list them by hand:" >&2
+  git grep -n 'itemPath' -- "clusters/$cluster" \
+    | grep -vE '^[^:]+:[0-9]+:[[:space:]]*itemPath:[[:space:]]*"?vaults/[^/" ]+/items/[^/" ]+"?[[:space:]]*(#.*)?$' \
+    | cut -d: -f1,2 | sed 's/^/  /' >&2 || true
   exit 1
 fi
 printf '%s\n' "$parsed" | sort | uniq -c | sed -E 's/^[[:space:]]+//'
