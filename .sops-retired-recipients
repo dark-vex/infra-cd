@@ -2,3 +2,5 @@
 # One key per line; text after # is a comment. Add a key here when its private half is retired
 # (re-keyed away from, or known exposed). Checked by .github/scripts/check-sops-recipients.py.
 # Public keys only: never put private key material (AGE-SECRET-KEY-...) in this file.
+age1qwhpwjgw3c7trgrtjv7k309suma9l6qu8yrh4at80clrymrczvss8xq69u  # kubenuc-test, retired 2026-12-14
+age1we4kjkxtqxd6ne9tx458tw2jsswwfzll8rs6mjsa4g40zn8nj97qk9mf46  # k3s-prod-test, retired 2026-12-14
