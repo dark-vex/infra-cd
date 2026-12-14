@@ -25,11 +25,11 @@ creation_rules:
 
   # kubenuc-test cluster — replace with actual age public key after `age-keygen`
   - path_regex: clusters/kubenuc-test/vars/.*\.sops\.yaml$
-    age: age1qwhpwjgw3c7trgrtjv7k309suma9l6qu8yrh4at80clrymrczvss8xq69u,age1qqxcrhfd8cfewarecy2cv6c3fxqj7pql3wp9777ajx77tjt8euws67ec2g
+    age: age1qqxcrhfd8cfewarecy2cv6c3fxqj7pql3wp9777ajx77tjt8euws67ec2g
 
   # k3s-prod-test cluster — replace with actual age public key after `age-keygen`
   - path_regex: clusters/k3s-prod-test/vars/.*\.sops\.yaml$
-    age: age1we4kjkxtqxd6ne9tx458tw2jsswwfzll8rs6mjsa4g40zn8nj97qk9mf46,age178n0mgw6n64cevessq6q93annczwpruf5yt7elfzugse8tykk9nsnlksw7
+    age: age178n0mgw6n64cevessq6q93annczwpruf5yt7elfzugse8tykk9nsnlksw7
 
   # kubenuc 1password bootstrap secret
   - path_regex: clusters/kubenuc/apps/1password/secrets/.*\.sops\.yaml$
@@ -45,7 +45,7 @@ creation_rules:
   # OnePasswordItems must not reach the throwaway cluster (CODE-152). Fake values;
   # encrypted anyway to follow the repo rule against committed credentials.
   - path_regex: clusters/kubenuc-test/test-credentials/.*\.sops\.yaml$
-    age: age1qwhpwjgw3c7trgrtjv7k309suma9l6qu8yrh4at80clrymrczvss8xq69u,age1qqxcrhfd8cfewarecy2cv6c3fxqj7pql3wp9777ajx77tjt8euws67ec2g
+    age: age1qqxcrhfd8cfewarecy2cv6c3fxqj7pql3wp9777ajx77tjt8euws67ec2g
     encrypted_regex: ^(data|stringData)$
 
   # Terraform DNS — Cloudflare zone IDs and DNS record definitions
