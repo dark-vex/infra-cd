@@ -160,10 +160,13 @@ class TestAreaPhases(unittest.TestCase):
         with open(p, "w") as fh:
             fh.write(text)
 
-    def commit(self, msg):
+    def commit_branch(self, msg):
         sh("git", "add", "-A", "-f", cwd=self.repo)
         env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
         sh("git", "-c", "commit.gpgsign=false", "commit", "-qm", msg, cwd=self.repo, env=env)
+
+    def commit(self, msg):
+        self.commit_branch(msg)
         sh("git", "update-ref", "refs/remotes/origin/main", "HEAD", cwd=self.repo)
 
     def area(self, ph, name, check=True, k=True):
@@ -241,6 +244,7 @@ class TestAreaPhases(unittest.TestCase):
 
     def test_symlink_aliases_stay_symlinks_and_their_targets_are_rekeyed(self):
         self.area("a", "ansible-zabbix")
+        self.commit_branch("A-zabbix")
         self.area("a", "ansible-conn")
         for alias, target in ALIASES.items():
             self.assertTrue(os.path.islink(os.path.join(self.repo, alias)))
@@ -250,11 +254,12 @@ class TestAreaPhases(unittest.TestCase):
         self.assertTrue(self.can_open("awx-new", "ansible/zabbix-agent/group_vars/all.sops.yaml"))
 
     def test_both_areas_end_to_end_and_the_shared_old_key_is_then_retirable(self):
-        for ph in ("a",):
-            self.area(ph, "ansible-conn")
-            self.area(ph, "ansible-zabbix")
+        self.area("a", "ansible-conn")
+        self.commit_branch("A-conn")
+        self.area("a", "ansible-zabbix")
         self.commit("A")
         self.area("b", "ansible-conn")
+        self.commit_branch("B-conn")
         self.area("b", "ansible-zabbix")
         self.commit("B")
         for f in CONN_FILES + ZABBIX_FILES:
@@ -359,6 +364,89 @@ class TestAreaPhases(unittest.TestCase):
         r = self.area("a", "ansible-conn", check=False)
         self.assertEqual(r.returncode, 1)
         self.assertIn("unexpected change", r.stderr)
+
+    def test_preexisting_edit_in_other_ansible_area_is_refused(self):
+        # An uncommitted edit in ansible-zabbix must block ansible-conn (and vice versa) before anything changes
+        with open(os.path.join(self.repo, ZABBIX_FILES[0]), "a") as fh:
+            fh.write("# stray edit\n")
+        before = sh("git", "diff", "HEAD", cwd=self.repo).stdout
+        r = self.area("a", "ansible-conn", check=False)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("unexpected change", r.stderr)
+        self.assertEqual(sh("git", "diff", "HEAD", cwd=self.repo).stdout, before)
+        # Even if staged
+        sh("git", "add", ZABBIX_FILES[0], cwd=self.repo)
+        r2 = self.area("a", "ansible-conn", check=False)
+        self.assertEqual(r2.returncode, 1)
+        self.assertIn("unexpected change", r2.stderr)
+
+    def test_step_7_retirement_snippet_is_atomic_and_preflights_sops_files(self):
+        with open(os.path.join(ROOT, "docs", "sops-rekey-ansible-runbook.md"), encoding="utf-8") as fh:
+            doc = fh.read()
+        m = re.search(r"python3 - \"\$K\" \"\$\{STEMS\[@\]\}\" <<'EOF'\n(.*?)\nEOF", doc, re.S)
+        self.assertIsNotNone(m, "Step 7 retirement Python snippet not found in runbook")
+        snippet = m.group(1)
+        # Simulate .sops.yaml already on new keys, while one SOPS file STILL holds the old key
+        self.area("a", "ansible-conn")
+        self.commit_branch("A-conn")
+        self.area("a", "ansible-zabbix")
+        self.commit("A")
+        self.area("b", "ansible-conn")
+        self.commit_branch("B-conn")
+        self.area("b", "ansible-zabbix")
+        self.commit("B")
+        # Re-introduce old key into one file while leaving .sops.yaml new-only
+        sh("sops", "rotate", "-i", "--add-age", self.pub["ansible-old"], CONN_FILES[0], cwd=self.repo,
+           env=dict(os.environ, SOPS_AGE_KEY_FILE=os.path.join(self.K, "ansible-new.txt")))
+        retired_path = os.path.join(self.repo, ".sops-retired-recipients")
+        with open(retired_path, "w", encoding="utf-8") as fh:
+            fh.write("# header without trailing newline")
+        r = subprocess.run(["python3", "-c", snippet, self.K, "ansible", "awx"], cwd=self.repo, capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("still appears in SOPS file", r.stderr)
+        with open(retired_path, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), "# header without trailing newline", "failed preflight must not mutate .sops-retired-recipients")
+        # Restore clean phase-B file; now retirement must succeed atomically and pass the guardrail
+        sh("git", "checkout", "HEAD", "--", CONN_FILES[0], cwd=self.repo)
+        r2 = subprocess.run(["python3", "-c", snippet, self.K, "ansible", "awx"], cwd=self.repo, capture_output=True, text=True)
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        with open(retired_path, encoding="utf-8") as fh:
+            retired_after = fh.read()
+        self.assertIn("\n" + self.pub["ansible-old"], retired_after)
+        self.assertIn("\n" + self.pub["awx-old"], retired_after)
+        # Re-running refuses cleanly without mutating the file
+        r3 = subprocess.run(["python3", "-c", snippet, self.K, "ansible", "awx"], cwd=self.repo, capture_output=True, text=True)
+        self.assertNotEqual(r3.returncode, 0)
+        self.assertIn("already retired", r3.stderr)
+        with open(retired_path, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), retired_after)
+
+    def test_step_5_extra_vars_snippet_validates_key_count_and_mode_before_writing(self):
+        import textwrap
+        with open(os.path.join(ROOT, "docs", "sops-rekey-ansible-runbook.md"), encoding="utf-8") as fh:
+            doc = fh.read()
+        m = re.search(r"## Step 5:.*?```sh\n([ \t]*\(\n[ \t]*umask 077\n.*?\n[ \t]*\))\n[ \t]*```", doc, re.S)
+        self.assertIsNotNone(m, "Step 5.2 extra-vars snippet not found in runbook")
+        snippet = textwrap.dedent(m.group(1))
+        out_file = os.path.join(self.K, "awx-extra-vars.yml")
+        # 2-key source must fail BEFORE creating awx-extra-vars.yml
+        bad_k = os.path.join(self.tmp.name, "badk")
+        os.makedirs(bad_k, mode=0o700)
+        with open(os.path.join(self.K, "awx-new.txt")) as f1, open(os.path.join(self.K, "ansible-new.txt")) as f2:
+            with open(os.path.join(bad_k, "awx-new.txt"), "w") as out:
+                out.write(f1.read() + f2.read())
+        r_bad = subprocess.run(["bash", "-c", snippet], env=dict(os.environ, K=bad_k), capture_output=True, text=True)
+        self.assertNotEqual(r_bad.returncode, 0)
+        self.assertFalse(os.path.exists(os.path.join(bad_k, "awx-extra-vars.yml")))
+        # Valid 1-key source creates mode 0600 single-line YAML
+        r_ok = subprocess.run(["bash", "-c", snippet], env=dict(os.environ, K=self.K), capture_output=True, text=True)
+        self.assertEqual(r_ok.returncode, 0, r_ok.stderr)
+        self.assertTrue(os.path.isfile(out_file))
+        self.assertEqual(os.stat(out_file).st_mode & 0o777, 0o600)
+        with open(out_file, encoding="utf-8") as fh:
+            loaded = yaml.safe_load(fh)
+        self.assertEqual(list(loaded.keys()), ["zabbix_awx_sops_age_key"])
+        self.assertTrue(loaded["zabbix_awx_sops_age_key"].startswith("".join(["AGE-SECRET", "-KEY-1"])))
 
     def test_main_detached_dirty_untracked_and_missing_keys_are_refused(self):
         sh("git", "switch", "-q", "-c", "main", cwd=self.repo)

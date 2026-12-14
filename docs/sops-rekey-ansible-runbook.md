@@ -115,16 +115,20 @@ rm -P "$K/verify.tmp"
 ```
 Do the same for `V` (`awx-new.txt`).
 
-## Step 2: phase A, add the new recipients (both areas, one PR)
+## Step 2: phase A, add the new recipients (both areas, one PR, two clean commits)
 
+`sops-rekey-area.py` requires a clean working tree (or changes only in `.sops.yaml` and the selected area), so
+commit `ansible-conn` on the branch before running `ansible-zabbix` — both commits go into the same phase A PR:
 ```sh
 # in the clean worktree of step 0, on the branch chore/sops-rekey-ansible-phase-a
 python3 scripts/sops-rekey-area.py a ansible-conn      # K must be exported
+git add -u && git commit -s -m "chore(sops): add new owner recipient to ansible-conn (CODE-139, phase A)"
 python3 scripts/sops-rekey-area.py a ansible-zabbix
+git add -u && git commit -s -m "chore(sops): add new recipients to ansible-zabbix (CODE-139, phase A)"
 ```
 `sops-rekey-area.py` is **fail-closed and resumable**. Before it changes anything it checks that you are on a
 branch (not `main`, not detached) that contains `origin/main`, that nothing is modified or untracked except
-`.sops.yaml` and the ansible SOPS files, that the key files each hold one key, and that the rule and EVERY file of
+`.sops.yaml` and the selected area's SOPS files, that the key files each hold one key, and that the rule and EVERY file of
 the area are in the expected recipient state (a file with a third recipient is refused, not carried along). It
 maps files to areas by the **first matching rule**, skips symlinks, edits the rule with the layout kept
 (`sops-rekey-rules.py set`), adds the new recipients to each file as ONE comma-separated flag (`sops` 3.13.3
@@ -174,13 +178,26 @@ jobs that are queued.
    so do not rely on it: in AWX, sync the project and check that its revision is the merge commit of the phase A PR.
    No Zabbix job may be running (a running job keeps the key it started with, but do not mix).
 2. **The new key as an extra-vars file, never on a command line** (D2). The bootstrap reads the key through a play
-   variable; an extra var overrides it, so `op read` and Connect are not used for this key:
+   variable; an extra var overrides it, so `op read` and Connect are not used for this key. Validate that
+   `$K/awx-new.txt` holds **exactly one** private key and set `umask 077` **before** creating the file, so a
+   malformed or loose-permission secret file is never written:
    ```sh
-   { printf 'zabbix_awx_sops_age_key: '; grep -h '^AGE-SECRET-KEY-' "$K/awx-new.txt"; } > "$K/awx-extra-vars.yml"
-   test "$(wc -l < "$K/awx-extra-vars.yml" | tr -d ' ')" -eq 1 && echo "extra-vars file: one line"
+   (
+     umask 077
+     test "$(grep -c '^AGE-SECRET-KEY-' "$K/awx-new.txt")" -eq 1 || { echo "awx-new.txt must hold exactly one key" >&2; exit 1; }
+     tmp="$K/awx-extra-vars.yml.tmp"
+     trap 'rm -f "$tmp"' EXIT
+     { printf 'zabbix_awx_sops_age_key: '; grep -h '^AGE-SECRET-KEY-' "$K/awx-new.txt"; } > "$tmp"
+     chmod 600 "$tmp"
+     test "$(wc -l < "$tmp" | tr -d ' ')" -eq 1 \
+       && test "$(grep -c '^zabbix_awx_sops_age_key: AGE-SECRET-KEY-[A-Z0-9]\{59\}$' "$tmp")" -eq 1 \
+       || { echo "malformed extra-vars file; nothing written" >&2; exit 1; }
+     mv -f "$tmp" "$K/awx-extra-vars.yml"
+     echo "extra-vars file: verified (one key, mode 600)"
+   )
    ```
-   Keep it exactly one line and never edit it by hand: with a YAML syntax error on a later line, ansible-core can
-   print the offending line, which is the key, to stderr.
+   Never edit `$K/awx-extra-vars.yml` by hand: with a YAML syntax error on a later line, ansible-core can print the
+   offending line, which is the key, to stderr.
 3. **Run the bootstrap** from the workstation (no `-v`: the credential task has `no_log`, keep it that way):
    ```sh
    cd ansible/awx-zabbix-bootstrap
@@ -205,18 +222,25 @@ jobs that are queued.
 5. **Rollback before phase B:** repeat step 3 with `W` in the extra-vars file (it still opens every file; this needs
    only `$K/awx-old.txt`, not the 1Password attachment). After phase B the way back is closed on purpose: fix
    forward with `V`.
-6. **A footgun to remove now.** The playbook's default `zabbix_awx_op_sops_ref` still points at the OLD attachment
-   `W`. From here on, any `zabbix_awx_update_secrets=true` run WITHOUT the extra-vars file puts `W` back into AWX.
-   Never run it without the file; and once the step 5.4 checks pass, you may delete that attachment from the old
-   note (a rollback needs only the key file in `$K`), which turns the mistake into a loud failure. Step 7 changes
-   the default for good.
+6. **Mandatory gate before step 6: close the `W` restore footgun now.** The playbook's default
+   `zabbix_awx_op_sops_ref` still points at the OLD attachment `W`, so any `zabbix_awx_update_secrets=true` run
+   without the extra-vars file would silently put `W` back into AWX. **Do not start step 6** until you have done
+   at least one of:
+   - **Delete the `age-awx-zabbix.agekey` attachment** from the old `SOPS Keys` note right after step 5.4 passes
+     (safe because rollback before phase B uses `$K/awx-old.txt`, not the 1Password attachment; deleting it turns a
+     rerun without `-e @...` into a loud `op read` failure), **or**
+   - **Merge the fail-closed bootstrap PR now** (step 7's change replacing the `op read` default of
+     `zabbix_awx_sops_age_key` with a required extra var, verified with `ansible-lint`).
 
-## Step 6: phase B, remove the old recipients (both areas, one PR)
+## Step 6: phase B, remove the old recipients (both areas, one PR, two clean commits)
 
+Only after the step 5.6 gate is complete. As in step 2, commit `ansible-conn` before running `ansible-zabbix`:
 ```sh
 git fetch origin main && git switch -c chore/sops-rekey-ansible-phase-b origin/main   # the clean worktree of step 0
 python3 scripts/sops-rekey-area.py b ansible-conn
+git add -u && git commit -s -m "chore(sops): remove old owner recipient from ansible-conn (CODE-139, phase B)"
 python3 scripts/sops-rekey-area.py b ansible-zabbix
+git add -u && git commit -s -m "chore(sops): remove old recipients from ansible-zabbix (CODE-139, phase B)"
 ```
 It needs phase A in the base, replaces every data key (a file that lost its old recipients without a
 rotation, for instance after a stray `sops updatekeys`, is rotated again; a changed MAC is not trusted), and
@@ -234,23 +258,53 @@ new-only).
 
 ## Step 7: retire the old keys (the last PR), then clean up
 
-Only after step 6 is proven. Both old keys, once (`O` is shared by the two areas, so it is retired once):
+Only after step 6 is proven. Both old keys, once (`O` is shared by the two areas, so it is retired once). The
+retirement step is **fail-closed and atomic**: run the guardrail first, preflight every old key against `.sops.yaml`,
+`.sops-retired-recipients`, and **every tracked SOPS file**, write once via atomic replace (so on any failure
+nothing is left written), then re-run the guardrail:
 ```sh
 git fetch origin main && git switch -c chore/sops-rekey-ansible-retire origin/main   # the clean worktree of step 0
+python3 .github/scripts/check-sops-recipients.py --base-ref origin/main
 STEMS=(ansible awx)
 python3 - "$K" "${STEMS[@]}" <<'EOF'
-import datetime, re, subprocess, sys
+import datetime, os, re, subprocess, sys, tempfile
 K, stems = sys.argv[1], sys.argv[2:]
-rules = open('.sops.yaml').read()
-retired = open('.sops-retired-recipients').read()
+with open('.sops.yaml', encoding='utf-8') as fh:
+    rules = fh.read()
+with open('.sops-retired-recipients', encoding='utf-8') as fh:
+    retired = fh.read()
+sops_re = re.compile(r'\.sops\.(yaml|yml|json)$')
+tracked = []
+for rec in subprocess.run(['git', 'ls-files', '-s', '-z'], capture_output=True, text=True, check=True).stdout.split('\0'):
+    if not rec:
+        continue
+    meta, _, path = rec.partition('\t')
+    if meta.split()[0] in ('100644', '100755') and sops_re.search(path) and path != '.sops.yaml':
+        tracked.append(path)
 lines = []
 for stem in stems:
     pub = subprocess.run(['age-keygen', '-y', f'{K}/{stem}-old.txt'], capture_output=True, text=True, check=True).stdout.strip()
-    assert re.fullmatch(r'age1[a-z0-9]{58}', pub), f'{stem}: not a public key'
-    assert pub not in rules, f'{stem}: the old key is still in .sops.yaml, phase B is not done'
-    assert pub not in retired, f'{stem}: already retired'
+    if not re.fullmatch(r'age1[a-z0-9]{58}', pub):
+        sys.exit(f'{stem}: not a public key')
+    if pub in rules:
+        sys.exit(f'{stem}: the old key is still in .sops.yaml, phase B is not done')
+    if pub in retired:
+        sys.exit(f'{stem}: already retired')
+    still_in = [p for p in tracked if pub in open(p, encoding='utf-8').read()]
+    if still_in:
+        sys.exit(f'{stem}: the old key still appears in SOPS file(s): {", ".join(still_in)}')
     lines.append(f'{pub}  # ansible {stem}, retired {datetime.date.today().isoformat()}\n')
-open('.sops-retired-recipients', 'a').write(''.join(lines))   # written only after every check passed
+prefix = '\n' if retired and not retired.endswith('\n') else ''
+new_text = retired + prefix + ''.join(lines)
+tmp = tempfile.NamedTemporaryFile('w', encoding='utf-8', dir='.', prefix='.retired-', delete=False)
+try:
+    tmp.write(new_text)
+    tmp.close()
+    os.chmod(tmp.name, os.stat('.sops-retired-recipients').st_mode & 0o7777)
+    os.replace(tmp.name, '.sops-retired-recipients')
+finally:
+    if os.path.exists(tmp.name):
+        os.remove(tmp.name)
 print('retired', len(lines), 'keys')
 EOF
 python3 .github/scripts/check-sops-recipients.py --base-ref origin/main
@@ -270,7 +324,8 @@ Each must hold only the new key (or none). Remove `O` and `W` from them, rebuild
 `N` only, recreate the container as in step 6, and check the container's count (`1`). Do the same on any other
 machine that runs these playbooks.
 
-In the **same sitting**, a separate PR updates what now lies:
+In the **same sitting** (if you deleted the old attachment in step 5.6 rather than merging the bootstrap change early),
+a separate PR updates what now lies:
 `ansible/CLAUDE.md` (the "Key" and "AWX age key" paragraphs and the "one keypair for all of ansible/**" claim),
 the header comments of `ansible/awx-zabbix-bootstrap/playbook.yml`, and the comment in
 `docker/agents/docker-compose.yml`. In the bootstrap playbook, do **not** repoint the default

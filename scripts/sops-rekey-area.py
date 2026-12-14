@@ -11,9 +11,9 @@ $K/<stem>.txt with one AGE-SECRET-KEY each (see `list`).
 
 Like scripts/sops-rekey-phase.sh, and for the same reasons:
 - it checks everything BEFORE it changes anything: a branch (not main, not detached) that contains the base
-  (SOPS_REKEY_BASE, default origin/main); no change in the working tree other than .sops.yaml and the ansible
-  SOPS files; the key files; the rule and every file in the expected recipient state; for phase B a base that
-  already has phase A for every file;
+  (SOPS_REKEY_BASE, default origin/main); no change in the working tree other than .sops.yaml and this area's
+  SOPS files (clean tree or dirt only in the selected area); the key files; the rule and every file in the
+  expected recipient state; for phase B a base that already has phase A for every file;
 - it acts per rule and per file, only where not already done, so an interrupted run resumes;
 - phase B never certifies a data key it did not replace: a file that has lost its old recipients but differs
   from the base is rotated again (sops updatekeys keeps the data key and a changed mac proves nothing);
@@ -98,9 +98,14 @@ def recipients_of(path):
 
 
 def changed_paths():
-    """Every path that differs from HEAD or is untracked, renames reported as a delete and an add."""
-    out = set(git("diff", "--no-renames", "--name-only", "HEAD").stdout.split("\n"))
-    out |= set(git("ls-files", "--others", "--exclude-standard").stdout.split("\n"))
+    """Every path that differs from HEAD (staged or unstaged) or is untracked; renames reported as delete and add."""
+    out = set()
+    for args in (
+        ("diff", "--no-renames", "--name-only", "-z", "HEAD"),
+        ("diff", "--cached", "--no-renames", "--name-only", "-z"),
+        ("ls-files", "--others", "--exclude-standard", "-z"),
+    ):
+        out |= set(git(*args).stdout.split("\0"))
     out.discard("")
     return out
 
@@ -185,14 +190,13 @@ def main(argv):
         rule_regexes = [r["path_regex"] for r in yaml.safe_load(fh.read())["creation_rules"]]
     if spec["rule"] not in rule_regexes:
         die("the area's rule is not in .sops.yaml (the table of this script is out of date)")
-    all_ansible = {p for p, m in ents.items() if m in ("100644", "100755") and SOPS_NAME.search(p) and p.startswith("ansible/")}
-    allowed = all_ansible | {".sops.yaml"}
-    for path in sorted(changed_paths()):
-        if path not in allowed:
-            die(f"unexpected change in the working tree: {path} (only .sops.yaml and the ansible SOPS files may change)")
     files = area_files(area, ents, rule_regexes)
     if not files:
         die("no file maps to this area's rule")
+    allowed = set(files) | {".sops.yaml"}
+    for path in sorted(changed_paths()):
+        if path not in allowed:
+            die(f"unexpected change in the working tree: {path} (only .sops.yaml and {area}'s SOPS files may change; commit or stash other edits first)")
 
     # ---- keys
     old_files = keyfiles(K, spec["old"])
@@ -208,7 +212,7 @@ def main(argv):
     ok_rule = [old_set, old_set | new_set] if phase == "a" else [old_set | new_set, new_set]
     if set(rule_keys) not in ok_rule:
         die(f"the rule of {area} does not list exactly the expected recipients (it lists {len(rule_keys)}): "
-            + ("old, old and new, or new" if phase == "b" else "old, or old and new when resuming"))
+            + ("old and new, or new when resuming" if phase == "b" else "old, or old and new when resuming"))
 
     # ---- the files
     states = {}
