@@ -54,7 +54,7 @@ creation_rules:
 
   # Terraform NetBox — IP addresses and prefixes for on-prem inventory
   - path_regex: terraform/netbox/secrets\.sops\.yaml$
-    age: age1qr309cc7z56xtqpamldfwjnx3fp8cyvxlwyf0zygmsyydu6gy49sfvz0kw
+    age: age1qr309cc7z56xtqpamldfwjnx3fp8cyvxlwyf0zygmsyydu6gy49sfvz0kw,age1dwgql8x4atw8kufze9e5mpt2vxvutea5f4vae2mc4xe2nv3a6qwqvqzahf
 
   # Terraform Cloudflare Tunnel — account ID, tunnel IDs, and ingress hostnames
   - path_regex: terraform/cloudflare-tunnel/secrets\.sops\.yaml$
