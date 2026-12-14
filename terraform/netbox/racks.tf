@@ -27,3 +27,5 @@ resource "netbox_rack" "bergamo" {
   u_height    = 48
   width       = 19
 }
+
+# canary: CODE-139 netbox plan with the new SOPS key only (delete this PR, do not merge)
