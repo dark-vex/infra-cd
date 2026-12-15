@@ -139,7 +139,7 @@ Skip for `oc-ampere`.
    1Password console:
    ```sh
    python3 - "$K" <<'EOF'
-   import datetime, hashlib, os, shutil, subprocess, sys, tempfile
+   import collections, datetime, hashlib, os, shutil, subprocess, sys, tempfile
    K = sys.argv[1]
    targets = [
        ("k3s-rabbit", "clusters/k3s-rabbit/apps/1password/secrets/op-credentials.sops.yaml", "1password-credentials.json"),
@@ -160,9 +160,12 @@ Skip for `oc-ampere`.
        finally:
            shutil.rmtree(home, ignore_errors=True)
        hashes[c] = hashlib.sha256(r.stdout.strip().encode()).hexdigest()[:16]
-   unique = len(set(hashes.values()))
-   mode = "DISTINCT" if unique == len(targets) else "SHARED"
-   out_lines = [f"date={datetime.date.today().isoformat()}", f"mode={mode}"]
+   by_hash = collections.defaultdict(list)
+   for c, _p, _k in targets:
+       by_hash[hashes[c]].append(c)
+   groups_str = ";".join(",".join(cs) for cs in by_hash.values())
+   mode = "DISTINCT" if len(by_hash) == len(targets) else ("ALL_SHARED" if len(by_hash) == 1 else "PARTIAL_SHARED")
+   out_lines = [f"date={datetime.date.today().isoformat()}", f"mode={mode}", f"groups={groups_str}"]
    for c, h in hashes.items():
        out_lines.append(f"{c}={h}")
    body = "\n".join(out_lines) + "\n"
@@ -180,8 +183,8 @@ Skip for `oc-ampere`.
    print(f"recorded: {dest} (paste the lines above on CODE-136)")
    EOF
    ```
-   If `mode=SHARED`, **do not delete the old server after `k3s-rabbit` or `k8s-vms-daniele`** — revoke only each
-   cluster's old operator token in step 7 and delete the shared old server once after `kubenuc`.
+   Step 7 reads the persisted hash groups from `$K/connect-server-topology.txt` and **exits non-zero** whenever
+   deleting the old server is forbidden (any cluster that is not the last cluster in its shared hash group).
 2. **Which vaults?** The new server must be granted the **union** of the vaults its operator reads and (on `kubenuc`)
    the vaults its external consumers read, because a token can only be scoped to vaults its server has. This prints
    the operator vaults from git to your terminal only (do not paste or commit the output):
@@ -448,10 +451,13 @@ rows = subprocess.run(["bash", "scripts/sops-rekey-cluster.sh", "show", cluster]
 cluster_files = {line.split("\t")[2] for line in rows if line}
 watched = cluster_files | {".sops.yaml"}
 
+LIMIT = 100
 prs = json.loads(subprocess.run(
-    ["gh", "pr", "list", "--state", "open", "--repo", "dark-vex/infra-cd", "--limit", "100", "--json", "number,headRefName,files"],
+    ["gh", "pr", "list", "--state", "open", "--repo", "dark-vex/infra-cd", "--limit", str(LIMIT), "--json", "number,headRefName,files"],
     capture_output=True, text=True, check=True,
 ).stdout)
+if len(prs) >= LIMIT:
+    sys.exit(f"STOP: gh pr list returned {len(prs)} open PRs (hit limit {LIMIT}); list may be truncated — paginate or raise limit before proceeding")
 conflicts = []
 for pr in prs:
     hit = sorted({f["path"] for f in pr.get("files", [])} & watched)
@@ -525,27 +531,32 @@ Skip for `oc-ampere`. Wait a few hours, not days (the old server is assumed expo
 syncing, every consumer working.
 
 **Mandatory fail-closed gate before deleting any old Connect server:** read the persisted topology record from
-step 1.1 (`$K/connect-server-topology.txt`). Do **not** delete any old server if this check fails:
+step 1.1 (`$K/connect-server-topology.txt`). This script **exits non-zero** whenever deleting the old server is
+forbidden (missing/incomplete record, or another cluster later in the runbook order shares the same old server
+hash):
 ```sh
 python3 - "$K" "$c" <<'EOF'
 import os, sys
 K, cluster = sys.argv[1], sys.argv[2]
+order = ("k3s-rabbit", "k8s-vms-daniele", "kubenuc")
+if cluster not in order:
+    sys.exit(f"STOP: {cluster} is not a Connect cluster")
 path = os.path.join(K, "connect-server-topology.txt")
 if not os.path.isfile(path):
     sys.exit(f"STOP: {path} missing — run step 1.1 with all three old cluster keys before revoking any server")
 kv = dict(line.split("=", 1) for line in open(path, encoding="utf-8").read().splitlines() if "=" in line)
-for req in ("mode", "k3s-rabbit", "k8s-vms-daniele", "kubenuc"):
+for req in ("mode", "groups", *order):
     if not kv.get(req):
         sys.exit(f"STOP: {path} is incomplete (missing {req}) — re-run step 1.1")
-mode = kv["mode"]
-if mode == "SHARED" and cluster != "kubenuc":
-    print(f"GATE: mode=SHARED, cluster={cluster} -> FORBIDDEN to delete the old Connect server yet. Revoke ONLY {cluster}'s old operator token (if separate); delete the shared old server once after kubenuc.")
-elif mode == "SHARED" and cluster == "kubenuc":
-    print("GATE: mode=SHARED, cluster=kubenuc (last cluster) -> ALLOWED to delete the shared old Connect server and remaining old token items.")
-elif mode == "DISTINCT":
-    print(f"GATE: mode=DISTINCT, cluster={cluster} -> ALLOWED to delete {cluster}'s old Connect server and its old token items.")
+h = kv[cluster]
+peers = [x for x in order if kv[x] == h]
+if len(peers) == 1:
+    print(f"GATE ALLOWED: {cluster} has a distinct old Connect server (hash {h}) — safe to delete its old server and token items.")
+elif cluster != peers[-1]:
+    remaining = ", ".join(p for p in peers[peers.index(cluster) + 1:])
+    sys.exit(f"GATE FORBIDDEN: {cluster} shares old Connect server (hash {h}, group {','.join(peers)}) with {remaining} — revoke ONLY {cluster}'s old operator token now; delete that old server only after {peers[-1]}.")
 else:
-    sys.exit(f"STOP: unknown mode {mode!r} in {path}")
+    print(f"GATE ALLOWED: {cluster} is the last cluster of shared old Connect server group {','.join(peers)} (hash {h}) — safe to delete that shared old server and its remaining old token items.")
 EOF
 ```
 Record the decision and topology hashes on CODE-136. After an old server is deleted, rollback for it is forward-only.
@@ -553,8 +564,9 @@ Record the decision and topology hashes on CODE-136. After an old server is dele
 ### Step 8: retire the old age key, clean up, record
 A last PR, the same day, with no other SOPS change in parallel, from the clean worktree. The retirement step is
 **fail-closed and atomic**: run the guardrail first, preflight the old key against `.sops.yaml`,
-`.sops-retired-recipients`, and **every tracked SOPS file**, write once via atomic replace (so on any failure
-nothing is left written), then re-run the guardrail:
+`.sops-retired-recipients`, and **every tracked SOPS file**, write atomically, then run the post-write guardrail
+inside the same script and **restore the original `.sops-retired-recipients` on any guardrail failure** (so nothing
+unverified is left written):
 ```sh
 git fetch origin main
 git switch -c "chore/sops-rekey-$c-retire" origin/main
@@ -567,6 +579,17 @@ with open(".sops.yaml", encoding="utf-8") as fh:
     rules = fh.read()
 with open(".sops-retired-recipients", encoding="utf-8") as fh:
     retired = fh.read()
+mode = os.stat(".sops-retired-recipients").st_mode & 0o7777
+def atomic_write(content):
+    tmp = tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=".", prefix=".retired-", delete=False)
+    try:
+        tmp.write(content)
+        tmp.close()
+        os.chmod(tmp.name, mode)
+        os.replace(tmp.name, ".sops-retired-recipients")
+    finally:
+        if os.path.exists(tmp.name):
+            os.remove(tmp.name)
 sops_re = re.compile(r"\.sops\.(yaml|yml|json)$")
 tracked = []
 for rec in subprocess.run(["git", "ls-files", "-s", "-z"], capture_output=True, text=True, check=True).stdout.split("\0"):
@@ -589,19 +612,14 @@ for stem in stems:
         sys.exit(f"{stem}: the old key still appears in SOPS file(s): {', '.join(still_in)}")
     lines.append(f"{pub}  # {stem}, retired {datetime.date.today().isoformat()}\n")
 prefix = "\n" if retired and not retired.endswith("\n") else ""
-new_text = retired + prefix + "".join(lines)
-tmp = tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=".", prefix=".retired-", delete=False)
-try:
-    tmp.write(new_text)
-    tmp.close()
-    os.chmod(tmp.name, os.stat(".sops-retired-recipients").st_mode & 0o7777)
-    os.replace(tmp.name, ".sops-retired-recipients")
-finally:
-    if os.path.exists(tmp.name):
-        os.remove(tmp.name)
+atomic_write(retired + prefix + "".join(lines))
+guard = subprocess.run([sys.executable, ".github/scripts/check-sops-recipients.py", "--base-ref", "origin/main"], capture_output=True, text=True)
+if guard.returncode != 0:
+    atomic_write(retired)
+    sys.exit("post-write guardrail failed; restored .sops-retired-recipients:\n" + (guard.stdout + guard.stderr).strip())
+print(guard.stdout.strip())
 print("retired", len(lines), "keys")
 EOF
-python3 .github/scripts/check-sops-recipients.py --base-ref origin/main
 ```
 Commit with `git commit -s`, push, open the PR, and merge.
 

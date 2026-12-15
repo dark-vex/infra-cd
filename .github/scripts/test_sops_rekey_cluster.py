@@ -698,18 +698,42 @@ class Flow(unittest.TestCase):
                                            "metadata": {"name": "1password-connect-credentials", "namespace": "1password"},
                                            "stringData": {"credentials": CRED_JSON, "token": jwt()}}, sort_keys=False))
         sh("sops", "--config", "/dev/null", "-e", "--age", self.pub["k8s-vms-daniele"], "--encrypted-regex", "^(data|stringData)$", "-i", kd_rel, cwd=self.repo, env=self.sops_env())
+        # 1) All-3-shared topology -> mode=ALL_SHARED; Step 7 EXITS NON-ZERO on k3s-rabbit and k8s-vms-daniele, 0 on kubenuc
         r1_ok = subprocess.run(["python3", "-c", s1, self.K], cwd=self.repo, capture_output=True, text=True)
         self.assertEqual(r1_ok.returncode, 0, r1_ok.stderr)
-        self.assertIn("mode=SHARED", r1_ok.stdout)
+        self.assertIn("mode=ALL_SHARED", r1_ok.stdout)
+        self.assertIn("groups=k3s-rabbit,k8s-vms-daniele,kubenuc", r1_ok.stdout)
         topo = os.path.join(self.K, "connect-server-topology.txt")
         self.assertEqual(os.stat(topo).st_mode & 0o777, 0o600)
-        # Step 7 forbids deleting on k3s-rabbit, allows on kubenuc
-        r7_rabbit = subprocess.run(["python3", "-c", s7, self.K, "k3s-rabbit"], cwd=self.repo, capture_output=True, text=True)
-        self.assertEqual(r7_rabbit.returncode, 0, r7_rabbit.stderr)
-        self.assertIn("FORBIDDEN", r7_rabbit.stdout)
+        for non_last in ("k3s-rabbit", "k8s-vms-daniele"):
+            r7_forbid = subprocess.run(["python3", "-c", s7, self.K, non_last], cwd=self.repo, capture_output=True, text=True)
+            self.assertNotEqual(r7_forbid.returncode, 0, f"{non_last} must exit non-zero when deletion is forbidden")
+            self.assertIn("GATE FORBIDDEN", r7_forbid.stderr)
         r7_kubenuc = subprocess.run(["python3", "-c", s7, self.K, "kubenuc"], cwd=self.repo, capture_output=True, text=True)
         self.assertEqual(r7_kubenuc.returncode, 0, r7_kubenuc.stderr)
-        self.assertIn("ALLOWED", r7_kubenuc.stdout)
+        self.assertIn("GATE ALLOWED", r7_kubenuc.stdout)
+
+        # 2) Two-shared (k3s-rabbit + k8s-vms-daniele) + one-distinct (kubenuc) -> mode=PARTIAL_SHARED
+        diff_cred = json.dumps({"verifier": {"salt": "OTHER"}, "version": "2", "deviceUuid": "d2"})
+        self.write(self.KC, yaml.safe_dump({"apiVersion": "v1", "kind": "Secret",
+                                            "metadata": {"name": "1password-connect-credentials", "namespace": "1password"},
+                                            "stringData": {"credentials": diff_cred, "token": jwt("other")}}, sort_keys=False))
+        sh("sops", "--config", "/dev/null", "-e", "--age", self.pub["kubenuc"], "--encrypted-regex", "^(data|stringData)$", "-i", self.KC, cwd=self.repo, env=self.sops_env())
+        r1_part = subprocess.run(["python3", "-c", s1, self.K], cwd=self.repo, capture_output=True, text=True)
+        self.assertEqual(r1_part.returncode, 0, r1_part.stderr)
+        self.assertIn("mode=PARTIAL_SHARED", r1_part.stdout)
+        self.assertIn("groups=k3s-rabbit,k8s-vms-daniele;kubenuc", r1_part.stdout)
+        # k3s-rabbit forbidden (must wait for k8s-vms-daniele); k8s-vms-daniele allowed (last of its group); kubenuc allowed (distinct)
+        r7_p_rabbit = subprocess.run(["python3", "-c", s7, self.K, "k3s-rabbit"], cwd=self.repo, capture_output=True, text=True)
+        self.assertNotEqual(r7_p_rabbit.returncode, 0)
+        self.assertIn("GATE FORBIDDEN", r7_p_rabbit.stderr)
+        self.assertIn("k8s-vms-daniele", r7_p_rabbit.stderr)
+        r7_p_daniele = subprocess.run(["python3", "-c", s7, self.K, "k8s-vms-daniele"], cwd=self.repo, capture_output=True, text=True)
+        self.assertEqual(r7_p_daniele.returncode, 0, r7_p_daniele.stderr)
+        self.assertIn("GATE ALLOWED", r7_p_daniele.stdout)
+        r7_p_kubenuc = subprocess.run(["python3", "-c", s7, self.K, "kubenuc"], cwd=self.repo, capture_output=True, text=True)
+        self.assertEqual(r7_p_kubenuc.returncode, 0, r7_p_kubenuc.stderr)
+        self.assertIn("distinct old Connect server", r7_p_kubenuc.stdout)
 
     def test_runbook_step_6_gate_blocks_conflicting_open_pr(self):
         doc = read(os.path.join(ROOT, "docs", "sops-rekey-clusters-runbook.md"))
@@ -744,7 +768,16 @@ class Flow(unittest.TestCase):
                                cwd=self.repo, env=env, capture_output=True, text=True)
         self.assertNotEqual(r_bad.returncode, 0)
         self.assertIn("conflicting open PR", r_bad.stderr)
-        # Fake gh returns only unrelated PR -> gate passes
+        # Fake gh returns 100 unrelated PRs (hit limit) -> MUST fail closed on possible truncation
+        trunc_json = json.dumps([{"number": i, "headRefName": f"b{i}", "files": [{"path": "README.md"}]} for i in range(100)])
+        with open(gh_path, "w") as fh:
+            fh.write(f"#!/usr/bin/env bash\ncat <<'JSON'\n{trunc_json}\nJSON\n")
+        os.chmod(gh_path, 0o755)
+        r_trunc = subprocess.run(["python3", "-c", gate, "ctx", "oc-ampere", merge_sha, os.path.join(self.K, "oc-ampere-new.txt")],
+                                 cwd=self.repo, env=env, capture_output=True, text=True)
+        self.assertNotEqual(r_trunc.returncode, 0)
+        self.assertIn("truncated", r_trunc.stderr)
+        # Fake gh returns only unrelated PR (< limit) -> gate passes
         clean_json = json.dumps([{"number": 1000, "headRefName": "docs", "files": [{"path": "README.md"}]}])
         with open(gh_path, "w") as fh:
             fh.write(f"#!/usr/bin/env bash\ncat <<'JSON'\n{clean_json}\nJSON\n")
@@ -773,8 +806,21 @@ class Flow(unittest.TestCase):
         self.assertNotEqual(r_bad.returncode, 0)
         self.assertIn("still appears in SOPS file", r_bad.stderr)
         self.assertEqual(read(retired_path), "# no newline")
-        # Clean file -> retires atomically and preserves newline
+        # Restore clean phase-B file, then simulate a post-write guardrail failure (missing previously retired key)
         sh("git", "checkout", "HEAD", "--", oc_vars, cwd=self.repo)
+        extra_pub = gen(os.path.join(self.tmp.name, "extra.txt"))
+        with open(retired_path, "w", encoding="utf-8") as fh:
+            fh.write(f"# header\n{extra_pub}  # previously retired\n")
+        self.commit("with previously retired key")
+        with open(retired_path, "w", encoding="utf-8") as fh:
+            fh.write("# truncated header")
+        r_guard = subprocess.run(["python3", "-c", snippet, self.K, "oc-ampere"], cwd=self.repo, capture_output=True, text=True)
+        self.assertNotEqual(r_guard.returncode, 0)
+        self.assertIn("restored .sops-retired-recipients", r_guard.stderr)
+        self.assertEqual(read(retired_path), "# truncated header", "post-write guardrail failure must restore original file")
+        # Restore valid retired file without trailing newline -> retires atomically and passes guardrail
+        with open(retired_path, "w", encoding="utf-8") as fh:
+            fh.write(f"# header\n{extra_pub}  # previously retired")
         r_ok = subprocess.run(["python3", "-c", snippet, self.K, "oc-ampere"], cwd=self.repo, capture_output=True, text=True)
         self.assertEqual(r_ok.returncode, 0, r_ok.stderr)
         self.assertIn("\n" + self.pub["oc-ampere"], read(retired_path))
