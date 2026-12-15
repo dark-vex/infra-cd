@@ -76,3 +76,6 @@ jobs:
 
       - name: Run the tests of the Ansible area runner (real sops and age, disposable keys)
         run: python3 .github/scripts/test_sops_rekey_area.py
+
+      - name: Run the tests of the production-cluster tools (table, phases, Connect replacement)
+        run: python3 .github/scripts/test_sops_rekey_cluster.py
