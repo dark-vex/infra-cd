@@ -122,9 +122,11 @@ commit `ansible-conn` on the branch before running `ansible-zabbix` — both com
 ```sh
 # in the clean worktree of step 0, on the branch chore/sops-rekey-ansible-phase-a
 python3 scripts/sops-rekey-area.py a ansible-conn      # K must be exported
-git add -u && git commit -s -m "chore(sops): add new owner recipient to ansible-conn (CODE-139, phase A)"
+git diff --name-only -z -- .sops.yaml ansible/ | xargs -0 git add --
+git commit -s -m "chore(sops): add new owner recipient to ansible-conn (CODE-139, phase A)"
 python3 scripts/sops-rekey-area.py a ansible-zabbix
-git add -u && git commit -s -m "chore(sops): add new recipients to ansible-zabbix (CODE-139, phase A)"
+git diff --name-only -z -- .sops.yaml ansible/ | xargs -0 git add --
+git commit -s -m "chore(sops): add new recipients to ansible-zabbix (CODE-139, phase A)"
 ```
 `sops-rekey-area.py` is **fail-closed and resumable**. Before it changes anything it checks that you are on a
 branch (not `main`, not detached) that contains `origin/main`, that nothing is modified or untracked except
@@ -238,9 +240,11 @@ Only after the step 5.6 gate is complete. As in step 2, commit `ansible-conn` be
 ```sh
 git fetch origin main && git switch -c chore/sops-rekey-ansible-phase-b origin/main   # the clean worktree of step 0
 python3 scripts/sops-rekey-area.py b ansible-conn
-git add -u && git commit -s -m "chore(sops): remove old owner recipient from ansible-conn (CODE-139, phase B)"
+git diff --name-only -z -- .sops.yaml ansible/ | xargs -0 git add --
+git commit -s -m "chore(sops): remove old owner recipient from ansible-conn (CODE-139, phase B)"
 python3 scripts/sops-rekey-area.py b ansible-zabbix
-git add -u && git commit -s -m "chore(sops): remove old recipients from ansible-zabbix (CODE-139, phase B)"
+git diff --name-only -z -- .sops.yaml ansible/ | xargs -0 git add --
+git commit -s -m "chore(sops): remove old recipients from ansible-zabbix (CODE-139, phase B)"
 ```
 It needs phase A in the base, replaces every data key (a file that lost its old recipients without a
 rotation, for instance after a stray `sops updatekeys`, is rotated again; a changed MAC is not trusted), and
@@ -260,8 +264,9 @@ new-only).
 
 Only after step 6 is proven. Both old keys, once (`O` is shared by the two areas, so it is retired once). The
 retirement step is **fail-closed and atomic**: run the guardrail first, preflight every old key against `.sops.yaml`,
-`.sops-retired-recipients`, and **every tracked SOPS file**, write once via atomic replace (so on any failure
-nothing is left written), then re-run the guardrail:
+`.sops-retired-recipients`, and **every tracked SOPS file**, write atomically, then run the post-write guardrail
+inside the same script and **restore the original `.sops-retired-recipients` on any guardrail failure** (so nothing
+unverified is left written):
 ```sh
 git fetch origin main && git switch -c chore/sops-rekey-ansible-retire origin/main   # the clean worktree of step 0
 python3 .github/scripts/check-sops-recipients.py --base-ref origin/main
@@ -273,6 +278,17 @@ with open('.sops.yaml', encoding='utf-8') as fh:
     rules = fh.read()
 with open('.sops-retired-recipients', encoding='utf-8') as fh:
     retired = fh.read()
+mode = os.stat('.sops-retired-recipients').st_mode & 0o7777
+def atomic_write(content):
+    tmp = tempfile.NamedTemporaryFile('w', encoding='utf-8', dir='.', prefix='.retired-', delete=False)
+    try:
+        tmp.write(content)
+        tmp.close()
+        os.chmod(tmp.name, mode)
+        os.replace(tmp.name, '.sops-retired-recipients')
+    finally:
+        if os.path.exists(tmp.name):
+            os.remove(tmp.name)
 sops_re = re.compile(r'\.sops\.(yaml|yml|json)$')
 tracked = []
 for rec in subprocess.run(['git', 'ls-files', '-s', '-z'], capture_output=True, text=True, check=True).stdout.split('\0'):
@@ -295,19 +311,14 @@ for stem in stems:
         sys.exit(f'{stem}: the old key still appears in SOPS file(s): {", ".join(still_in)}')
     lines.append(f'{pub}  # ansible {stem}, retired {datetime.date.today().isoformat()}\n')
 prefix = '\n' if retired and not retired.endswith('\n') else ''
-new_text = retired + prefix + ''.join(lines)
-tmp = tempfile.NamedTemporaryFile('w', encoding='utf-8', dir='.', prefix='.retired-', delete=False)
-try:
-    tmp.write(new_text)
-    tmp.close()
-    os.chmod(tmp.name, os.stat('.sops-retired-recipients').st_mode & 0o7777)
-    os.replace(tmp.name, '.sops-retired-recipients')
-finally:
-    if os.path.exists(tmp.name):
-        os.remove(tmp.name)
+atomic_write(retired + prefix + ''.join(lines))
+guard = subprocess.run([sys.executable, '.github/scripts/check-sops-recipients.py', '--base-ref', 'origin/main'], capture_output=True, text=True)
+if guard.returncode != 0:
+    atomic_write(retired)
+    sys.exit('post-write guardrail failed; restored .sops-retired-recipients:\n' + (guard.stdout + guard.stderr).strip())
+print(guard.stdout.strip())
 print('retired', len(lines), 'keys')
 EOF
-python3 .github/scripts/check-sops-recipients.py --base-ref origin/main
 ```
 Commit with `-s`, push, open the PR, merge.
 

@@ -406,8 +406,22 @@ class TestAreaPhases(unittest.TestCase):
         self.assertIn("still appears in SOPS file", r.stderr)
         with open(retired_path, encoding="utf-8") as fh:
             self.assertEqual(fh.read(), "# header without trailing newline", "failed preflight must not mutate .sops-retired-recipients")
-        # Restore clean phase-B file; now retirement must succeed atomically and pass the guardrail
+        # Restore clean phase-B file, but simulate a post-write guardrail failure (missing retired key from origin/main)
         sh("git", "checkout", "HEAD", "--", CONN_FILES[0], cwd=self.repo)
+        extra_pub = keygen(os.path.join(self.tmp.name, "extra.txt"))
+        with open(retired_path, "w", encoding="utf-8") as fh:
+            fh.write(f"# header\n{extra_pub}  # previously retired\n")
+        self.commit("with previously retired key")
+        with open(retired_path, "w", encoding="utf-8") as fh:
+            fh.write("# truncated header")
+        r_guard = subprocess.run(["python3", "-c", snippet, self.K, "ansible", "awx"], cwd=self.repo, capture_output=True, text=True)
+        self.assertNotEqual(r_guard.returncode, 0)
+        self.assertIn("restored .sops-retired-recipients", r_guard.stderr)
+        with open(retired_path, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), "# truncated header", "post-write guardrail failure must restore original file")
+        # Restore valid retired file without trailing newline; now retirement succeeds and passes guardrail
+        with open(retired_path, "w", encoding="utf-8") as fh:
+            fh.write(f"# header\n{extra_pub}  # previously retired")
         r2 = subprocess.run(["python3", "-c", snippet, self.K, "ansible", "awx"], cwd=self.repo, capture_output=True, text=True)
         self.assertEqual(r2.returncode, 0, r2.stderr)
         with open(retired_path, encoding="utf-8") as fh:
