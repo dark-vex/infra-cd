@@ -2,35 +2,21 @@ name: "OIDC state role debug"
 
 # Manual proof for the S3 state backend (CODE-143, terraform/state-bootstrap):
 # prints the decoded claims of the GitHub OIDC token (never the token), assumes
-# one stack's state role and shows that its own prefix is reachable and another
+# one stack's state role (static secret references only: indexing secrets with a
+# dynamic key hands every secret to the runner) and shows that its own prefix is reachable and another
 # stack's is not. It reads and writes nothing in the bucket. Output is limited to
 # claim names and HTTP status codes, because this repository is public.
 on:
   workflow_dispatch:
     inputs:
       stack:
-        description: "Stack whose state role to assume (secret suffix TF_STATE_ROLE_<NAME>)"
+        description: "Stack whose state role to assume (only the first migrations; add a line here and in role-to-assume for another)"
         required: true
         type: choice
         options:
           - NETBOX
           - PROXMOX_RABBIT
           - PROXMOX_GOZZI_HPELVISOR
-          - PROXMOX_EC200
-          - AWS
-          - AUTH0
-          - AUTHENTIK
-          - BACKBLAZE
-          - CLOUDFLARE_TUNNEL
-          - DNS
-          - GRAFANA
-          - HETZNER
-          - HOSTBRR
-          - OCI_AMS_VPN
-          - OCI_K8S_ARMCHAIR
-          - OCI_TELEPORT
-          - OCI_TEST_VPN
-          - PORTAINER
 
 permissions:
   id-token: write
@@ -60,7 +46,7 @@ jobs:
       - name: Assume the stack's state role
         uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
-          role-to-assume: ${{ secrets[format('TF_STATE_ROLE_{0}', inputs.stack)] }}
+          role-to-assume: ${{ inputs.stack == 'PROXMOX_RABBIT' && secrets.TF_STATE_ROLE_PROXMOX_RABBIT || inputs.stack == 'PROXMOX_GOZZI_HPELVISOR' && secrets.TF_STATE_ROLE_PROXMOX_GOZZI_HPELVISOR || secrets.TF_STATE_ROLE_NETBOX }}
           aws-region: eu-south-1
           role-duration-seconds: 3600
 
