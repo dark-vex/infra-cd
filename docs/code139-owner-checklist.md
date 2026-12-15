@@ -2,7 +2,7 @@
 
 A living checklist so that nothing gets lost between sessions. Everything below needs the owner: a private
 key, a console, an approval or a decision. Claude prepares and verifies but never handles a private key.
-It holds no secret: only names, ticket numbers and the order of work. **Last updated 2026-12-13.**
+It holds no secret: only names, ticket numbers and the order of work. **Last updated 2026-12-15.**
 
 How to keep it current: tick an item here when it is done (a small PR, or edit the file locally) and put the
 evidence in the Jira ticket named next to it; the ticket comments are the log, this file is the map.
@@ -32,14 +32,15 @@ Jira or a PR, and an old key is retired only after the proof the runbook asks fo
 
 ## 1. Next actions, in order
 
-- [ ] **Make `policy` a required status check on `main`** (Settings, Branches, the `main` rule, required
+- [x] **Make `policy` a required status check on `main`** (Settings, Branches, the `main` rule, required
       status checks, add `policy`; it is the job of the workflow `sops-recipient-policy`). Until then a PR can
       merge without the SOPS guardrail. *(CODE-139)*
-- [ ] **Re-key the two test clusters**, `kubenuc-test` first, following `docs/sops-rekey-runbook.md`
+- [x] **Re-key the two test clusters** (done 2026-12-14: #2648, #2649, canary #2650, old keys retired in #2652),
+      `kubenuc-test` first, following `docs/sops-rekey-runbook.md`
       (steps 0 to 6). Ten commands per phase, all rehearsed. Evidence to record on CODE-139: the two masked
       retired keys, the PR numbers, the green e2e runs, and that `decrypt fail` for the old key and the
       data-key check passed. *(CODE-139)*
-- [ ] **Re-key `netbox`**, the first Terraform stack and the only one with a CI proof, following
+- [x] **Re-key `netbox`** (done 2026-12-14: #2653, #2655, canary closed, old key retired in #2657), the first Terraform stack and the only one with a CI proof, following
       `docs/sops-rekey-terraform-runbook.md`: `K=~/.sops-rekey scripts/sops-rekey-phase.sh a netbox`, then the
       steps in the runbook. It also moves `SOPS_AGE_KEY_NETBOX` into the environment `terraform-prod`
       (you approve its plan and apply). *(CODE-139)*
@@ -57,18 +58,23 @@ Jira or a PR, and an old key is retired only after the proof the runbook asks fo
 ## 2. Coming from the open work (links get filled in when the PRs are merged)
 
 - [ ] **Production clusters** (`k3s-rabbit`, then `k8s-vms-daniele`, `kubenuc` last): the runbook with the
-      Connect server replacement. PR: *(see CODE-139 / CODE-136)*. The new key must be in the in-cluster
+      Connect server replacement. PR: #2654 (merged), `docs/sops-rekey-clusters-runbook.md`. The new key must be in the in-cluster
       `sops-age` secret before phase A merges, and the Connect credentials are replaced by a new server, not
       re-encrypted. Revoking a server kills all its tokens at once, and `kubenuc`'s Connect serves the Terraform CI
       (`OP_ENDPOINT`/`OP_TOKEN` in `terraform-prod`), your shell and `docker/agents`.
 - [ ] **Ansible** (19 files under one shared key, to be split per family; 6 Zabbix files with the AWX key;
-      4 symlinks never re-keyed in place): the runbook. PR: *(see CODE-139)*.
+      4 symlinks never re-keyed in place): the runbook. PR: #2651 (merged), `docs/sops-rekey-ansible-runbook.md`.
 - [ ] **The remaining IOC checks** that only you can run (Authentik events, Hetzner, OCI Audit in both
       tenancies, Backblaze key list, Teleport audit, VirtFusion, Zabbix and Grafana and Portainer audit or token
       lists, `gh auth refresh -s admin:org` so org secrets and app installations can be listed, DNS or egress logs for
       the two IOC domains): the twelve-step owner checklist is in the CODE-141 comment. *(CODE-141)*
 
 ## 3. When the stacks migrate to the new backend (CODE-143, CODE-144)
+
+HCP Terraform was restored on 2026-12-15. The plan does not change: the stacks are rebuilt in the new backend
+by `import`, not by copying state, because HCP state is assumed exposed. We are on the free plan, so there is no
+HCP audit trail to export. State holds data-source values in plain text (the `terraform/aws` state holds the
+1Password `aws_credentials` item's key), so rotate that key or use a fresh IAM user before applying the bootstrap.
 
 - [ ] Apply `terraform/state-bootstrap` (needs fresh AWS admin credentials after the CODE-137 rotation), then
       migrate the 12 HCP stacks by import, in waves (a `0 add / 0 change / 0 destroy` gate each). *(CODE-143, CODE-144)*
