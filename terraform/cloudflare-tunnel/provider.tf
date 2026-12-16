@@ -30,3 +30,5 @@ provider "cloudflare" {
 }
 
 provider "sops" {}
+
+# canary
