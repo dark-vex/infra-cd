@@ -25,7 +25,7 @@ row() {
     backblaze) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/backblaze/secrets\.sops\.yaml$' terraform/backblaze/secrets.sops.yaml SOPS_AGE_KEY_BACKBLAZE terraform-backblaze.yml hcp ;;
     bio) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/proxmox/gozzi-hpelvisor/secrets\.sops\.yaml$' terraform/proxmox/gozzi-hpelvisor/secrets.sops.yaml SOPS_AGE_KEY_BIO terraform-bio.yml s3 ;;
     cloudflare-tunnel) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/cloudflare-tunnel/secrets\.sops\.yaml$' terraform/cloudflare-tunnel/secrets.sops.yaml SOPS_AGE_KEY_CLOUDFLARE_TUNNEL terraform-cloudflare-tunnel.yml s3 ;;
-    dns) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/DNS/secrets\.sops\.yaml$' terraform/DNS/secrets.sops.yaml SOPS_AGE_KEY_DNS terraform-dns.yml hcp ;;
+    dns) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/DNS/secrets\.sops\.yaml$' terraform/DNS/secrets.sops.yaml SOPS_AGE_KEY_DNS terraform-dns.yml s3 ;;
     ec200) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/proxmox/ec200/secrets\.sops\.yaml$' terraform/proxmox/ec200/secrets.sops.yaml SOPS_AGE_KEY_EC200 terraform-mxp.yml hcp ;;
     netbox) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/netbox/secrets\.sops\.yaml$' terraform/netbox/secrets.sops.yaml SOPS_AGE_KEY_NETBOX terraform-netbox.yml s3 ;;
     oci-ams-vpn) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/oci/ams_vpn/secrets\.sops\.yaml$' terraform/oci/ams_vpn/secrets.sops.yaml SOPS_AGE_KEY_OCI_AMS_VPN terraform-oci.yml hcp ;;
