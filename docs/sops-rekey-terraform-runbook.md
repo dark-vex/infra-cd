@@ -37,7 +37,7 @@ to `.sops.yaml`, the tracked files, the workflows and the backends.
 | `backblaze` | `terraform/backblaze` | `SOPS_AGE_KEY_BACKBLAZE` (the workflow reads the AWS one today) | `terraform-backblaze` | HCP | disabled | offline |
 | `auth0` | `terraform/auth0` | `SOPS_AGE_KEY_AUTH0` | `terraform-auth0` | HCP | disabled | offline |
 | `authentik` | `terraform/authentik` | `SOPS_AGE_KEY_AUTHENTIK` | `terraform-authentik` | HCP | disabled | offline |
-| `cloudflare-tunnel` | `terraform/cloudflare-tunnel` | `SOPS_AGE_KEY_CLOUDFLARE_TUNNEL` | `terraform-cloudflare-tunnel` | HCP | disabled | offline |
+| `cloudflare-tunnel` | `terraform/cloudflare-tunnel` | `SOPS_AGE_KEY_CLOUDFLARE_TUNNEL` | `terraform-cloudflare-tunnel` | **S3** | **active** | **CI plan** |
 | `dns` | `terraform/DNS` | `SOPS_AGE_KEY_DNS` | `terraform-dns` | HCP | disabled | offline |
 | `portainer` | `terraform/portainer` | `SOPS_AGE_KEY_PORTAINER` | `terraform-portainer` | HCP | disabled | offline |
 | `oci-ams-vpn` | `terraform/oci/ams_vpn` | `SOPS_AGE_KEY_OCI_AMS_VPN` | `terraform-oci` | HCP | disabled | offline |
