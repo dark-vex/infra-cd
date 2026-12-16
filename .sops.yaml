@@ -58,7 +58,7 @@ creation_rules:
 
   # Terraform Cloudflare Tunnel — account ID, tunnel IDs, and ingress hostnames
   - path_regex: terraform/cloudflare-tunnel/secrets\.sops\.yaml$
-    age: age1tce0mlehlddhnlsun7l2kd5mymuf5czk3dk8gs62u7vsxn76hfsq0ajkqv,age1y4hluxhxnxpxtggkuq80xnulqnhydydvnxgth78ky43xcswfqejqthhkpc
+    age: age1y4hluxhxnxpxtggkuq80xnulqnhydydvnxgth78ky43xcswfqejqthhkpc
 
   # ansible/ — files the AWX Zabbix job templates (CODE-123) must decrypt.
   # MUST stay above the shared ansible/ rule below: first match wins, so this
