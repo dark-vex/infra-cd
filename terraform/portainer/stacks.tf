@@ -122,14 +122,9 @@ locals {
       env       = "env_7"
       source_id = tonumber(portainer_gitops_source.compose.id)
     }
-    # Not running on purpose: the NetBird client on this host already holds UDP 51820 (its own
-    # WireGuard interface), so this stack cannot publish that port and its deploy fails (Portainer
-    # status 4, "address already in use"). Declared inactive so the plan matches reality; retire the
-    # stack (delete it in Portainer, then remove this entry) once nothing depends on it.
     "env-6/wg-easy" = {
       env       = "env_6"
       source_id = tonumber(portainer_gitops_source.compose.id)
-      active    = false
     }
   }
 
