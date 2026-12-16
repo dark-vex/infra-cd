@@ -132,8 +132,9 @@ jobs:
             | (.change.after // {}) as $a
             | (.change.after_unknown // {}) as $u
             | "\(.address) \(.change.actions | join("+")): " +
-              ([ ($a | keys[]) as $k
-                 | select(($b[$k] != $a[$k]) or ($u[$k] == true))
+              ([ (([($a | keys[]), ($b | keys[]), ($u | keys[])] | unique)[]) as $k
+                 | select(($b[$k] != $a[$k])
+                          or (($u[$k] // false) as $x | ($x != false and $x != [] and $x != {})))
                  | $k ] | join(", "))' || echo "(names unavailable)"
           rm -f names.tfplan names.log
         continue-on-error: true
