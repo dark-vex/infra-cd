@@ -129,6 +129,11 @@ jobs:
               ([ ($a | keys[]) as $k
                  | select(($b[$k] != $a[$k]) or ($u[$k] == true))
                  | $k ] | join(", "))' || echo "(names unavailable)"
+          # active is a plain boolean (not sensitive): show its before and after to explain a status-driven change
+          terraform show -json names.tfplan 2> /dev/null | jq -r '
+            .resource_changes[]?
+            | select(.type == "portainer_stack" and (.change.actions != ["no-op"]))
+            | "\(.address) active: before=\(.change.before.active) after=\(.change.after.active) unknown=\(.change.after_unknown.active // false)"' || true
           rm -f names.tfplan
         continue-on-error: true
         env:
