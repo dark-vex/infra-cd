@@ -1,13 +1,22 @@
-variable "onepassword_token" {
-  description = "1Password Connect token"
+variable "aws_access_key_id" {
+  description = "AWS access key ID for the bucket-management role (passed by CI via TF_VAR_*; null locally to use ambient credentials)"
   type        = string
   sensitive   = true
+  default     = null
 }
 
-variable "onepassword_endpoint" {
-  description = "1Password Connect endpoint URL"
+variable "aws_secret_access_key" {
+  description = "AWS secret access key for the bucket-management role (passed by CI via TF_VAR_*; null locally to use ambient credentials)"
   type        = string
   sensitive   = true
+  default     = null
+}
+
+variable "aws_session_token" {
+  description = "AWS STS session token for the bucket-management role (passed by CI via TF_VAR_*; null locally to use ambient credentials)"
+  type        = string
+  sensitive   = true
+  default     = null
 }
 
 variable "region" {
