@@ -33,8 +33,10 @@ contain the account ID) are all `sensitive` outputs and go into GitHub
 ## Bootstrap order
 
 1. `cd terraform/state-bootstrap && export TF_VAR_state_bucket_name=<unique-name>`
-   (kept out of git; `*.tfvars` in this directory is gitignored too).
-2. `terraform init`, then `terraform plan` and read it (46 resources; if the
+   (kept out of git; `*.tfvars` in this directory is gitignored too), and export
+   `TF_VAR_aws_stack_bucket_names` (see "`terraform/aws` management role" below).
+2. `terraform init`, then `terraform plan` and read it (48 resources: 46 state
+   resources plus the 2 `terraform-aws-s3-manage` role/policy resources; if the
    OIDC provider exists, import it first and re-plan), then `terraform apply`.
    Local backend.
 3. **Capture the values while the local backend is still active**, because
@@ -104,11 +106,37 @@ In the stack's workflow:
   change, 0 to destroy` (CODE-144).
 - Runners: outbound 443 to GitHub's OIDC issuer, regional STS, S3 and KMS; sane
   clock (NTP), or STS rejects the token.
-- **`terraform/aws` special case:** its provider uses a static IAM user key from
-  1Password. `configure-aws-credentials` also exports `AWS_SESSION_TOKEN`, which
-  the provider would pair with that static key and fail. Authenticate that
-  stack's provider via OIDC too (or isolate the two credential sets) and make
-  sure the IAM user behind the old key has no access to this bucket, key or IAM.
+- **`terraform/aws` management role (`aws_manage_role.tf`):** `terraform/aws`
+  must not pair a static IAM user key with `configure-aws-credentials`'s
+  `AWS_SESSION_TOKEN` (and the old static key was exposed in HCP state). Instead,
+  this stack provisions a dedicated, hand-applied OIDC role
+  `terraform-aws-s3-manage` (trusting only `terraform-aws.yml` via
+  `local.trusted_subjects["aws"]`, enforced by a `precondition`) with minimal
+  bucket-level read actions plus `s3:PutBucketVersioning` on the three managed
+  buckets (an unordered set, so versioning write covers all three), and explicit
+  `Deny` statements on destructive bucket/object actions, the state bucket, and
+  the state KMS key. Keep `terraform-state-aws` and `terraform-aws-s3-manage`
+  mutually exclusive so any credential miswiring fails closed.
+
+  To apply this role after merging (with `$STATE_BUCKET` and `$KMS_ARN` from
+  Bootstrap step 3, and `AWS_AGE_KEY_FILE` set to the age key file that
+  currently decrypts `terraform/aws/secrets.sops.yaml`, e.g. under
+  `~/.sops-rekey`):
+  ```sh
+  cd terraform/state-bootstrap
+  export TF_VAR_state_bucket_name="$STATE_BUCKET"
+  # Read the three bucket names locally from terraform/aws/secrets.sops.yaml (never printed or committed):
+  export TF_VAR_aws_stack_bucket_names="$(SOPS_AGE_KEY_FILE="$AWS_AGE_KEY_FILE" sops -d --output-type json ../aws/secrets.sops.yaml \
+    | python3 -c 'import json,sys; print(json.dumps(sorted(json.load(sys.stdin)["buckets"].values())))')"
+  terraform init -backend-config="bucket=$STATE_BUCKET" -backend-config="kms_key_id=$KMS_ARN"
+  terraform plan    # gate: 2 to add, 0 to change, 0 to destroy
+  terraform apply
+  terraform output -raw aws_manage_role_arn \
+    | gh secret set TF_AWS_MANAGE_ROLE --env terraform-prod --repo dark-vex/infra-cd
+  unset TF_VAR_aws_stack_bucket_names
+  ```
+  Ensure the IAM user behind the old static key is deactivated/deleted (CODE-137)
+  and has no access to this bucket, key or IAM.
 
 ## Per-stack trust (do this before real use)
 
