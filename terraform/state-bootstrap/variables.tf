@@ -47,7 +47,26 @@ variable "stack_workflow_files" {
     would match nothing and lock CI out.
   EOT
   type        = map(list(string))
-  default     = {}
+  default = {
+    auth0                   = ["terraform-auth0.yml"]
+    authentik               = ["terraform-authentik.yml"]
+    aws                     = ["terraform-aws.yml"]
+    backblaze               = ["terraform-backblaze.yml"]
+    cloudflare-tunnel       = ["terraform-cloudflare-tunnel.yml"]
+    dns                     = ["terraform-dns.yml"]
+    grafana                 = ["terraform-grafana.yml", "terraform-grafana-drift.yml"]
+    hetzner                 = ["terraform.yml"]
+    hostbrr                 = ["terraform-hostbrr.yml"]
+    netbox                  = ["terraform-netbox.yml"]
+    oci-ams-vpn             = ["terraform-oci.yml"]
+    oci-k8s-armchair        = ["terraform-oci.yml"]
+    oci-teleport            = ["terraform-oci.yml"]
+    oci-test-vpn            = ["terraform-oci.yml"]
+    portainer               = ["terraform-portainer.yml"]
+    proxmox-ec200           = ["terraform-mxp.yml"]
+    proxmox-gozzi-hpelvisor = ["terraform-bio.yml"]
+    proxmox-rabbit          = ["terraform-psp.yml"]
+  }
 
   validation {
     condition     = alltrue([for k in keys(var.stack_workflow_files) : contains(var.stack_names, k)])
