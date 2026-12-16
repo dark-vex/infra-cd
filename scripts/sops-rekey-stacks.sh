@@ -31,7 +31,7 @@ row() {
     oci-ams-vpn) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/oci/ams_vpn/secrets\.sops\.yaml$' terraform/oci/ams_vpn/secrets.sops.yaml SOPS_AGE_KEY_OCI_AMS_VPN terraform-oci.yml hcp ;;
     oci-test-vpn) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/oci/test_vpn/secrets\.sops\.yaml$' terraform/oci/test_vpn/secrets.sops.yaml SOPS_AGE_KEY_OCI_TEST_VPN terraform-oci.yml hcp ;;
     portainer) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/portainer/secrets\.sops\.yaml$' terraform/portainer/secrets.sops.yaml SOPS_AGE_KEY_PORTAINER terraform-portainer.yml hcp ;;
-    psp) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/proxmox/rabbit/secrets\.sops\.yaml$' terraform/proxmox/rabbit/secrets.sops.yaml SOPS_AGE_KEY_PSP terraform-psp.yml hcp ;;
+    psp) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/proxmox/rabbit/secrets\.sops\.yaml$' terraform/proxmox/rabbit/secrets.sops.yaml SOPS_AGE_KEY_PSP terraform-psp.yml s3 ;;
     *) return 1 ;;
   esac
 }
