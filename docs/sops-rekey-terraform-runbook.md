@@ -39,7 +39,7 @@ to `.sops.yaml`, the tracked files, the workflows and the backends.
 | `authentik` | `terraform/authentik` | `SOPS_AGE_KEY_AUTHENTIK` | `terraform-authentik` | **S3** | **active** | **CI plan** |
 | `cloudflare-tunnel` | `terraform/cloudflare-tunnel` | `SOPS_AGE_KEY_CLOUDFLARE_TUNNEL` | `terraform-cloudflare-tunnel` | **S3** | **active** | **CI plan** |
 | `dns` | `terraform/DNS` | `SOPS_AGE_KEY_DNS` | `terraform-dns` | **S3** | **active** | **CI plan** |
-| `portainer` | `terraform/portainer` | `SOPS_AGE_KEY_PORTAINER` | `terraform-portainer` | HCP | disabled | offline |
+| `portainer` | `terraform/portainer` | `SOPS_AGE_KEY_PORTAINER` | `terraform-portainer` | **S3** | **active** | **CI plan** |
 | `oci-ams-vpn` | `terraform/oci/ams_vpn` | `SOPS_AGE_KEY_OCI_AMS_VPN` | `terraform-oci` | HCP | disabled | offline |
 | `oci-test-vpn` | `terraform/oci/test_vpn` | `SOPS_AGE_KEY_OCI_TEST_VPN` | `terraform-oci` | HCP | disabled | offline |
 | `bio` | `terraform/proxmox/gozzi-hpelvisor` | `SOPS_AGE_KEY_BIO` | `terraform-bio` (runner `LGU`) | **S3** | **active** | **CI plan** |

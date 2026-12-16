@@ -15,8 +15,13 @@ on:
       - '.github/workflows/terraform-portainer.yml'
 
 permissions:
+  id-token: write
   contents: read
   pull-requests: write
+
+concurrency:
+  group: terraform-portainer
+  cancel-in-progress: false
 
 jobs:
   terraform-portainer:
@@ -35,7 +40,13 @@ jobs:
       - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4
         with:
           terraform_version: 1.17.3
-          cli_config_credentials_token: ${{ secrets.TF_API_TOKEN }}
+
+      - name: Assume the state role (OIDC)
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ secrets.TF_STATE_ROLE_PORTAINER }}
+          aws-region: eu-south-1
+          role-duration-seconds: 7200
 
       - name: Terraform fmt
         id: fmt
@@ -44,7 +55,10 @@ jobs:
 
       - name: Terraform Init
         id: init
-        run: terraform init
+        run: terraform init -backend-config="bucket=$STATE_BUCKET" -backend-config="kms_key_id=$STATE_KMS_KEY_ARN"
+        env:
+          STATE_BUCKET: '${{ secrets.TF_STATE_BUCKET }}'
+          STATE_KMS_KEY_ARN: '${{ secrets.TF_STATE_KMS_KEY_ARN }}'
 
       - name: Terraform Validate
         id: validate
@@ -67,7 +81,7 @@ jobs:
         id: plan
         run: |
           set +e
-          terraform plan -no-color -input=false \
+          terraform plan -no-color -input=false -lock-timeout=5m \
             -var 'onepassword_token=${{ secrets.OP_TOKEN }}' \
             -var 'onepassword_endpoint=${{ secrets.OP_ENDPOINT }}' \
             > plan.log 2>&1
@@ -158,7 +172,7 @@ jobs:
       - name: Terraform Apply
         run: |
           set +e
-          terraform apply -no-color -auto-approve \
+          terraform apply -no-color -auto-approve -lock-timeout=5m \
             -var 'onepassword_token=${{ secrets.OP_TOKEN }}' \
             -var 'onepassword_endpoint=${{ secrets.OP_ENDPOINT }}' \
             > apply.log 2>&1
@@ -180,7 +194,7 @@ jobs:
         run: |
           drift_check() {
             set +e
-            terraform plan -no-color -input=false -detailed-exitcode \
+            terraform plan -no-color -input=false -detailed-exitcode -lock-timeout=5m \
               -var 'onepassword_token=${{ secrets.OP_TOKEN }}' \
               -var 'onepassword_endpoint=${{ secrets.OP_ENDPOINT }}' \
               -out=drift.tfplan \
