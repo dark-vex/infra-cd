@@ -55,15 +55,21 @@ jobs:
           STATE_BUCKET: ${{ secrets.TF_STATE_BUCKET }}
           STACK: ${{ inputs.stack }}
         run: |
+          # curl with SigV4 instead of the aws CLI: the runners do not have it and
+          # the Terraform S3 backend does not need it either.
           own="$(echo "$STACK" | tr 'A-Z_' 'a-z-')"
           other=netbox
           [ "$own" != "$other" ] || other=proxmox-rabbit
-          code() { # print only the HTTP status of a HeadObject on a key that does not exist
-            out="$(aws s3api head-object --bucket "$STATE_BUCKET" --key "$1" 2>&1 || true)"
-            echo "$out" | grep -o '(40[0-9])' | head -1 | tr -d '()' || true
+          code() { # HTTP status of a HeadObject on a key that does not exist
+            curl -s -o /dev/null -w '%{http_code}' -I \
+              --aws-sigv4 "aws:amz:eu-south-1:s3" \
+              --user "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" \
+              -H "x-amz-security-token: $AWS_SESSION_TOKEN" \
+              -H "x-amz-content-sha256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" \
+              "https://$STATE_BUCKET.s3.eu-south-1.amazonaws.com/stacks/$1/oidc-debug-probe" || true
           }
-          own_code="$(code "stacks/$own/oidc-debug-probe")"
-          other_code="$(code "stacks/$other/oidc-debug-probe")"
+          own_code="$(code "$own")"
+          other_code="$(code "$other")"
           echo "own prefix: HTTP ${own_code:-none} (404 means the role may read there)"
           echo "other prefix: HTTP ${other_code:-none} (403 means the role may not)"
           [ "$own_code" = 404 ] && [ "$other_code" = 403 ]
