@@ -38,7 +38,7 @@ to `.sops.yaml`, the tracked files, the workflows and the backends.
 | `auth0` | `terraform/auth0` | `SOPS_AGE_KEY_AUTH0` | `terraform-auth0` | HCP | disabled | offline |
 | `authentik` | `terraform/authentik` | `SOPS_AGE_KEY_AUTHENTIK` | `terraform-authentik` | HCP | disabled | offline |
 | `cloudflare-tunnel` | `terraform/cloudflare-tunnel` | `SOPS_AGE_KEY_CLOUDFLARE_TUNNEL` | `terraform-cloudflare-tunnel` | **S3** | **active** | **CI plan** |
-| `dns` | `terraform/DNS` | `SOPS_AGE_KEY_DNS` | `terraform-dns` | HCP | disabled | offline |
+| `dns` | `terraform/DNS` | `SOPS_AGE_KEY_DNS` | `terraform-dns` | **S3** | **active** | **CI plan** |
 | `portainer` | `terraform/portainer` | `SOPS_AGE_KEY_PORTAINER` | `terraform-portainer` | HCP | disabled | offline |
 | `oci-ams-vpn` | `terraform/oci/ams_vpn` | `SOPS_AGE_KEY_OCI_AMS_VPN` | `terraform-oci` | HCP | disabled | offline |
 | `oci-test-vpn` | `terraform/oci/test_vpn` | `SOPS_AGE_KEY_OCI_TEST_VPN` | `terraform-oci` | HCP | disabled | offline |
