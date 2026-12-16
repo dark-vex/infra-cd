@@ -492,60 +492,6 @@ module "rabbit_docker_vm" {
 
   tags = ["automation", "vm"]
 }
-
-module "rabbit_runner_vm" {
-  source = "github.com/dark-vex/terraform-proxmox-vm?ref=ea5d8f8c164aded71538a45ab978f574bbbbe5b4" # v1.3.0
-  providers = {
-    proxmox = proxmox.rabbit
-  }
-
-  name        = local.rabbit_secrets.vm.runner
-  vmid        = 5000
-  node_name   = "rabbit-01-psp"
-  description = local.rabbit_secrets.vm.runner
-
-  cpu_cores   = 6
-  cpu_sockets = 2
-  cpu_type    = "host"
-  memory      = 12288
-
-  disks = {
-    boot = {
-      datastore_id = "data-ssd"
-      interface    = "scsi0"
-      size         = 200
-      ssd          = false
-      discard      = "ignore"
-    }
-  }
-
-  network_devices = {
-    net0 = { bridge = "vmbr1", mac_address = "86:23:03:E6:DA:18" }
-  }
-
-  ip_config = {
-    ipv4_address = "10.10.20.21/24"
-    ipv4_gateway = "10.10.20.1"
-  }
-
-  cloud_init_dns = {
-    servers = ["10.10.20.1"]
-  }
-
-  cloud_init_datastore_id = "data-ssd"
-  cloud_init_user         = "daniele"
-
-  ssh_keys = [
-    local.ssh_public_key,
-    local.ssh_public_key_new
-  ]
-
-  started       = true
-  start_on_boot = true
-
-  tags = ["github"]
-}
-
 module "rabbit_k3s_vm" {
   source = "github.com/dark-vex/terraform-proxmox-vm?ref=ea5d8f8c164aded71538a45ab978f574bbbbe5b4" # v1.3.0
   providers = {
@@ -743,4 +689,14 @@ module "rabbit_k3s_mitm_vm" {
   start_on_boot = false
 
   tags = ["automation", "vm", "kubernetes"]
+}
+
+# The old self-hosted runner (VM 5000) was deleted by hand when the replacement runners
+# (terraform/proxmox/runners) took over (CODE-135). Forget it in the state; never destroy.
+removed {
+  from = module.rabbit_runner_vm
+
+  lifecycle {
+    destroy = false
+  }
 }
