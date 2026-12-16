@@ -94,7 +94,7 @@ creation_rules:
 
   # Terraform OCI test-vpn — instance display_name
   - path_regex: terraform/oci/test_vpn/secrets\.sops\.yaml$
-    age: age1uh45nvz5ctxpmrthps3k2lskaljlpgwsdfjxt30qs7r83pdt3cfqjsfdcn,age12ufmxgwl4l4wzt6va53z8kkyettr52qj840n0kj5ckaav3jvvc9qrtq5pt
+    age: age12ufmxgwl4l4wzt6va53z8kkyettr52qj840n0kj5ckaav3jvvc9qrtq5pt
 
   # Terraform OCI ams-vpn (CODE-15) — instance display_name
   - path_regex: terraform/oci/ams_vpn/secrets\.sops\.yaml$
