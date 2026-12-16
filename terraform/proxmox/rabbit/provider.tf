@@ -22,3 +22,5 @@ provider "proxmox" {
     password = data.onepassword_item.rabbit_01_psp.password
   }
 }
+
+# canary
