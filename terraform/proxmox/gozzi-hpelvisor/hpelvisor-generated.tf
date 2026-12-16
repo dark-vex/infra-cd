@@ -105,54 +105,6 @@ module "hpelvisor_dolibarr_test_bioadventures_eu_lxc" {
   tags = ["automation", "lxc"]
 }
 
-module "hpelvisor_gen8_runner_vm" {
-  source = "github.com/dark-vex/terraform-proxmox-vm?ref=ea5d8f8c164aded71538a45ab978f574bbbbe5b4" # v1.3.0
-  providers = {
-    proxmox = proxmox.hpelvisor
-  }
-
-  name        = local.gozzi_hpelvisor_secrets.hpelvisor.vm.gen8_runner
-  vmid        = 3000
-  node_name   = "hpelvisor"
-  description = local.gozzi_hpelvisor_secrets.hpelvisor.vm.gen8_runner
-
-  cpu_cores   = 8
-  cpu_sockets = 2
-  cpu_type    = "host"
-  memory      = 16400
-
-  disks = {
-    boot = {
-      datastore_id = "data-hdd"
-      interface    = "scsi0"
-      size         = 245
-      ssd          = false
-      discard      = "ignore"
-    }
-  }
-
-  network_devices = {
-    net0 = { bridge = "vmbr5", mac_address = "BC:24:11:D7:3C:0E" }
-  }
-
-  cloud_init_datastore_id = "data-hdd"
-
-  ip_config = {
-    ipv4_address = "dhcp"
-    ipv6_address = "dhcp"
-  }
-
-  ssh_keys = [
-    local.ssh_public_key,
-    local.ssh_public_key_new
-  ]
-
-  started       = true
-  start_on_boot = true
-
-  tags = ["runner"]
-}
-
 module "hpelvisor_sensor_debian12_vm" {
   source = "github.com/dark-vex/terraform-proxmox-vm?ref=ea5d8f8c164aded71538a45ab978f574bbbbe5b4" # v1.3.0
   providers = {
@@ -486,5 +438,15 @@ removed {
 
   lifecycle {
     destroy = true
+  }
+}
+
+# The old self-hosted runner (VM 3000) was deleted by hand when the replacement runners
+# (terraform/proxmox/runners) took over (CODE-135). Forget it in the state; never destroy.
+removed {
+  from = module.hpelvisor_gen8_runner_vm
+
+  lifecycle {
+    destroy = false
   }
 }

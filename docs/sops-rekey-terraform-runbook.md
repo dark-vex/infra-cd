@@ -42,8 +42,8 @@ to `.sops.yaml`, the tracked files, the workflows and the backends.
 | `portainer` | `terraform/portainer` | `SOPS_AGE_KEY_PORTAINER` | `terraform-portainer` | HCP | disabled | offline |
 | `oci-ams-vpn` | `terraform/oci/ams_vpn` | `SOPS_AGE_KEY_OCI_AMS_VPN` | `terraform-oci` | HCP | disabled | offline |
 | `oci-test-vpn` | `terraform/oci/test_vpn` | `SOPS_AGE_KEY_OCI_TEST_VPN` | `terraform-oci` | HCP | disabled | offline |
-| `bio` | `terraform/proxmox/gozzi-hpelvisor` | `SOPS_AGE_KEY_BIO` | `terraform-bio` (runner `LGU`) | HCP | disabled | offline |
-| `psp` | `terraform/proxmox/rabbit` | `SOPS_AGE_KEY_PSP` | `terraform-psp` | HCP | disabled | offline |
+| `bio` | `terraform/proxmox/gozzi-hpelvisor` | `SOPS_AGE_KEY_BIO` | `terraform-bio` (runner `LGU`) | **S3** | **active** | **CI plan** |
+| `psp` | `terraform/proxmox/rabbit` | `SOPS_AGE_KEY_PSP` | `terraform-psp` | **S3** | **active** | **CI plan** |
 | `ec200` | `terraform/proxmox/ec200` | `SOPS_AGE_KEY_EC200` | `terraform-mxp` (runner label `mxp`, none exists) | HCP | disabled | offline; the file is only `lxc: {}` |
 
 Not in scope: `terraform-grafana`, `terraform-grafana-drift`, `terraform-hostbrr` and the generic
