@@ -19,8 +19,8 @@ set -euo pipefail
 
 row() {
   case "$1" in
-    auth0) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/auth0/secrets\.sops\.yaml$' terraform/auth0/secrets.sops.yaml SOPS_AGE_KEY_AUTH0 terraform-auth0.yml hcp ;;
-    authentik) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/authentik/secrets\.sops\.yaml$' terraform/authentik/secrets.sops.yaml SOPS_AGE_KEY_AUTHENTIK terraform-authentik.yml hcp ;;
+    auth0) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/auth0/secrets\.sops\.yaml$' terraform/auth0/secrets.sops.yaml SOPS_AGE_KEY_AUTH0 terraform-auth0.yml s3 ;;
+    authentik) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/authentik/secrets\.sops\.yaml$' terraform/authentik/secrets.sops.yaml SOPS_AGE_KEY_AUTHENTIK terraform-authentik.yml s3 ;;
     aws) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/aws/secrets\.sops\.yaml$' terraform/aws/secrets.sops.yaml SOPS_AGE_KEY_AWS terraform-aws.yml hcp ;;
     backblaze) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/backblaze/secrets\.sops\.yaml$' terraform/backblaze/secrets.sops.yaml SOPS_AGE_KEY_BACKBLAZE terraform-backblaze.yml hcp ;;
     bio) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/proxmox/gozzi-hpelvisor/secrets\.sops\.yaml$' terraform/proxmox/gozzi-hpelvisor/secrets.sops.yaml SOPS_AGE_KEY_BIO terraform-bio.yml s3 ;;
