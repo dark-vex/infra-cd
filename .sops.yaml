@@ -86,7 +86,7 @@ creation_rules:
 
   # Terraform Proxmox Gozzi/Hpelvisor (BIO) — VM/LXC hostnames
   - path_regex: terraform/proxmox/gozzi-hpelvisor/secrets\.sops\.yaml$
-    age: age1macxjcxh0u58kwran0nap5sqlzja8f4wh6ud5d3uqcvkvzkae9wsldk0js
+    age: age1macxjcxh0u58kwran0nap5sqlzja8f4wh6ud5d3uqcvkvzkae9wsldk0js,age1ru88hxkjcnmne9xf8vsk3ntjreu9yrkzarvhh3396c0sksamr98q6wh96v
 
   # Terraform Proxmox EC200 (MXP) — LXC hostnames
   - path_regex: terraform/proxmox/ec200/secrets\.sops\.yaml$
