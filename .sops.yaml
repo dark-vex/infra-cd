@@ -50,7 +50,7 @@ creation_rules:
 
   # Terraform DNS — Cloudflare zone IDs and DNS record definitions
   - path_regex: terraform/DNS/secrets\.sops\.yaml$
-    age: age1gk3jk7r6hvvq4mef56zs2tq94y8dgpde75m7af9hd9mecjx0hvasd4ele5,age1y7u6k8u56hap0c3g3arya5rh5nnk5jf4hxm58ld77avd4nqs8pjqc9hntu
+    age: age1y7u6k8u56hap0c3g3arya5rh5nnk5jf4hxm58ld77avd4nqs8pjqc9hntu
 
   # Terraform NetBox — IP addresses and prefixes for on-prem inventory
   - path_regex: terraform/netbox/secrets\.sops\.yaml$
