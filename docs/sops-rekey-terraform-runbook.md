@@ -33,7 +33,7 @@ to `.sops.yaml`, the tracked files, the workflows and the backends.
 | Stack | File | GitHub secret | Workflow | Backend | Workflow state | Proof now |
 |---|---|---|---|---|---|---|
 | `netbox` | `terraform/netbox` | `SOPS_AGE_KEY_NETBOX` | `terraform-netbox` | **S3** | **active** | **CI plan** |
-| `aws` | `terraform/aws` | `SOPS_AGE_KEY_AWS` | `terraform-aws` | HCP | disabled | offline |
+| `aws` | `terraform/aws` | `SOPS_AGE_KEY_AWS` | `terraform-aws` | **S3** | **active** | **CI plan** |
 | `backblaze` | `terraform/backblaze` | `SOPS_AGE_KEY_BACKBLAZE` (the workflow reads the AWS one today) | `terraform-backblaze` | **S3** | **active** | **CI plan** |
 | `auth0` | `terraform/auth0` | `SOPS_AGE_KEY_AUTH0` | `terraform-auth0` | **S3** | **active** | **CI plan** |
 | `authentik` | `terraform/authentik` | `SOPS_AGE_KEY_AUTHENTIK` | `terraform-authentik` | **S3** | **active** | **CI plan** |
