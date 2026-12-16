@@ -110,7 +110,7 @@ creation_rules:
   # stacks" convention below, made so this stack didn't need a new secret
   # provisioned before it could work.
   - path_regex: terraform/backblaze/secrets\.sops\.yaml$
-    age: age1jndfvpfvsccn69e0lrg5c6e7nc48z7vwppqe9dre8p520y45le2skmu46g,age1h5umq4llg2qa306s6j3wcqx5swl2ljcxhr3mpj226lahfuqm5pls0h2q05
+    age: age1h5umq4llg2qa306s6j3wcqx5swl2ljcxhr3mpj226lahfuqm5pls0h2q05
 
   # Terraform Auth0 — staged import of the existing live tenant; FQDN-bearing
   # fields only (callbacks/logout/origin/redirect URLs, custom domain) - see
