@@ -125,3 +125,17 @@ variable "kms_deletion_window_days" {
   type        = number
   default     = 30
 }
+
+variable "aws_stack_bucket_names" {
+  description = "Names of the three S3 buckets managed by terraform/aws. Deliberately has no default and is never committed; pass via TF_VAR_aws_stack_bucket_names from the owner's shell."
+  type        = set(string)
+  sensitive   = true
+
+  validation {
+    condition = (
+      length(var.aws_stack_bucket_names) == 3
+      && alltrue([for n in var.aws_stack_bucket_names : length(trimspace(n)) > 0 && can(regex("^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", n))])
+    )
+    error_message = "aws_stack_bucket_names must contain exactly 3 valid non-empty S3 bucket names."
+  }
+}
