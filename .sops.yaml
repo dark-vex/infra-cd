@@ -121,7 +121,7 @@ creation_rules:
   # Terraform Portainer — non-secret URLs/FQDNs of managed objects (registry
   # URLs, environment addresses, OAuth/LDAP endpoints)
   - path_regex: terraform/portainer/secrets\.sops\.yaml$
-    age: age167lm83xsaft00em3drlrsf0d2xe4qvsza9kwlas080lvm5peeexs5zh282
+    age: age167lm83xsaft00em3drlrsf0d2xe4qvsza9kwlas080lvm5peeexs5zh282,age1mc8y3s6qylhcyzwwdphjdwu2j0l5v2ekk23zfv7xra2a8yxd3dsqzclaxv
 
   # Terraform Authentik - FQDN-bearing provider attributes (OAuth2 redirect URIs,
   # SAML ACS URL) - see terraform/CLAUDE.md's "Secrets provider by stack" entry
