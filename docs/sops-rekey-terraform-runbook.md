@@ -35,7 +35,7 @@ to `.sops.yaml`, the tracked files, the workflows and the backends.
 | `netbox` | `terraform/netbox` | `SOPS_AGE_KEY_NETBOX` | `terraform-netbox` | **S3** | **active** | **CI plan** |
 | `aws` | `terraform/aws` | `SOPS_AGE_KEY_AWS` | `terraform-aws` | HCP | disabled | offline |
 | `backblaze` | `terraform/backblaze` | `SOPS_AGE_KEY_BACKBLAZE` (the workflow reads the AWS one today) | `terraform-backblaze` | HCP | disabled | offline |
-| `auth0` | `terraform/auth0` | `SOPS_AGE_KEY_AUTH0` | `terraform-auth0` | HCP | disabled | offline |
+| `auth0` | `terraform/auth0` | `SOPS_AGE_KEY_AUTH0` | `terraform-auth0` | **S3** | **active** | **CI plan** |
 | `authentik` | `terraform/authentik` | `SOPS_AGE_KEY_AUTHENTIK` | `terraform-authentik` | HCP | disabled | offline |
 | `cloudflare-tunnel` | `terraform/cloudflare-tunnel` | `SOPS_AGE_KEY_CLOUDFLARE_TUNNEL` | `terraform-cloudflare-tunnel` | **S3** | **active** | **CI plan** |
 | `dns` | `terraform/DNS` | `SOPS_AGE_KEY_DNS` | `terraform-dns` | **S3** | **active** | **CI plan** |
