@@ -94,11 +94,11 @@ creation_rules:
 
   # Terraform OCI test-vpn — instance display_name
   - path_regex: terraform/oci/test_vpn/secrets\.sops\.yaml$
-    age: age1uh45nvz5ctxpmrthps3k2lskaljlpgwsdfjxt30qs7r83pdt3cfqjsfdcn
+    age: age1uh45nvz5ctxpmrthps3k2lskaljlpgwsdfjxt30qs7r83pdt3cfqjsfdcn,age12ufmxgwl4l4wzt6va53z8kkyettr52qj840n0kj5ckaav3jvvc9qrtq5pt
 
   # Terraform OCI ams-vpn (CODE-15) — instance display_name
   - path_regex: terraform/oci/ams_vpn/secrets\.sops\.yaml$
-    age: age13adtcqgefuc6cy5e4hfl622gy8tr2q8hkm0klg0hdm2y4g2awe8qpeyv3a
+    age: age13adtcqgefuc6cy5e4hfl622gy8tr2q8hkm0klg0hdm2y4g2awe8qpeyv3a,age1tec8kt4g8n4pg2rc86u2d0cw30zyrj9jtfe3nc6c5zlm9q4ypfms4e4jw9
 
   # Terraform AWS (CODE-20, draft) — S3 bucket names
   - path_regex: terraform/aws/secrets\.sops\.yaml$
