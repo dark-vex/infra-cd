@@ -126,6 +126,15 @@ environment can assume any stack's role. Narrow it to workflow files:
    do it after step 2. The four OCI stacks share `terraform-oci.yml` and stay
    mutually reachable until that file is split.
 
+Status (2026-12-16): the repo's OIDC subject template includes `job_workflow_ref`
+(steps 1 and 2 done and confirmed with `oidc-state-debug.yml`), and
+`stack_workflow_files` defaults to the workflow files of all 18 stacks, so a
+role trusts only its own workflow files (`environment:terraform-prod` plus
+`job_workflow_ref`). The trust does not pin the ref (`@*`): a job from any
+branch of this repository that runs in `terraform-prod` still needs the
+environment's reviewer approval. A new stack or a renamed workflow must be
+added to the map before its first run, or its job cannot assume the role.
+
 ## Operations
 
 - **Stuck lock** (runner crashed mid-apply): confirm no job is running, then
