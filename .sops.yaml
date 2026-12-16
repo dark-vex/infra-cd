@@ -116,7 +116,7 @@ creation_rules:
   # fields only (callbacks/logout/origin/redirect URLs, custom domain) - see
   # terraform/CLAUDE.md's "Secrets provider by stack" entry for terraform/auth0/
   - path_regex: terraform/auth0/secrets\.sops\.yaml$
-    age: age1c67gq7zp29eu8ng3md42vz88qwx226e0p7q33fr8nphcd6aje4yqqyy7qh
+    age: age1c67gq7zp29eu8ng3md42vz88qwx226e0p7q33fr8nphcd6aje4yqqyy7qh,age1yh7xdzjgjd9l20pqpcvrep5ztsnt5yh5ltmzg4jexvhf5msywp3qev2e2u
 
   # Terraform Portainer — non-secret URLs/FQDNs of managed objects (registry
   # URLs, environment addresses, OAuth/LDAP endpoints)
