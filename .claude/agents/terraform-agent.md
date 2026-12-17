@@ -37,7 +37,6 @@ docker compose exec terraform-agent sh -c "cd /workspace/terraform/hetzner && tf
 
 All Terraform environments are mounted read-only at `/workspace/terraform/`:
 - `/workspace/terraform/DNS/`              — Cloudflare DNS records
-- `/workspace/terraform/ec200/`            — Legacy standalone ec200 (pre-module)
 - `/workspace/terraform/hetzner/`          — Hetzner Cloud mail server
 - `/workspace/terraform/modules/`          — Reusable modules
   - `proxmox-vm/`       — Proxmox VM module
@@ -47,7 +46,6 @@ All Terraform environments are mounted read-only at `/workspace/terraform/`:
 - `/workspace/terraform/netbird/`          — Netbird VPN (networks, groups, policies)
 - `/workspace/terraform/oci/`              — Oracle Cloud Infrastructure (two accounts)
 - `/workspace/terraform/proxmox/`          — Proxmox hosts (one workspace each)
-  - `ec200/`             — EC200 (MXP)
   - `gozzi-hpelvisor/`   — Gozzi-01 BIO + hpelvisor
   - `rabbit/`            — Rabbit-01 PSP
 - `/workspace/terraform/tailscale/`        — Tailscale VPN (ACLs, DNS, auth keys)
