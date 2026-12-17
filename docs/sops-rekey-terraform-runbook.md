@@ -1,7 +1,7 @@
 # SOPS age re-key runbook: Terraform stacks (CODE-139)
 
 The companion of `docs/sops-rekey-runbook.md` (read it first: the idea, the hygiene rules, phase A and
-phase B, why `sops rotate` and not `updatekeys`, the rollback logic). This one covers the 13 Terraform
+phase B, why `sops rotate` and not `updatekeys`, the rollback logic). This one covers the 12 Terraform
 stacks that carry a `secrets.sops.yaml`, and only what is different for them. Everything that touches a
 private key is done by the owner on the owner's machine; nobody else sees a private key.
 
@@ -10,10 +10,10 @@ private key is done by the owner on the owner's machine; nobody else sees a priv
 1. **Decryption is the Terraform provider, in a plan.** The `carlpett/sops` provider reads the file at plan
    time with `SOPS_AGE_KEY` from the GitHub secret named in the table. There is no `sops` CLI in CI. A
    re-key changes ciphertext only, so a good stack plan is **"No changes"**.
-2. **Only one stack can run in CI today.** After the HCP Terraform incident, 15 of the 16 Terraform
-   workflows were **disabled** (`disabled_manually`); only `terraform-netbox.yml` is active, and `netbox` is
-   the only stack on a working backend (S3). The other twelve stacks are on the suspended HCP backend. So
-   the "a plan proves the re-key" evidence exists for `netbox` only. See "Where each stack stands".
+2. **All twelve remaining SOPS stacks now run on S3.** Originally after the HCP Terraform incident,
+   workflows were disabled (`disabled_manually`) while stacks migrated one by one to S3 (CODE-143/144);
+   `ec200` was removed instead of migrated (the disabled-stack / offline-proof branches below remain for
+   reference). See "Where each stack stands".
 3. **The secrets move into the environment `terraform-prod`.** Every job of every stack workflow already
    runs in it (a test checks this), so no workflow edit is needed: an environment secret overrides the
    repository secret of the same name. Setting it there and deleting the repository copy is part of each
@@ -21,7 +21,7 @@ private key is done by the owner on the owner's machine; nobody else sees a priv
 4. **Every plan and apply of an active workflow waits for your approval click** (required reviewer of
    `terraform-prod`): two clicks per phase for `netbox` (the PR plan, then the apply after the merge, which
    finds no changes). **Never approve a `terraform-prod` deployment for a job that cannot get past
-   `init`**: it hands the environment's secrets to a runner for nothing (the `mxp` runner does not exist).
+   `init`**: it hands the environment's secrets to a runner for nothing.
 5. **`aws` and `backblaze` share one key today** (`terraform-backblaze.yml` reads `SOPS_AGE_KEY_AWS`,
    against the convention of one key per stack). They are re-keyed together and split.
 
@@ -44,7 +44,6 @@ to `.sops.yaml`, the tracked files, the workflows and the backends.
 | `oci-test-vpn` | `terraform/oci/test_vpn` | `SOPS_AGE_KEY_OCI_TEST_VPN` | `terraform-oci` | **S3** | **active** | **CI plan** |
 | `bio` | `terraform/proxmox/gozzi-hpelvisor` | `SOPS_AGE_KEY_BIO` | `terraform-bio` (runner `LGU`) | **S3** | **active** | **CI plan** |
 | `psp` | `terraform/proxmox/rabbit` | `SOPS_AGE_KEY_PSP` | `terraform-psp` | **S3** | **active** | **CI plan** |
-| `ec200` | `terraform/proxmox/ec200` | `SOPS_AGE_KEY_EC200` | `terraform-mxp` (runner label `mxp`, none exists) | HCP | disabled | offline; the file is only `lxc: {}` |
 
 Not in scope: `terraform-grafana`, `terraform-grafana-drift`, `terraform-hostbrr` and the generic
 `terraform.yml` read no SOPS file.
@@ -56,7 +55,7 @@ stop being the ones in use.
 ## Which order, and what "offline proof" means
 
 - **Wave 0, now: `netbox`.** It has the full CI proof and is the canary for this whole procedure.
-- **The other twelve: re-key each one in the same sitting in which it moves to the new backend** (CODE-144),
+- **The other eleven: re-key each one in the same sitting in which it moves to the new backend** (CODE-144),
   when its workflow is **re-enabled for its migration PR**. Re-enabling also re-arms the push apply on `main`,
   so the first run after it must be the PR plan (the import plan, "N to import, 0 to change") and you merge only
   after reading it. Then its plan works again and proves the new key.
@@ -230,14 +229,6 @@ secret. Do both stacks in the same PRs.
 8. Step 6a with `STEMS=(aws)`: the one old key, once, after **both** stacks are done. The retirement refuses
    while any rule still lists it. Delete **both** copies of the old key file, `$K/aws-old.txt` and
    `$K/backblaze-old.txt`.
-
-## `ec200`
-
-Its file is only `lxc: {}` and its workflow wants a runner labelled `mxp` that no longer exists (the MXP site
-was decommissioned, CODE-91), so nothing ever decrypts it in CI and approving its deployment would queue
-forever. Decide separately whether the stack and its secret should be **removed** (then delete its rule and
-file and retire its key, which is cheaper and safer than re-keying an empty file); otherwise re-key it
-offline like the others.
 
 ## Rollback
 
