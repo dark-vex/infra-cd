@@ -63,7 +63,6 @@ variable "stack_workflow_files" {
     oci-teleport            = ["terraform-oci.yml"]
     oci-test-vpn            = ["terraform-oci.yml"]
     portainer               = ["terraform-portainer.yml"]
-    proxmox-ec200           = ["terraform-mxp.yml"]
     proxmox-gozzi-hpelvisor = ["terraform-bio.yml"]
     proxmox-rabbit          = ["terraform-psp.yml"]
   }
@@ -99,7 +98,6 @@ variable "stack_names" {
     "oci-teleport",
     "oci-test-vpn",
     "portainer",
-    "proxmox-ec200",
     "proxmox-gozzi-hpelvisor",
     "proxmox-rabbit",
   ]
