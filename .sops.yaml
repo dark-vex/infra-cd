@@ -6,6 +6,7 @@ creation_rules:
   # k8s-vms-daniele cluster — replace with actual age public key after `age-keygen`
   - path_regex: clusters/k8s-vms-daniele/vars/.*\.sops\.yaml$
     age: age10zqzjdvku9q2qpq34pqjvss9jarc86wyqxe07x6f0qd8c2w9tvss03awl3
+    encrypted_regex: ^(data|stringData)$
 
   # k3s-rabbit cluster — replace with actual age public key after `age-keygen`
   - path_regex: clusters/k3s-rabbit/vars/.*\.sops\.yaml$
@@ -24,11 +25,11 @@ creation_rules:
 
   # kubenuc-test cluster — replace with actual age public key after `age-keygen`
   - path_regex: clusters/kubenuc-test/vars/.*\.sops\.yaml$
-    age: age1qwhpwjgw3c7trgrtjv7k309suma9l6qu8yrh4at80clrymrczvss8xq69u
+    age: age1qqxcrhfd8cfewarecy2cv6c3fxqj7pql3wp9777ajx77tjt8euws67ec2g
 
   # k3s-prod-test cluster — replace with actual age public key after `age-keygen`
   - path_regex: clusters/k3s-prod-test/vars/.*\.sops\.yaml$
-    age: age1we4kjkxtqxd6ne9tx458tw2jsswwfzll8rs6mjsa4g40zn8nj97qk9mf46
+    age: age178n0mgw6n64cevessq6q93annczwpruf5yt7elfzugse8tykk9nsnlksw7
 
   # kubenuc 1password bootstrap secret
   - path_regex: clusters/kubenuc/apps/1password/secrets/.*\.sops\.yaml$
@@ -44,20 +45,20 @@ creation_rules:
   # OnePasswordItems must not reach the throwaway cluster (CODE-152). Fake values;
   # encrypted anyway to follow the repo rule against committed credentials.
   - path_regex: clusters/kubenuc-test/test-credentials/.*\.sops\.yaml$
-    age: age1qwhpwjgw3c7trgrtjv7k309suma9l6qu8yrh4at80clrymrczvss8xq69u
+    age: age1qqxcrhfd8cfewarecy2cv6c3fxqj7pql3wp9777ajx77tjt8euws67ec2g
     encrypted_regex: ^(data|stringData)$
 
   # Terraform DNS — Cloudflare zone IDs and DNS record definitions
   - path_regex: terraform/DNS/secrets\.sops\.yaml$
-    age: age1gk3jk7r6hvvq4mef56zs2tq94y8dgpde75m7af9hd9mecjx0hvasd4ele5
+    age: age1y7u6k8u56hap0c3g3arya5rh5nnk5jf4hxm58ld77avd4nqs8pjqc9hntu
 
   # Terraform NetBox — IP addresses and prefixes for on-prem inventory
   - path_regex: terraform/netbox/secrets\.sops\.yaml$
-    age: age1qr309cc7z56xtqpamldfwjnx3fp8cyvxlwyf0zygmsyydu6gy49sfvz0kw
+    age: age1dwgql8x4atw8kufze9e5mpt2vxvutea5f4vae2mc4xe2nv3a6qwqvqzahf
 
   # Terraform Cloudflare Tunnel — account ID, tunnel IDs, and ingress hostnames
   - path_regex: terraform/cloudflare-tunnel/secrets\.sops\.yaml$
-    age: age1tce0mlehlddhnlsun7l2kd5mymuf5czk3dk8gs62u7vsxn76hfsq0ajkqv
+    age: age1y4hluxhxnxpxtggkuq80xnulqnhydydvnxgth78ky43xcswfqejqthhkpc
 
   # ansible/ — files the AWX Zabbix job templates (CODE-123) must decrypt.
   # MUST stay above the shared ansible/ rule below: first match wins, so this
@@ -81,27 +82,23 @@ creation_rules:
 
   # Terraform Proxmox Rabbit (PSP) — VM/LXC hostnames
   - path_regex: terraform/proxmox/rabbit/secrets\.sops\.yaml$
-    age: age1ygqcr24v9mnmmgaps0kascmh27j9qlk2dmz269lga06n3zjxdeps4znenj
+    age: age16m4553uhu5l6s2weearz8ffhk3jwlwajgv27ypxez4gawy87m4kq8rjt46
 
   # Terraform Proxmox Gozzi/Hpelvisor (BIO) — VM/LXC hostnames
   - path_regex: terraform/proxmox/gozzi-hpelvisor/secrets\.sops\.yaml$
-    age: age1macxjcxh0u58kwran0nap5sqlzja8f4wh6ud5d3uqcvkvzkae9wsldk0js
-
-  # Terraform Proxmox EC200 (MXP) — LXC hostnames
-  - path_regex: terraform/proxmox/ec200/secrets\.sops\.yaml$
-    age: age1sw5cenyxcc4ckp6fnczmj74lauu8evadlvuynffc0xl35gdk0qnst7st9a
+    age: age1ru88hxkjcnmne9xf8vsk3ntjreu9yrkzarvhh3396c0sksamr98q6wh96v
 
   # Terraform OCI test-vpn — instance display_name
   - path_regex: terraform/oci/test_vpn/secrets\.sops\.yaml$
-    age: age1uh45nvz5ctxpmrthps3k2lskaljlpgwsdfjxt30qs7r83pdt3cfqjsfdcn
+    age: age12ufmxgwl4l4wzt6va53z8kkyettr52qj840n0kj5ckaav3jvvc9qrtq5pt
 
   # Terraform OCI ams-vpn (CODE-15) — instance display_name
   - path_regex: terraform/oci/ams_vpn/secrets\.sops\.yaml$
-    age: age13adtcqgefuc6cy5e4hfl622gy8tr2q8hkm0klg0hdm2y4g2awe8qpeyv3a
+    age: age1tec8kt4g8n4pg2rc86u2d0cw30zyrj9jtfe3nc6c5zlm9q4ypfms4e4jw9
 
   # Terraform AWS (CODE-20, draft) — S3 bucket names
   - path_regex: terraform/aws/secrets\.sops\.yaml$
-    age: age1jndfvpfvsccn69e0lrg5c6e7nc48z7vwppqe9dre8p520y45le2skmu46g
+    age: age193fupj0m8tszavrqlj9ewxg6m3uck60qj6vwqqcyxv0ak2zp2unssq7782
 
   # Terraform Backblaze (CODE-20) — B2 bucket name. Deliberately shares
   # terraform/aws/'s age key/GitHub secret (SOPS_AGE_KEY_AWS) rather than a
@@ -109,21 +106,21 @@ creation_rules:
   # stacks" convention below, made so this stack didn't need a new secret
   # provisioned before it could work.
   - path_regex: terraform/backblaze/secrets\.sops\.yaml$
-    age: age1jndfvpfvsccn69e0lrg5c6e7nc48z7vwppqe9dre8p520y45le2skmu46g
+    age: age1h5umq4llg2qa306s6j3wcqx5swl2ljcxhr3mpj226lahfuqm5pls0h2q05
 
   # Terraform Auth0 — staged import of the existing live tenant; FQDN-bearing
   # fields only (callbacks/logout/origin/redirect URLs, custom domain) - see
   # terraform/CLAUDE.md's "Secrets provider by stack" entry for terraform/auth0/
   - path_regex: terraform/auth0/secrets\.sops\.yaml$
-    age: age1c67gq7zp29eu8ng3md42vz88qwx226e0p7q33fr8nphcd6aje4yqqyy7qh
+    age: age1yh7xdzjgjd9l20pqpcvrep5ztsnt5yh5ltmzg4jexvhf5msywp3qev2e2u
 
   # Terraform Portainer — non-secret URLs/FQDNs of managed objects (registry
   # URLs, environment addresses, OAuth/LDAP endpoints)
   - path_regex: terraform/portainer/secrets\.sops\.yaml$
-    age: age167lm83xsaft00em3drlrsf0d2xe4qvsza9kwlas080lvm5peeexs5zh282
+    age: age1mc8y3s6qylhcyzwwdphjdwu2j0l5v2ekk23zfv7xra2a8yxd3dsqzclaxv
 
   # Terraform Authentik - FQDN-bearing provider attributes (OAuth2 redirect URIs,
   # SAML ACS URL) - see terraform/CLAUDE.md's "Secrets provider by stack" entry
   # for terraform/authentik/
   - path_regex: terraform/authentik/secrets\.sops\.yaml$
-    age: age1vzllp0sa6u2wr8xxaw45nylyzzqj5dz0lvhap0y7j2rjlw5q0e9s6c5hcx
+    age: age18wvy4erjnzkwjx33e62acevhrjkmlk20a6fds7dn4xsqwzkuc5rscu7zh8
