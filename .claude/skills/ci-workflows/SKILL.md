@@ -28,7 +28,6 @@ All Terraform workflows follow the same pattern. Copy from `.github/workflows/te
 |---|---|
 | `self-hosted` | Generic / Hetzner VPS / PSP (BGY) |
 | `LGU` | Gozzi-01 + hpelvisor (Lugano, Switzerland) |
-| `mxp` | EC200 (Milan, Italy) |
 | `e2e` | Dedicated root-enabled VMs for the host-level k3s validation (`validate-kubenuc`, `validate-k8s-vms`); the Terraform runners do not carry it (CODE-146) |
 
 Choose based on network proximity to the managed infrastructure, or `self-hosted` for cloud providers with no locality requirement.
@@ -137,7 +136,7 @@ Two-stage, advisory only (never a required check, never approves):
 
 1. Copy `.github/workflows/terraform.yml` to `.github/workflows/terraform-{name}.yml`
 2. Update `on.push.paths`, `on.pull_request.paths`, `env.TF_WORKING_DIR`, `runs-on`
-3. If multiple working directories in one workflow, use a matrix or separate jobs (see `terraform-mxp.yml` for the two-job pattern)
+3. If multiple working directories in one workflow, use a matrix or separate jobs (see `terraform-oci.yml` for the multi-job pattern)
 4. Confirm the Terraform Cloud workspace exists and the runner is available
 
 ## Verification checklist

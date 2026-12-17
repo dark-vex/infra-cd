@@ -1,0 +1,28 @@
+---
+# Runs the tests of the OnePasswordItem preflight that the validate-kubenuc and validate-k8s-vms e2e
+# workflows call (CODE-152). No secrets, no cluster: the tests build a throwaway tree in a temp directory.
+name: test-e2e-preflight
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/scripts/e2e-preflight-opi.sh'
+      - '.github/scripts/test-e2e-preflight-opi.sh'
+      - '.github/workflows/test-e2e-preflight.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Run the preflight tests
+        run: bash .github/scripts/test-e2e-preflight-opi.sh

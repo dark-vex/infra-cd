@@ -1,0 +1,75 @@
+name: "OIDC state role debug"
+
+# Manual proof for the S3 state backend (CODE-143, terraform/state-bootstrap):
+# prints the decoded claims of the GitHub OIDC token (never the token), assumes
+# one stack's state role (static secret references only: indexing secrets with a
+# dynamic key hands every secret to the runner) and shows that its own prefix is reachable and another
+# stack's is not. It reads and writes nothing in the bucket. Output is limited to
+# claim names and HTTP status codes, because this repository is public.
+on:
+  workflow_dispatch:
+    inputs:
+      stack:
+        description: "Stack whose state role to assume (only the first migrations; add a line here and in role-to-assume for another)"
+        required: true
+        type: choice
+        options:
+          - NETBOX
+          - PROXMOX_RABBIT
+          - PROXMOX_GOZZI_HPELVISOR
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  debug:
+    name: "Claims and state role"
+    runs-on: [self-hosted, PSP, terraform]
+    environment: terraform-prod
+    steps:
+      - name: Print the OIDC token claims (not the token)
+        run: |
+          python3 - <<'PY'
+          import base64, json, os, urllib.request
+          url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"] + "&audience=sts.amazonaws.com"
+          req = urllib.request.Request(url, headers={"Authorization": "bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]})
+          token = json.load(urllib.request.urlopen(req))["value"]
+          print("::add-mask::" + token)
+          payload = token.split(".")[1]
+          payload += "=" * (-len(payload) % 4)
+          claims = json.loads(base64.urlsafe_b64decode(payload))
+          for key in ("iss", "aud", "sub", "repository", "environment", "ref", "event_name", "workflow_ref", "job_workflow_ref"):
+              print(key, "=", claims.get(key))
+          PY
+
+      - name: Assume the stack's state role
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ inputs.stack == 'PROXMOX_RABBIT' && secrets.TF_STATE_ROLE_PROXMOX_RABBIT || inputs.stack == 'PROXMOX_GOZZI_HPELVISOR' && secrets.TF_STATE_ROLE_PROXMOX_GOZZI_HPELVISOR || secrets.TF_STATE_ROLE_NETBOX }}
+          aws-region: eu-south-1
+          role-duration-seconds: 3600
+
+      - name: Own prefix is reachable, another stack's is not
+        env:
+          STATE_BUCKET: ${{ secrets.TF_STATE_BUCKET }}
+          STACK: ${{ inputs.stack }}
+        run: |
+          # curl with SigV4 instead of the aws CLI: the runners do not have it and
+          # the Terraform S3 backend does not need it either.
+          own="$(echo "$STACK" | tr 'A-Z_' 'a-z-')"
+          other=netbox
+          [ "$own" != "$other" ] || other=proxmox-rabbit
+          code() { # HTTP status of a HeadObject on a key that does not exist
+            curl -s -o /dev/null -w '%{http_code}' -I \
+              --aws-sigv4 "aws:amz:eu-south-1:s3" \
+              --user "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" \
+              -H "x-amz-security-token: $AWS_SESSION_TOKEN" \
+              -H "x-amz-content-sha256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" \
+              "https://$STATE_BUCKET.s3.eu-south-1.amazonaws.com/stacks/$1/oidc-debug-probe" || true
+          }
+          own_code="$(code "$own")"
+          other_code="$(code "$other")"
+          echo "own prefix: HTTP ${own_code:-none} (404 means the role may read there)"
+          echo "other prefix: HTTP ${other_code:-none} (403 means the role may not)"
+          [ "$own_code" = 404 ] && [ "$other_code" = 403 ]

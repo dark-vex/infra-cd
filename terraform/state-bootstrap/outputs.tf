@@ -18,3 +18,9 @@ output "role_arns" {
   value       = { for k, r in aws_iam_role.stack : k => r.arn }
   sensitive   = true
 }
+
+output "aws_manage_role_arn" {
+  description = "IAM role ARN for terraform/aws provider OIDC auth; store as terraform-prod GitHub secret TF_AWS_MANAGE_ROLE"
+  value       = aws_iam_role.aws_manage.arn
+  sensitive   = true
+}

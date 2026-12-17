@@ -1,0 +1,18 @@
+# Age PUBLIC keys that must not appear in .sops.yaml or in any SOPS file (CODE-139).
+# One key per line; text after # is a comment. Add a key here when its private half is retired
+# (re-keyed away from, or known exposed). Checked by .github/scripts/check-sops-recipients.py.
+# Public keys only: never put private key material (AGE-SECRET-KEY-...) in this file.
+age1qwhpwjgw3c7trgrtjv7k309suma9l6qu8yrh4at80clrymrczvss8xq69u  # kubenuc-test, retired 2026-12-14
+age1we4kjkxtqxd6ne9tx458tw2jsswwfzll8rs6mjsa4g40zn8nj97qk9mf46  # k3s-prod-test, retired 2026-12-14
+age1qr309cc7z56xtqpamldfwjnx3fp8cyvxlwyf0zygmsyydu6gy49sfvz0kw  # netbox, retired 2026-12-14
+age1ygqcr24v9mnmmgaps0kascmh27j9qlk2dmz269lga06n3zjxdeps4znenj  # psp, retired 2026-12-16
+age1macxjcxh0u58kwran0nap5sqlzja8f4wh6ud5d3uqcvkvzkae9wsldk0js  # bio, retired 2026-12-16
+age1tce0mlehlddhnlsun7l2kd5mymuf5czk3dk8gs62u7vsxn76hfsq0ajkqv  # cloudflare-tunnel, retired 2026-12-16
+age1gk3jk7r6hvvq4mef56zs2tq94y8dgpde75m7af9hd9mecjx0hvasd4ele5  # dns, retired 2026-12-16
+age167lm83xsaft00em3drlrsf0d2xe4qvsza9kwlas080lvm5peeexs5zh282  # portainer, retired 2026-12-16
+age1c67gq7zp29eu8ng3md42vz88qwx226e0p7q33fr8nphcd6aje4yqqyy7qh  # auth0, retired 2026-12-16
+age1vzllp0sa6u2wr8xxaw45nylyzzqj5dz0lvhap0y7j2rjlw5q0e9s6c5hcx  # authentik, retired 2026-12-16
+age1uh45nvz5ctxpmrthps3k2lskaljlpgwsdfjxt30qs7r83pdt3cfqjsfdcn  # oci-test-vpn, retired 2026-12-16
+age13adtcqgefuc6cy5e4hfl622gy8tr2q8hkm0klg0hdm2y4g2awe8qpeyv3a  # oci-ams-vpn, retired 2026-12-16
+age1jndfvpfvsccn69e0lrg5c6e7nc48z7vwppqe9dre8p520y45le2skmu46g  # aws and backblaze (shared), retired 2026-12-17
+age1sw5cenyxcc4ckp6fnczmj74lauu8evadlvuynffc0xl35gdk0qnst7st9a  # proxmox-ec200, retired 2026-12-17
