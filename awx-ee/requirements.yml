@@ -6,7 +6,7 @@ collections:
   - name: community.zabbix
     version: 4.4.0
   - name: ansible.netcommon
-    version: 8.8.0
+    version: 8.8.1
   - name: netbox.netbox
     version: 3.24.0
   - name: community.sops
