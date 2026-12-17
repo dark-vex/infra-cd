@@ -28,14 +28,14 @@ contain the account ID) are all `sensitive` outputs and go into GitHub
 - If the account already has a GitHub OIDC provider, import it before applying
   (see `oidc.tf`) and review the plan, because it is an account-wide singleton.
 - Break-glass: keep root with hardware MFA, and a named admin role that is not
-  one of the 18 stack roles.
+  one of the 17 stack roles.
 
 ## Bootstrap order
 
 1. `cd terraform/state-bootstrap && export TF_VAR_state_bucket_name=<unique-name>`
    (kept out of git; `*.tfvars` in this directory is gitignored too), and export
    `TF_VAR_aws_stack_bucket_names` (see "`terraform/aws` management role" below).
-2. `terraform init`, then `terraform plan` and read it (48 resources: 46 state
+2. `terraform init`, then `terraform plan` and read it (46 resources: 44 state
    resources plus the 2 `terraform-aws-s3-manage` role/policy resources; if the
    OIDC provider exists, import it first and re-plan), then `terraform apply`.
    Local backend.
@@ -140,7 +140,7 @@ In the stack's workflow:
 
 ## Per-stack trust (do this before real use)
 
-By default all 18 roles trust the same subject
+By default all 17 roles trust the same subject
 (`repo:<repo>:environment:terraform-prod`), so any job that runs in that
 environment can assume any stack's role. Narrow it to workflow files:
 1. Set the repo's OIDC subject template to include the workflow:
@@ -156,7 +156,7 @@ environment can assume any stack's role. Narrow it to workflow files:
 
 Status (2026-12-16): the repo's OIDC subject template includes `job_workflow_ref`
 (steps 1 and 2 done and confirmed with `oidc-state-debug.yml`), and
-`stack_workflow_files` defaults to the workflow files of all 18 stacks, so a
+`stack_workflow_files` defaults to the workflow files of all 17 stacks, so a
 role trusts only its own workflow files (`environment:terraform-prod` plus
 `job_workflow_ref`). The trust does not pin the ref (`@*`): a job from any
 branch of this repository that runs in `terraform-prod` still needs the
