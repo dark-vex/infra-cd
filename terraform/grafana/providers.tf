@@ -16,7 +16,7 @@ terraform {
   required_providers {
     grafana = {
       source  = "grafana/grafana"
-      version = "~> 4.0"
+      version = "~> 5.0"
     }
 
     onepassword = {
