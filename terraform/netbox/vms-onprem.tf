@@ -209,7 +209,7 @@ resource "netbox_virtual_machine" "rabbit_runner_vm" {
   status       = "active"
   vcpus        = 12
   memory_mb    = 12288
-  disk_size_mb = 153600
+  disk_size_mb = 204800
   tags         = [netbox_tag.tf_managed.slug]
   site_id      = netbox_site.bgy.id
 }
@@ -706,8 +706,8 @@ resource "netbox_virtual_machine" "hpelvisor_gen8_runner" {
   status       = "active"
   vcpus        = 16
   memory_mb    = 16400
-  disk_size_mb = 141312
-  tags         = [netbox_tag.tf_managed.slug, netbox_tag.dhcp.slug, netbox_tag.dhcp_reserved.slug]
+  disk_size_mb = 250880
+  tags         = [netbox_tag.tf_managed.slug]
   site_id      = netbox_site.lgu.id
 }
 
@@ -1060,7 +1060,7 @@ resource "netbox_mac_address" "rabbit_docker_vm_eth0" {
 }
 
 resource "netbox_mac_address" "rabbit_runner_vm_eth0" {
-  mac_address                  = "86:23:03:E6:DA:18"
+  mac_address                  = "BC:24:11:E7:C2:47"
   virtual_machine_interface_id = netbox_virtual_machine_interface.rabbit_runner_vm_eth0.id
 }
 
@@ -1170,7 +1170,7 @@ resource "netbox_mac_address" "gozzi_pve_backup_net1" {
 }
 
 resource "netbox_mac_address" "hpelvisor_gen8_runner_eth0" {
-  mac_address                  = "BC:24:11:D7:3C:0E"
+  mac_address                  = "BC:24:11:11:99:ED"
   virtual_machine_interface_id = netbox_virtual_machine_interface.hpelvisor_gen8_runner_eth0.id
 }
 

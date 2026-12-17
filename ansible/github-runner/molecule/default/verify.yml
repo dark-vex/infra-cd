@@ -1,0 +1,598 @@
+---
+# The role's own playbook is not what converge.yml runs (it imports the tasks directly), so
+# check the real playbook still loads the variables, imports the tasks and takes the
+# registration token from the environment, never from a file or the repo.
+- name: Verify the real playbook wiring
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    playbook_text: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../../playbook.yml') }}"
+  tasks:
+    - name: The playbook loads vars/main.yml, imports the tasks and reads the token from the environment
+      ansible.builtin.assert:
+        that:
+          - "'vars/main.yml' in playbook_text"
+          - "'tasks/main.yml' in playbook_text"
+          - "'github_runner_templates_dir' in playbook_text"
+          - "'GITHUB_RUNNER_TOKEN' in playbook_text"
+          - "'lookup(' in playbook_text"
+
+- name: Verify the runner host
+  hosts: all
+  become: true
+  gather_facts: true
+  vars_files:
+    - ../../vars/main.yml
+  vars:
+    github_runner_name: "{{ inventory_hostname }}"
+    profile: "{{ hostvars[inventory_hostname]['github_runner_profile'] | default('terraform') }}"
+    arch: "{{ github_runner_arch_map[ansible_facts['architecture']] }}"
+    tarball: "/var/tmp/{{ github_runner_archive }}"
+    unit_path: "/etc/systemd/system/{{ github_runner_unit }}"
+    started_hook: "{{ 'e2e-job-started.sh' if profile == 'e2e' else 'job-hook.sh' }}"
+  tasks:
+    - name: Read the account, its groups and the sudo rules
+      ansible.builtin.command: "{{ item }}"
+      loop:
+        - "id -nG {{ github_runner_user }}"
+        - "sudo -n -l -U {{ github_runner_user }}"
+      register: account
+      changed_when: false
+      failed_when: false
+
+    - name: Try sudo as the runner user
+      ansible.builtin.command: sudo -n true
+      become: true
+      become_user: "{{ github_runner_user }}"
+      register: sudo_try
+      changed_when: false
+      failed_when: false
+
+    - name: The terraform profile has no sudo and no docker group
+      ansible.builtin.assert:
+        that:
+          - "'sudo' not in account.results[0].stdout.split()"
+          - "'docker' not in account.results[0].stdout.split()"
+          - "'is not allowed to run sudo' in account.results[1].stdout"
+          - sudo_try.rc != 0
+      when: profile == 'terraform'
+
+    - name: The e2e profile has passwordless sudo and no docker group
+      ansible.builtin.assert:
+        that:
+          - "'docker' not in account.results[0].stdout.split()"
+          - "'NOPASSWD' in account.results[1].stdout"
+          - sudo_try.rc == 0
+      when: profile == 'e2e'
+
+    - name: Look at the sudoers drop-in
+      ansible.builtin.stat:
+        path: /etc/sudoers.d/90-github-runner
+      register: sudoers_file
+
+    - name: The drop-in exists only on the e2e profile, with the right mode
+      ansible.builtin.assert:
+        that:
+          - sudoers_file.stat.exists == (profile == 'e2e')
+          - (profile != 'e2e') or (sudoers_file.stat.mode == '0440')
+          - (profile != 'e2e') or (sudoers_file.stat.pw_name == 'root')
+
+    - name: The sudoers drop-in is valid
+      ansible.builtin.command: /usr/sbin/visudo -cf /etc/sudoers.d/90-github-runner
+      changed_when: false
+      when: profile == 'e2e'
+
+    - name: Look at the home, the runner directory, the listener and the downloaded archive
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        checksum_algorithm: sha256
+      loop:
+        - "{{ github_runner_home }}"
+        - "{{ github_runner_dir }}"
+        - "{{ github_runner_dir }}/bin/Runner.Listener"
+        - "{{ github_runner_dir }}/config.sh"
+        - "{{ tarball }}"
+        - "{{ github_runner_dir }}/runsvc.sh"
+      register: paths
+
+    - name: The files exist, belong to the runner user and are not world-accessible
+      ansible.builtin.assert:
+        that:
+          - paths.results | map(attribute='stat.exists') | min
+          - paths.results[0].stat.mode == '0750'
+          - paths.results[1].stat.mode == '0750'
+          - paths.results[2].stat.pw_name == github_runner_user
+          - paths.results[3].stat.pw_name == github_runner_user
+          - paths.results[5].stat.pw_name == github_runner_user
+
+    - name: The archive is the pinned one
+      ansible.builtin.assert:
+        that: paths.results[4].stat.checksum == github_runner_sha256[arch]
+
+    # Proves the unpacked runner and its native libraries (ICU, OpenSSL, Kerberos) start
+    # on this OS, without any GitHub.
+    - name: The unpacked runner starts
+      ansible.builtin.command: "{{ github_runner_dir }}/bin/Runner.Listener --version"
+      become: true
+      become_user: "{{ github_runner_user }}"
+      register: listener_version
+      changed_when: false
+
+    - name: It reports the pinned version
+      ansible.builtin.assert:
+        that: github_runner_version in listener_version.stdout
+
+    # setup-terraform's wrapper starts with `#!/usr/bin/env node`: prove a job can run exactly
+    # that, as the runner user, with the PATH a job gets.
+    # --- the node launcher -------------------------------------------------------------
+    # setup-terraform's wrapper starts with `#!/usr/bin/env node`: prove a job can run exactly
+    # that, as the runner user, and that it gets the runner's own node24.
+    - name: Look at the node launcher
+      ansible.builtin.stat:
+        path: /usr/local/bin/node
+      register: node_launcher
+
+    - name: The launcher is root-owned, so a job cannot edit it
+      ansible.builtin.assert:
+        that:
+          - node_launcher.stat.pw_name == 'root'
+          - node_launcher.stat.mode == '0755'
+
+    - name: Run node and a wrapper-shaped script as the runner user
+      block:
+        - name: Which node does the runner user get?
+          ansible.builtin.command: node -p "process.execPath + ' ' + process.version"
+          become: true
+          become_user: "{{ github_runner_user }}"
+          register: node_info
+          changed_when: false
+
+        - name: Write a script shaped like the setup-terraform wrapper
+          ansible.builtin.copy:
+            dest: "{{ github_runner_home }}/wrapper-test.js"
+            content: "#!/usr/bin/env node\nconsole.log(JSON.stringify(process.argv.slice(2)));\n"
+            owner: "{{ github_runner_user }}"
+            group: "{{ github_runner_user }}"
+            mode: "0755"
+
+        - name: Run it with awkward arguments (one with a space, one empty)
+          ansible.builtin.command:
+            argv:
+              - "{{ github_runner_home }}/wrapper-test.js"
+              - "a b"
+              - ""
+          become: true
+          become_user: "{{ github_runner_user }}"
+          register: wrapper_run
+          changed_when: false
+
+        - name: It is the runner's own node24, and arguments arrive intact
+          ansible.builtin.assert:
+            that:
+              - node_info.stdout.split()[0] == github_runner_dir ~ '/externals/node24/bin/node'
+              - node_info.stdout.split()[1] is match('^v24\\.')
+              - wrapper_run.stdout | trim == '["a b",""]'
+      always:
+        - name: Remove the test script
+          ansible.builtin.file:
+            path: "{{ github_runner_home }}/wrapper-test.js"
+            state: absent
+
+    # A real x64 runner also ships node24_alpine, a musl build that sorts last and cannot run on
+    # Ubuntu: the first launcher picked it and every job died with "not found". Molecule runs on
+    # arm64, which has no alpine builds, so plant some and make node24 unusable: the launcher
+    # must refuse (127) rather than run a planted musl build.
+    - name: The launcher never runs a musl build, even when node24 is unusable
+      block:
+        - name: Make the directories for the planted builds
+          ansible.builtin.file:
+            path: "{{ github_runner_dir }}/externals/{{ item }}/bin"
+            state: directory
+            owner: "{{ github_runner_user }}"
+            group: "{{ github_runner_user }}"
+            mode: "0755"
+          loop:
+            - node24_alpine
+            - node99_alpine
+
+        - name: Plant musl-style builds that fail loudly if they are ever run
+          ansible.builtin.copy:
+            dest: "{{ github_runner_dir }}/externals/{{ item }}/bin/node"
+            content: "#!/bin/sh\necho alpine-build-was-run\nexit 126\n"
+            owner: "{{ github_runner_user }}"
+            group: "{{ github_runner_user }}"
+            mode: "0755"
+          loop:
+            - node24_alpine
+            - node99_alpine
+
+        - name: Make the real node24 unusable
+          ansible.builtin.file:
+            path: "{{ github_runner_dir }}/externals/node24/bin/node"
+            mode: "0644"
+
+        - name: Run node as the runner user
+          ansible.builtin.command: node --version
+          become: true
+          become_user: "{{ github_runner_user }}"
+          register: node_no_glibc
+          changed_when: false
+          failed_when: false
+
+        - name: It refused instead of running a planted build
+          ansible.builtin.assert:
+            that:
+              - node_no_glibc.rc == 127
+              - "'ships no Node.js' in node_no_glibc.stderr"
+              - "'alpine-build-was-run' not in node_no_glibc.stdout"
+      always:
+        - name: Give node24 its mode back
+          ansible.builtin.file:
+            path: "{{ github_runner_dir }}/externals/node24/bin/node"
+            mode: "0755"
+
+        - name: Remove the planted builds
+          ansible.builtin.file:
+            path: "{{ github_runner_dir }}/externals/{{ item }}"
+            state: absent
+          loop:
+            - node24_alpine
+            - node99_alpine
+
+    - name: Look for a distribution node
+      ansible.builtin.stat:
+        path: /usr/bin/node
+      register: distro_node
+
+    - name: Try node as root (the play runs with become)
+      ansible.builtin.command: node --version
+      register: node_as_root
+      changed_when: false
+      failed_when: false
+
+    - name: Root is not served by the runner's node
+      ansible.builtin.assert:
+        that:
+          - node_as_root.rc == 126
+          - "'only serves' in node_as_root.stderr"
+      when: not distro_node.stat.exists
+
+    - name: Both runner checksums look like sha256 sums (the x64 one is never downloaded here)
+      ansible.builtin.assert:
+        that:
+          - github_runner_sha256.x64 is match('^[0-9a-f]{64}$')
+          - github_runner_sha256.arm64 is match('^[0-9a-f]{64}$')
+
+    - name: Nothing was registered
+      ansible.builtin.stat:
+        path: "{{ github_runner_dir }}/.runner"
+      register: registered
+      failed_when: registered.stat.exists
+
+    - name: Look at the job hook, the unit and the needrestart rule
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /usr/local/lib/github-runner/job-hook.sh
+        - "{{ unit_path }}"
+        - /etc/needrestart/conf.d/90-github-runner.conf
+        - "{{ github_runner_dir }}/.env"
+      register: files
+
+    - name: The hook and the unit are root-owned
+      ansible.builtin.assert:
+        that:
+          - files.results[0].stat.pw_name == 'root'
+          - files.results[0].stat.mode == '0755'
+          - files.results[1].stat.pw_name == 'root'
+          - files.results[1].stat.mode == '0644'
+          - files.results[2].stat.exists
+          - not files.results[3].stat.exists
+
+    - name: Read the unit
+      ansible.builtin.slurp:
+        src: "{{ unit_path }}"
+      register: unit_raw
+
+    - name: The unit runs the runner as the runner user with the hook wired in
+      ansible.builtin.assert:
+        that:
+          - "'User=' ~ github_runner_user in (unit_raw.content | b64decode)"
+          - "'ExecStart=' ~ github_runner_dir ~ '/runsvc.sh' in (unit_raw.content | b64decode)"
+          - "('JOB_STARTED=/usr/local/lib/github-runner/' ~ started_hook) in (unit_raw.content | b64decode)"
+          - "(('ExecStartPre=-+' ~ github_runner_reset_script) in (unit_raw.content | b64decode)) == (profile == 'e2e')"
+          - "'ACTIONS_RUNNER_HOOK_JOB_COMPLETED=/usr/local/lib/github-runner/job-hook.sh' in (unit_raw.content | b64decode)"
+          - ('NoNewPrivileges=yes' in (unit_raw.content | b64decode)) == (profile == 'terraform')
+          - ('UMask=0077' in (unit_raw.content | b64decode)) == (profile == 'terraform')
+
+    - name: Read the unit's state
+      ansible.builtin.systemd:
+        name: "{{ github_runner_unit }}"
+      register: unit_state
+
+    - name: The unit is enabled and not running (there is no registration)
+      ansible.builtin.assert:
+        that:
+          - unit_state.status.UnitFileState == 'enabled'
+          - unit_state.status.ActiveState != 'active'
+
+    - name: Look at what the cleanup should have removed and what it must keep
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop: "{{ github_runner_credential_files + [github_runner_home ~ '/not-a-credential.txt'] }}"
+      register: leftovers
+
+    - name: The credential files are gone
+      ansible.builtin.assert:
+        that: not (leftovers.results[:-1] | map(attribute='stat.exists') | max)
+
+    - name: The unrelated file survived (hosts that were prepared)
+      ansible.builtin.assert:
+        that: leftovers.results[-1].stat.exists
+      when: inventory_hostname not in ['runner-fresh', 'runner-e2e-fresh']
+
+    # The hook is what protects the NEXT job, so run it as the runner user the way the
+    # runner would, with fresh leftovers in place: the credential files, a tfrc file, a saved
+    # plan and an errored state in the workspace. An unrelated file must survive.
+    - name: Make the directories the leftovers live in
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: "{{ github_runner_user }}"
+        group: "{{ github_runner_user }}"
+        mode: "0755"
+      loop:
+        - "{{ github_runner_home }}/.terraform.d"
+        - "{{ github_runner_home }}/.aws"
+        - "{{ github_runner_home }}/.kube"
+        - "{{ github_runner_home }}/.docker"
+        - "{{ github_runner_dir }}/_work/stack"
+
+    - name: Leave leftovers a job would
+      ansible.builtin.copy:
+        dest: "{{ item }}"
+        content: "x\n"
+        owner: "{{ github_runner_user }}"
+        group: "{{ github_runner_user }}"
+        mode: "0644"
+      loop: "{{ github_runner_credential_files + extra_leftovers + [keep_file] }}"
+      vars:
+        extra_leftovers:
+          - "{{ github_runner_home }}/.terraform.d/other.tfrc"
+          - "{{ github_runner_home }}/.terraform.d/other.tfrc.json"
+          - "{{ github_runner_dir }}/_work/stack/drift.tfplan"
+          - "{{ github_runner_dir }}/_work/stack/errored.tfstate"
+        keep_file: "{{ github_runner_dir }}/_work/stack/main.tf"
+
+    - name: Run the hook as the runner user
+      ansible.builtin.command: /usr/local/lib/github-runner/job-hook.sh
+      become: true
+      become_user: "{{ github_runner_user }}"
+      changed_when: false
+
+    - name: Look at the leftovers after the hook
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop: "{{ github_runner_credential_files + extra_leftovers + [keep_file] }}"
+      register: after_hook
+      vars:
+        extra_leftovers:
+          - "{{ github_runner_home }}/.terraform.d/other.tfrc"
+          - "{{ github_runner_home }}/.terraform.d/other.tfrc.json"
+          - "{{ github_runner_dir }}/_work/stack/drift.tfplan"
+          - "{{ github_runner_dir }}/_work/stack/errored.tfstate"
+        keep_file: "{{ github_runner_dir }}/_work/stack/main.tf"
+
+    - name: The hook removed every leftover and kept the unrelated file
+      ansible.builtin.assert:
+        that:
+          - not (after_hook.results[:-1] | map(attribute='stat.exists') | max)
+          - after_hook.results[-1].stat.exists
+
+    # A fresh runner has no ~/.terraform.d and no _work yet, and the runner runs hooks under
+    # bash -e: a failing find there made the STARTED hook fail every job (found on the first
+    # real job). Run the hook exactly the way the runner does, with those directories absent.
+    - name: Remove the directories a fresh runner does not have yet
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "{{ github_runner_home }}/.terraform.d"
+        - "{{ github_runner_dir }}/_work"
+
+    - name: The hook exits 0 under bash -e on a runner with no such directories
+      ansible.builtin.command: /usr/bin/bash --noprofile --norc -e -o pipefail /usr/local/lib/github-runner/job-hook.sh
+      become: true
+      become_user: "{{ github_runner_user }}"
+      changed_when: false
+
+    - name: The hook is harmless when there is nothing to remove
+      ansible.builtin.command: /usr/local/lib/github-runner/job-hook.sh
+      become: true
+      become_user: "{{ github_runner_user }}"
+      register: hook_again
+      changed_when: false
+      failed_when: hook_again.rc != 0 or hook_again.stdout != ''
+
+# --- e2e profile: no docker, host prerequisites, the host reset -------------------------
+- name: Verify the e2e host
+  hosts: runner-e2e:runner-e2e-fresh
+  become: true
+  gather_facts: true
+  vars_files:
+    - ../../vars/main.yml
+  vars:
+    github_runner_name: "{{ inventory_hostname }}"
+  tasks:
+    - name: Look for docker and the prerequisite packages
+      ansible.builtin.package_facts:
+        manager: apt
+
+    - name: No docker package, the prerequisites are installed
+      ansible.builtin.assert:
+        that:
+          - "'docker.io' not in ansible_facts.packages"
+          - github_runner_e2e_packages | difference(ansible_facts.packages.keys() | list) | length == 0
+
+    - name: Read the sysctl and journald drop-ins
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - /etc/sysctl.d/90-github-runner-e2e.conf
+        - /etc/systemd/journald.conf.d/90-github-runner-e2e.conf
+      register: dropins
+
+    - name: The drop-ins hold the intended settings
+      ansible.builtin.assert:
+        that:
+          - "'fs.inotify.max_user_instances = 8192' in (dropins.results[0].content | b64decode)"
+          - "'fs.inotify.max_user_watches = 524288' in (dropins.results[0].content | b64decode)"
+          - "'net.ipv4.ip_forward = 1' in (dropins.results[0].content | b64decode)"
+          - "'SystemMaxUse=1G' in (dropins.results[1].content | b64decode)"
+
+    - name: The unit does not set NoNewPrivileges
+      ansible.builtin.command: "grep -q NoNewPrivileges /etc/systemd/system/{{ github_runner_unit }}"
+      register: nnp
+      changed_when: false
+      failed_when: nnp.rc != 1
+
+    - name: Look at the reset script
+      ansible.builtin.stat:
+        path: "{{ github_runner_reset_script }}"
+      register: reset_stat
+
+    - name: It is root-owned (an e2e job has root through sudo anyway)
+      ansible.builtin.assert:
+        that:
+          - reset_stat.stat.pw_name == 'root'
+          - reset_stat.stat.mode == '0755'
+
+    - name: The hook calls the reset
+      ansible.builtin.command: "grep -q 'sudo -n .{{ github_runner_reset_script }}.' /usr/local/lib/github-runner/job-hook.sh"
+      changed_when: false
+
+    - name: The reset exits 0 under bash -e when there is nothing to remove
+      ansible.builtin.command: "/usr/bin/bash --noprofile --norc -e -o pipefail {{ github_runner_reset_script }}"
+      changed_when: false
+
+    - name: The fail-closed start hook passes on a clean host
+      ansible.builtin.command: /usr/bin/bash --noprofile --norc -e -o pipefail /usr/local/lib/github-runner/e2e-job-started.sh
+      become: true
+      become_user: "{{ github_runner_user }}"
+      changed_when: false
+
+    - name: The hook (as the runner user, through sudo) also exits 0
+      ansible.builtin.command: /usr/bin/bash --noprofile --norc -e -o pipefail /usr/local/lib/github-runner/job-hook.sh
+      become: true
+      become_user: "{{ github_runner_user }}"
+      changed_when: false
+
+    - name: Plant a fake uninstall script and the leftovers of a k3s job
+      ansible.builtin.shell: |
+        set -e
+        printf '#!/bin/sh\ntouch /tmp/uninstall-ran\n' > /usr/local/bin/k3s-uninstall.sh
+        chmod 0755 /usr/local/bin/k3s-uninstall.sh
+        mkdir -p /var/openebs/local /var/lib/rancher/k3s /etc/rancher/k3s {{ github_runner_home }}/.kube
+        touch /var/openebs/local/x /var/lib/rancher/k3s/x {{ github_runner_home }}/.kube/config
+      changed_when: false
+
+    - name: Run the hook as the runner user, as a job would
+      ansible.builtin.command: /usr/bin/bash --noprofile --norc -e -o pipefail /usr/local/lib/github-runner/job-hook.sh
+      become: true
+      become_user: "{{ github_runner_user }}"
+      changed_when: false
+
+    - name: Look at what is left
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /tmp/uninstall-ran
+        - /var/openebs
+        - /var/lib/rancher/k3s
+        - /etc/rancher/k3s
+        - "{{ github_runner_home }}/.kube"
+      register: after_reset
+
+    - name: The uninstall ran and everything else is gone
+      ansible.builtin.assert:
+        that:
+          - after_reset.results[0].stat.exists
+          - not (after_reset.results[1:] | map(attribute='stat.exists') | max)
+
+    - name: The start hook refuses a host whose residue cannot be removed
+      block:
+        - name: Make a path the reset cannot delete (an immutable file)
+          ansible.builtin.shell: |
+            set -e
+            mkdir -p /var/lib/kubelet/keep
+            touch /var/lib/kubelet/keep/x
+            chattr +i /var/lib/kubelet/keep/x
+          changed_when: false
+        - name: The start hook exits non-zero and names the path
+          ansible.builtin.command: /usr/bin/bash --noprofile --norc -e -o pipefail /usr/local/lib/github-runner/e2e-job-started.sh
+          become: true
+          become_user: "{{ github_runner_user }}"
+          register: closed
+          changed_when: false
+          failed_when: closed.rc != 1 or '/var/lib/kubelet' not in closed.stderr
+      always:
+        - name: Remove the immutable file
+          ansible.builtin.shell: chattr -i /var/lib/kubelet/keep/x; rm -rf /var/lib/kubelet
+          changed_when: false
+          failed_when: false
+
+    - name: The reset (and so the start hook) refuses a host with a surviving k3s process
+      block:
+        - name: Start a process that looks like a leftover k3s
+          ansible.builtin.shell: |
+            cp "$(command -v sleep)" /var/tmp/k3s
+            systemd-run --unit=fake-k3s /var/tmp/k3s 600
+            sleep 1
+          changed_when: false
+        - name: The reset exits 1 and names the process
+          ansible.builtin.command: "{{ github_runner_reset_script }}"
+          register: proc_reset
+          changed_when: false
+          failed_when: "proc_reset.rc != 1 or 'process still running' not in proc_reset.stderr"
+        - name: The start hook exits 1 as well
+          ansible.builtin.command: /usr/bin/bash --noprofile --norc -e -o pipefail /usr/local/lib/github-runner/e2e-job-started.sh
+          become: true
+          become_user: "{{ github_runner_user }}"
+          register: proc_hook
+          changed_when: false
+          failed_when: proc_hook.rc != 1
+      always:
+        - name: Stop the fake process
+          ansible.builtin.systemd:
+            name: fake-k3s
+            state: stopped
+          failed_when: false
+        - name: Remove the fake binary
+          ansible.builtin.file:
+            path: /var/tmp/k3s
+            state: absent
+
+    - name: The reset removes a k3s unit that has no uninstall script
+      block:
+        - name: Plant a unit file
+          ansible.builtin.copy:
+            dest: /etc/systemd/system/k3s.service
+            content: "[Service]\nExecStart=/bin/true\n"
+            mode: "0644"
+        - name: Run the reset
+          ansible.builtin.command: "{{ github_runner_reset_script }}"
+          changed_when: false
+        - name: The unit file is gone
+          ansible.builtin.stat:
+            path: /etc/systemd/system/k3s.service
+          register: unit_gone
+          failed_when: unit_gone.stat.exists
+
+    - name: Clean up the planted files
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /usr/local/bin/k3s-uninstall.sh
+        - /tmp/uninstall-ran

@@ -1,0 +1,32 @@
+---
+# Runs the role's tasks with the case's overrides and passes only when the role itself
+# refuses with the expected message. Overrides are read one by one (a vars: mapping cannot
+# be templated), falling back to the base values of the play.
+- name: "{{ case.name }}"
+  block:
+    - name: Run the tasks
+      ansible.builtin.include_tasks:
+        file: ../../../tasks/main.yml
+      vars:
+        github_runner_name: "{{ case.vars.github_runner_name | default(base_name) }}"
+        github_runner_expected_hostname: "{{ case.vars.github_runner_expected_hostname | default(base_name) }}"
+        github_runner_labels: "{{ case.vars.github_runner_labels | default([]) }}"
+        github_runner_profile: "{{ case.vars.github_runner_profile | default('terraform') }}"
+        github_runner_repo: "{{ case.vars.github_runner_repo | default('dark-vex/infra-cd') }}"
+        github_runner_register: "{{ case.vars.github_runner_register | default(false) }}"
+        github_runner_registration_token: "{{ case.vars.github_runner_registration_token | default('') }}"
+        github_runner_user: "{{ case.vars.github_runner_user | default('github-runner') }}"
+
+    - name: Fail if the role accepted it
+      ansible.builtin.fail:
+        msg: "the role accepted: {{ case.name }}"
+
+  rescue:
+    - name: Only the role's own refusal passes
+      ansible.builtin.assert:
+        that:
+          - case.expect in (ansible_failed_result.msg | default(''))
+          - "'the role accepted' not in (ansible_failed_result.msg | default(''))"
+        fail_msg: >-
+          {{ case.name }}: expected a refusal containing "{{ case.expect }}", got
+          "{{ ansible_failed_result.msg | default('') }}"

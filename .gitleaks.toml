@@ -32,12 +32,6 @@ regexes = [
   '''86b0f02f-c548-4e6a-bf50-4873c6a42048''',
 ]
 paths = [
-  # SOPS-encrypted files across all clusters and terraform stacks
-  '''clusters/.*/vars/.*\.sops\.ya?ml$''',
-  '''clusters/.*/apps/.*/secrets/.*\.sops\.ya?ml$''',
-  '''terraform/.*/secrets\.sops\.ya?ml$''',
-  # age recipient (public key) files — public by design, not secret material
-  '''\.sops\.yaml$''',
   # Accepted test-only credential: kubenuc-test is an ephemeral CI-only cluster,
   # torn down after every e2e run — see PLAN A / A2 decision.
   '''clusters/kubenuc-test/apps/postgresql/secrets/dbadmin\.yaml$''',

@@ -13,3 +13,12 @@ repos:
     rev: v8.30.1
     hooks:
     -   id: gitleaks
+-   repo: local
+    hooks:
+    -   id: sops-recipient-policy
+        name: SOPS recipients match .sops.yaml (CODE-139)
+        entry: python .github/scripts/check-sops-recipients.py
+        language: python
+        additional_dependencies: [pyyaml==6.0.5]
+        pass_filenames: false
+        files: '(\.(ya?ml|json)$|^\.sops-retired-recipients$)'
