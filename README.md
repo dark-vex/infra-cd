@@ -27,12 +27,14 @@ This project is a personal exercise in infrastructure-as-code. My infrastructure
 | gozzi-01-lug | Server | HP Proliant DL360 Gen9 | 2x Xeon E5-2680 v4 | 128 GB | 2x500GB SSD + 3x960GB SSD | Yes | LUG 🇨🇭 | 10 Gbit down/up | ✅ |
 | gozzi-02-lug | Server | HP Proliant DL380e Gen8 | 2x Xeon E5-2420 v2 | 64 GB | 2x72GB SAS 15K rpm + 16x600GB SAS 10K rpm | Yes | LUG 🇨🇭 | 10 Gbit down/up | ✅ |
 | ms01-mxp | MicroServer | Miniserver MS-01 | 1x i9-13900H | 64 GB | 1x2TB M.2 SSD + 1x1920GB U.2 SSD | Yes | MXP 🇮🇹 | 2x2.5 Gbit down/1 Gbit up | ✅ |
+| dcknuc | Server | Intel NUC7CJYH | — | — | — | — | MXP 🇮🇹 | — | ✅ |
 | mail2 | VPS | N/A | 2 Cores | 4 GB | 1x40 GB | Yes | NBG 🇩🇪 | 5 Gbit down/up | ✅ |
-| reverse01 | VPS | N/A | 1 Core | 1 GB | — | No | ZRH 🇨🇭 | 500 Mbit down/up | ✅ |
-| reverse02 | VPS | N/A | 1 Core | 1 GB | — | No | ZRH 🇨🇭 | 500 Mbit down/up | ✅ |
 | k8s-arm | VPS | N/A | 4 Cores | 12 GB | — | No | ZRH 🇨🇭 | 1 Gbit down/up | ✅ |
+| teleport | VPS | OCI (ZRH) | 1 Core | 1 GB | 47 GB | — | ZRH 🇨🇭 | — | ✅ |
+| test-vpn | VPS | OCI (ZRH) | 1 Core | 1 GB | 47 GB | — | ZRH 🇨🇭 | — | ✅ |
 | vpn-01 | VPS | N/A | 1 Core | 1 GB | — | No | NL 🇳🇱 | 500 Mbit down/up | ✅ |
 | vpn-02 | VPS | N/A | 1 Core | 1 GB | — | No | NL 🇳🇱 | 500 Mbit down/up | ✅ |
+| rmon-vpn | VPS | Hostbrr (FRA) | 2 Cores | 10 GB | 80 GB | — | FRA 🇩🇪 | — | ✅ |
 
 ## Kubernetes Clusters ☸️
 
@@ -49,15 +51,22 @@ This project is a personal exercise in infrastructure-as-code. My infrastructure
 
 | Directory | Purpose | CI Runner |
 |---|---|---|
-| `terraform/DNS/` | Cloudflare DNS records | — |
-| `terraform/hetzner/` | Hetzner Cloud VPS | self-hosted |
-| `terraform/oci/` | Oracle Cloud Infrastructure | — |
-| `terraform/proxmox/gozzi-hpelvisor/` | Gozzi-01 + hpelvisor Proxmox hosts (LUG) | LGU |
-| `terraform/proxmox/rabbit/` | Rabbit-01 Proxmox host (BGY) | self-hosted |
-| `terraform/cloudflare-tunnel/` | Cloudflare Tunnel routing | self-hosted |
-| `terraform/grafana/` | Grafana folders and dashboards | self-hosted |
-| `terraform/netbox/` | NetBox DCIM/IPAM state (Cloudflare R2 backend) | self-hosted |
-| `terraform/authentik/` | Authentik SSO (staged import) | self-hosted |
+| `terraform/DNS/` | Cloudflare DNS records | `[self-hosted, PSP, terraform]` |
+| `terraform/auth0/` | Auth0 SSO tenant | `[self-hosted, PSP, terraform]` |
+| `terraform/authentik/` | Authentik SSO | `[self-hosted, PSP, terraform]` |
+| `terraform/aws/` | AWS S3 buckets | `[self-hosted, PSP, terraform]` |
+| `terraform/backblaze/` | Backblaze B2 bucket | `[self-hosted, PSP, terraform]` |
+| `terraform/cloudflare-tunnel/` | Cloudflare Tunnel routing | `[self-hosted, PSP, terraform]` |
+| `terraform/grafana/` | Grafana folders, dashboards, alerts & contact points | `[self-hosted, PSP, terraform]` |
+| `terraform/hetzner/` | Hetzner Cloud VPS | `[self-hosted, PSP, terraform]` |
+| `terraform/hostbrr/` | Hostbrr VPS (`rmon-vpn`) | `[self-hosted, PSP, terraform]` |
+| `terraform/netbox/` | NetBox DCIM/IPAM state (Cloudflare R2 backend) | `[self-hosted, PSP, terraform]` |
+| `terraform/oci/` | Oracle Cloud Infrastructure (`k8s-armchair`, `teleport`, `test_vpn`, `ams_vpn`) | `[self-hosted, PSP, terraform]` |
+| `terraform/portainer/` | Portainer BE configuration & Git stacks | `[self-hosted, PSP, terraform]` |
+| `terraform/proxmox/gozzi-hpelvisor/` | Gozzi-01 + hpelvisor Proxmox hosts (LUG) | `[self-hosted, LGU, terraform]` |
+| `terraform/proxmox/rabbit/` | Rabbit-01 Proxmox host (BGY) | `[self-hosted, PSP, terraform]` |
+| `terraform/proxmox/runners/` | Self-hosted GitHub Actions & e2e runner VMs | Manual (workstation) |
+| `terraform/state-bootstrap/` | AWS S3 state backend, KMS key & GitHub OIDC roles | Manual (workstation) |
 
 ## Terraform Modules
 
