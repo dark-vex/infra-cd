@@ -25,6 +25,17 @@ HCP Terraform was breached (HCSEC-2026-64). Every Terraform state held in HCP Te
 7. **Never modify item `url`/`hostname` fields** unless explicitly instructed — Terraform reads those as API endpoints.
 8. **How to run a CI plan proof.** Only `terraform-grafana-drift.yml` has `workflow_dispatch`. Every other Terraform workflow triggers on `pull_request` touching its stack path. To prove a rotated credential in CI, open a draft PR with a trivial comment-only change under `terraform/<stack>/` (or an empty-diff PR touching that stack path), approve the `terraform-prod` deployment, confirm the plan summary is **`No changes`**, then close the proof PR without merging. Where Terraform writes credentials *into* a remote system (Portainer registries, Portainer GitOps source, Portainer stack `env_item`s, Grafana Slack contact point), an **`apply`** (local or merged PR) is required to push the new value.
 
+## Handling a Credential Safely
+
+Apply these rules for every command or interactive session referenced below:
+
+- **Private terminal only:** no screen recording, screen sharing, or terminal transcript/session logging.
+- **Disable shell history before touching any secret:** in bash run `set +o history; unset HISTFILE`; in zsh run `unsetopt HIST_SAVE_BY_COPY; HISTFILE=/dev/null`.
+- **Never pass a secret as a CLI argument** (exposes it in shell history and process listings). Read it via a non-echoing prompt (`read -rs SECRET`), pass it only through stdin or a single-command environment variable, and clear it immediately (`unset SECRET`).
+- **Database password changes:** use an interactive client with client history disabled (`PSQL_HISTORY=/dev/null psql` with `\password <user>`, or `MYSQL_HISTFILE=/dev/null mysql` typing the statement interactively) — never put passwords inline on a shell command line.
+- **One-time secrets printed by a CLI:** prefer generating the credential in the vendor web console and copying it straight into 1Password; if a CLI must be used, pipe its output straight into `op item edit`/`op item create` over stdin without echoing to the terminal.
+- **Store and clear immediately:** save every new credential directly into 1Password, clear clipboard/shell variables (`unset VAR`), and verify revocations in the vendor console (or audit logs) rather than replaying an old secret on a command line.
+
 ---
 
 ## Summary Table
@@ -37,7 +48,7 @@ HCP Terraform was breached (HCSEC-2026-64). Every Terraform state held in HCP Te
 | 4 | OCI API Key — AMS Tenancy | CODE-137 | `terraform/oci/ams_vpn` | None in repo | Low (1 stack; fingerprint binding) | Todo |
 | 5 | Backblaze B2 App Key (`"Backblaze Nextcloud-Fastnetserv bucket"`) | CODE-137 | `terraform/backblaze` | Check overlap with K8s `velero-cloud-credentials` | Medium (Velero backups if same keyID) | Todo |
 | 6 | Hostbrr / VirtFusion API Key (`"Hostbrr API - Terraform"`) | CODE-137 | `terraform/hostbrr` | None in repo | Low (TF plans only; `prevent_destroy`) | Todo |
-| 7 | AWS Static IAM Key (`"AWS backup-s3"` / `terraform-s3-read`) | CODE-137 | Formerly `terraform/aws` (now OIDC) | None in repo | Done for TF (deactivate/delete IAM key) | Done (TF) / Verify IAM |
+| 7 | AWS Static IAM Key (former `"AWS backup-s3"` item) | CODE-137 | Formerly `terraform/aws` (now OIDC) | None in repo | Done for TF (match key ID in IAM before deleting) | Done (TF) / Verify IAM |
 | 7b | Live K8s AWS S3 Backup IAM Keys (5 `OnePasswordItem`s) | CODE-137 | None (not in HCP state; K8s backup consumers) | `kubenuc` & `k8s-vms-daniele` DB backup CronJobs | Medium (backup failure if old key deleted before sync) | Todo (with consumers) |
 | 8 | Auth0 M2M Client Secret (`"Auth0 Terraform M2M"`) | CODE-138 | `terraform/auth0` | None in repo | Medium (no overlap on rotate; 24h issued JWTs) | Todo |
 | 9 | Authentik Service Account Token (`"Authentik Terraform"`) | CODE-138 | `terraform/authentik` | None in repo | Low (TF plans only; overlap supported) | Todo |
@@ -53,7 +64,7 @@ HCP Terraform was breached (HCSEC-2026-64). Every Terraform state held in HCP Te
 | 19 | Proxmox Host Root Passwords (`rabbit`, `gozzi`, `hpelvisor`, `ec200`) | CODE-138 | `terraform/proxmox/{rabbit,gozzi-hpelvisor,runners}` (+ removed `ec200`) | Break-glass host SSH & web UI | Critical (SSH lock-out risk; plans cannot prove SSH) | Todo |
 | 20 | Proxmox Guest SSH Public Keys + `PUB_KEY` | CODE-138 | `terraform/proxmox/*`, `terraform/hetzner` | `ansible/seaweedfs/bootstrap.yml` | Conditional (public keys only; rotate only if private key exposed) | Conditional |
 | 21 | Portainer Bareos Secrets (`env-6`, `env-8`) | CODE-140 | `terraform/portainer` | Check S3 target & Slack overlap | High (DB initdb pitfall + remote Bareos clients) | Todo |
-| 22 | Portainer `env-6/n8n` DB Passwords | CODE-140 | `terraform/portainer` | None in repo | Medium (DB `ALTER USER` before `terraform apply`) | Todo |
+| 22 | Portainer `env-6/n8n` DB Passwords | CODE-140 | `terraform/portainer` | None in repo | Medium (interactive DB `\password` before `terraform apply`) | Todo |
 | 23 | Portainer `env-7` NAS Secrets (`minio`, `seaweedfs`, `acme-nas-certificate`) | CODE-140 | `terraform/portainer` | Check S3 clients & CF token overlap | High (NAS window Fri ~21:00–Mon 10:00 local only) | Todo |
 | 24 | Portainer `env-6/grafana-unifi` unused `password` | CODE-140 | `terraform/portainer` | Check upstream (likely UniFi) — value was in HCP state | Low–Medium (rotate at source if valid, then drop field) | Todo |
 | 25 | Shared LXC Root Password (`lxc_access`) | CODE-140 | `terraform/proxmox/{rabbit,gozzi-hpelvisor}` (+ removed `ec200`) | 17 declared LXCs (8 `started=true`, 9 `started=false`) | Medium (TF ignores changes; rotate out-of-band on LXCs) | Todo |
@@ -68,7 +79,7 @@ Work top-to-bottom. Each wave groups credentials by exposure urgency, blast radi
 
 1. **Wave 0 — Active IOC & Immediate P0s (do first):**
    - **#1 Cloudflare `CLOUDFLARE_API_TOKEN`** (confirmed Azure-range usage in CODE-141).
-   - **#7 AWS `"AWS backup-s3"` / `terraform-s3-read`** (verify disabled in IAM; delete after confirming zero CloudTrail activity).
+   - **#7 AWS former `"AWS backup-s3"` key** (match its access-key ID in IAM first, check CloudTrail/last-used, then deactivate/delete that key).
    - **#8 Auth0 M2M Secret** (no native overlap, 24h issued-token tail — rotate early so the 24h window closes quickly).
    - **#18 Proxmox API Tokens** (preserve CODE-141 `pveproxy`/journal logs first, then rotate one host at a time).
    - **#19 Proxmox Host Root Passwords** (including `ec200` if still powered on; keep an open console session per host).
@@ -89,7 +100,7 @@ Work top-to-bottom. Each wave groups credentials by exposure urgency, blast radi
 4. **Wave 3 — CODE-140 Application Secrets, Shared LXC Password, Slack Webhooks (P1):**
    - **#26 Slack Incoming Webhooks** (create new webhook URL(s) first, propagate to all 10 consumers, test every one, then delete old URL).
    - **#25 Shared LXC Root Password (`lxc_access`)** (rotate out-of-band on running + stopped LXCs, then update 1P).
-   - **#22 `env-6/n8n` DB Passwords** and **#21 `env-6`/`env-8` Bareos Secrets** (always `ALTER USER` inside DB before `terraform apply`).
+   - **#22 `env-6/n8n` DB Passwords** and **#21 `env-6`/`env-8` Bareos Secrets** (always update DB passwords interactively with history disabled before `terraform apply`).
    - **#23 `env-7` NAS Stacks (`minio`, `seaweedfs`, `acme-nas-certificate`)** — **ONLY during the weekend NAS window (Friday ~21:00 to Monday 10:00 local / 08:00 UTC; never start within the final hour before Monday 10:00 local).**
 5. **Wave 4 — Conditional / Cleanup:**
    - **#20 Proxmox Guest SSH Public Keys + `PUB_KEY`** (only if a private half was exposed).
@@ -122,7 +133,7 @@ Work top-to-bottom. Each wave groups credentials by exposure urgency, blast radi
 5. **Where the new value goes:** Update field `password` in the 1Password item read at `terraform/hetzner/main.tf:6-9`, then restart 1Password Connect.
 6. **Proof it works:** Trigger a PR plan on `.github/workflows/terraform.yml`; gate = **`No changes`**.
 7. **Order and blast radius:** Wave 1 (quick win). Affects Terraform only; the managed server has delete/rebuild protection. Rollback: restore prior `password` in 1Password and restart Connect.
-8. **Done = revoke the old one:** In Hetzner Console → **Security → API Tokens**, delete the old token (revocation is instant). Confirm with `curl -H "Authorization: Bearer <old>" https://api.hetzner.cloud/v1/servers` returning `401`.
+8. **Done = revoke the old one:** In Hetzner Console → **Security → API Tokens**, delete the old token (revocation is instant). Confirm it no longer appears in the project's API Tokens list (if you also run an API `401` check, feed the header via stdin per *Handling a Credential Safely* rather than inline on the command line).
 
 ### 3. OCI API Key — Primary Tenancy (`"OCI API Key"`, Shared Across 3 Stacks)
 1. **What & ticket:** Oracle Cloud Infrastructure API signing keypair (`api_key_pem` + fingerprint) for the primary tenancy (`CODE-137`).
@@ -168,15 +179,19 @@ Work top-to-bottom. Each wave groups credentials by exposure urgency, blast radi
 7. **Order and blast radius:** Wave 1. Low blast radius (import-only stack with `prevent_destroy`; running VPS is unaffected).
 8. **Done = revoke the old one:** Revoke/delete the old token in the VirtFusion API panel (or via support ticket confirmation). Confirm the old token returns `401 Unauthorized` against `/api/v1/connect`.
 
-### 7. AWS Static IAM Key (`"AWS backup-s3"` / `terraform-s3-read`) — Done for Terraform
-1. **What & ticket:** Static AWS IAM access key formerly used by `terraform/aws/` (`CODE-137`).
+### 7. AWS Static IAM Key (Former `"AWS backup-s3"` Item) — Done for Terraform
+1. **What & ticket:** Static AWS IAM access key formerly used by `terraform/aws/` (`CODE-137`). **Note:** the repo cannot prove which IAM user owns the key stored in `"AWS backup-s3"` — the legacy user `terraform-s3-read` named in `docs/code139-owner-checklist.md:51` is a **hypothesis, not a confirmed fact**.
 2. **Where it is read:** **No longer read anywhere in the repo.** `terraform/aws/` was migrated off 1Password onto the dedicated OIDC management role `terraform-aws-s3-manage` (`TF_AWS_MANAGE_ROLE`) in CODE-144 (`terraform/aws/provider.tf:1-6`, `.github/workflows/terraform-aws.yml:42-51`).
-3. **All other consumers:** Zero live consumers in the repo for `"AWS backup-s3"` or `terraform-s3-read`. (K8s database backups use separate 1Password items — see #7b below.) Check AWS CloudTrail / IAM Access Key Last Used to rule out external scripts.
-4. **How to rotate at the vendor:** Already disabled; no replacement static key is needed for Terraform.
-5. **Where the new value goes:** None (archive the `"AWS backup-s3"` 1Password item once confirmed unused).
+3. **All other consumers:** Zero live consumers in the repo for `"AWS backup-s3"`. (K8s database backups use separate 1Password items — see #7b below.) Check AWS CloudTrail / IAM Access Key Last Used for the matched key ID to rule out external scripts.
+4. **How to rotate at the vendor:** No replacement static key is needed for Terraform (OIDC replaced it).
+5. **Where the new value goes:** None (archive the `"AWS backup-s3"` 1Password item once the matched IAM key is deleted).
 6. **Proof it works:** `.github/workflows/terraform-aws.yml` already runs cleanly via OIDC (`No changes`).
-7. **Order and blast radius:** Wave 0 verification. Zero Terraform blast radius.
-8. **Done = revoke the old one:** Per `docs/code139-owner-checklist.md:50-53`, confirm the `terraform-s3-read` access key is **Inactive** in AWS Console → **IAM → Users → Security credentials** (reversible), then **Delete** it after a week of zero usage alongside the other idle keys (`aws-cli`, `birrificiosottobisio-backups`).
+7. **Order and blast radius:** Wave 0 verification. Zero Terraform blast radius, but deleting the wrong IAM key without matching its ID first would leave the exposed key active while breaking an unrelated consumer.
+8. **Done = revoke the old one:** Before deleting anything:
+   1. Open `"AWS backup-s3"` in 1Password and read its non-secret access-key identifier (`AKIA...` prefix).
+   2. Match that **exact access-key ID** to its owning IAM user in AWS Console → **IAM → Users → Security credentials** (or `aws iam list-access-keys` across users).
+   3. Inspect **Access Key Last Used** and CloudTrail events for **that matched key ID**.
+   4. Confirm **that matched key** is **Inactive** (reversible), wait a week with zero usage, then **Delete** it. Separately verify and clean up the idle keys listed in `docs/code139-owner-checklist.md:50-53` (`terraform-s3-read`, `aws-cli`, `birrificiosottobisio-backups`).
 
 ### 7b. Live K8s AWS S3 Backup IAM Keys (`CODE-137`)
 1. **What & ticket:** Live static AWS IAM user keys used by Kubernetes database backups to S3 (`eu-south-1`), tracked in `docs/code139-owner-checklist.md:53` ("the four live keys are rotated later with their consumers", `CODE-137`). Not in HCP Terraform state directly, but in scope if exposed via Connect (`k8s_secrets` vault).
@@ -189,7 +204,7 @@ Work top-to-bottom. Each wave groups credentials by exposure urgency, blast radi
 3. **All other consumers:** Consumed by the corresponding backup CronJobs / Zalando Postgres backup pods in `kubenuc` (`clusters/kubenuc/components/db-backup-cronjob/backup.yml:52-66`) and `k8s-vms-daniele` (`clusters/k8s-vms-daniele/apps/awx/backup/backup.yml`). Check IAM console to map each 1Password item to its exact IAM user and rule out external scripts.
 4. **How to rotate at the vendor:** AWS Console → **IAM → Users → (user) → Security credentials → Create access key** (AWS allows up to **2 active access keys per IAM user** for full overlap; if a user already has 2 keys, deactivate/delete the unused one first).
 5. **Where the new value goes:** Update the access key ID and secret access key fields in each corresponding 1Password item (one user/item at a time), restart 1Password Connect, and wait for the 1Password Operator to sync the Kubernetes `Secret` (CronJobs read the Secret fresh at next run; for long-running Zalando Postgres pods, verify Reloader or roll pods if needed).
-6. **Proof it works:** Trigger a manual backup Job (`kubectl create job --from=cronjob/...`) or verify the next scheduled backup succeeds and uploads a fresh object to S3.
+6. **Proof it works:** Prefer waiting for the next scheduled backup CronJob run and confirming `Completed` plus a fresh object in S3. If immediate proof is required, run an **approved, namespaced one-off** Job (`kubectl --context <ctx> -n <ns> create job --from=cronjob/<name> verify-rot-<date>`), confirm completion and S3 upload, then **immediately delete the one-off Job** (`kubectl --context <ctx> -n <ns> delete job verify-rot-<date>`) and verify `kubectl --context <ctx> -n <ns> get jobs` shows no leftover manual job.
 7. **Order and blast radius:** Wave 2 (one IAM user at a time, after Connect rotation). Medium blast radius: backups fail if the old key is deactivated before the K8s Secret syncs.
 8. **Done = revoke the old one:** In AWS IAM → **Security credentials**, **Deactivate** the old access key first, confirm the next backup run passes, then **Delete** the old key.
 
@@ -223,10 +238,10 @@ Work top-to-bottom. Each wave groups credentials by exposure urgency, blast radi
 3. **All other consumers:**
    - **Harbor (`kubenuc`):** Configured in Harbor Admin UI → **Configuration → Authentication (OIDC)** (not stored in Kubernetes manifests in git).
    - **Pangolin:** Configured in Pangolin's OIDC identity provider settings (outside this repo).
-4. **How to rotate at the vendor:** Authentik Admin UI → **Applications → Providers → (`Harbor-provider` / `Provider for Pangolin`) → Edit → Client Secret** (replace with a newly generated high-entropy secret and Save). **No native dual-secret overlap** — updating the provider invalidates the old secret immediately for new OIDC token exchanges (existing user sessions continue until token/session expiry).
-5. **Where the new value goes:** Immediately update the matching OIDC Client Secret in Harbor Admin UI (for Harbor) and Pangolin UI/config (for Pangolin), and record the new secret in its 1Password item (if tracked). No HCL change is needed because `client_secret` is omitted from `providers.tf`.
+4. **How to rotate at the vendor:** First record/confirm the current `client_secret` is retained securely in 1Password item history (never in terminal logs) for rollback. Then in Authentik Admin UI → **Applications → Providers → (`Harbor-provider` / `Provider for Pangolin`) → Edit → Client Secret**, replace with a newly generated high-entropy secret and Save (verified against Authentik docs: the Client Secret field is editable and accepts an arbitrary pasted value). **No native dual-secret overlap** — saving invalidates the old secret immediately for new OIDC token exchanges (existing user sessions continue until token/session expiry).
+5. **Where the new value goes:** Immediately update the matching OIDC Client Secret in Harbor Admin UI (for Harbor) and Pangolin UI/config (for Pangolin), and save the new secret in its 1Password item (keeping the prior revision until proof passes). No HCL change is needed because `client_secret` is omitted from `providers.tf`.
 6. **Proof it works:** Sign out and complete a fresh OIDC SSO login into Harbor and Pangolin, then trigger a PR plan on `.github/workflows/terraform-authentik.yml` to confirm **`No changes`** (state refreshes the computed secret cleanly without diff).
-7. **Order and blast radius:** Wave 2 (one provider at a time during a low-traffic window). High blast radius on interactive SSO logins until both sides match; keep a break-glass local admin login ready for Harbor and Pangolin before clicking Save.
+7. **Order and blast radius:** Wave 2 (one provider at a time during a low-traffic window). High blast radius on interactive SSO logins until both sides match; keep a break-glass local admin login ready for Harbor and Pangolin before clicking Save. **Rollback (supported by Authentik):** because Authentik's OAuth2 **Client Secret** field accepts a pasted custom value, if the fresh SSO login fails you can restore the securely retained prior `client_secret` from 1Password item history on **both** sides (Authentik provider → Edit → Client Secret → Update, and Harbor/Pangolin UI) and verify login recovers; alternatively perform **forward recovery** by generating a second fresh secret, pasting it into Authentik then the consumer, and verifying a fresh OIDC login before proceeding.
 8. **Done = revoke the old one:** Saving the new `client_secret` in Authentik immediately revokes the old one. Confirm old credentials cannot exchange an authorization code (and check Authentik Events for any `invalid_client` errors from missed consumers).
 
 ### 11. Portainer API Key (`"Portainer-Terraform"` `api_key`)
@@ -255,9 +270,9 @@ Work top-to-bottom. Each wave groups credentials by exposure urgency, blast radi
 3. **All other consumers:** None found in the repo (no `imagePullSecret` or `dockerconfigjson` references this robot). Check Harbor UI for any external pull clients.
 4. **How to rotate at the vendor:** Harbor UI → **Administration → Robot Accounts** (or Project → Robot Accounts). **"Refresh secret" invalidates the old secret immediately** (verified against Harbor docs). For zero-downtime overlap, **create a new read-only pull robot account** with identical project pull permissions (new `robot$...` username + secret), switch Portainer via Terraform apply, then delete the old robot.
 5. **Where the new value goes:** Update `username` (if new robot) and `password` in `"Portainer-Registry-Harbor"`, restart 1Password Connect, and **run `terraform apply`** in `terraform/portainer/` (Portainer only receives the new password via an apply; registry-only apply does not touch `env-7` NAS stacks).
-6. **Proof it works:** Confirm `terraform-portainer.yml` post-apply drift check is clean (`0` drifting resources), then run **Pull and redeploy** on one Harbor-backed stack in Portainer UI.
+6. **Proof it works:** Confirm `terraform-portainer.yml` post-apply drift check is clean (`0` drifting resources), then run a **non-mutating** registry auth check — use Portainer's registry connection check (or a read-only authenticated Harbor OCI manifest `HEAD` / `/v2/` token check with the new robot credentials via stdin per *Handling a Credential Safely*; do **not** click "Pull and redeploy" in the UI, which mutates live state outside GitOps and can pass from a cached image).
 7. **Order and blast radius:** Wave 2. Medium blast radius: if refreshed in place, Harbor image pulls from Portainer fail until `terraform apply` runs (running containers are unaffected).
-8. **Done = revoke the old one:** Delete (or disable then delete) the old robot account in Harbor UI. Confirm `docker login` with the old robot fails (`401 Unauthorized`).
+8. **Done = revoke the old one:** Delete (or disable then delete) the old robot account in Harbor UI and confirm it no longer appears in the Robot Accounts list (if also verifying `401` via CLI, pass credentials on stdin per *Handling a Credential Safely*).
 
 ### 14. Portainer DockerHub Registry Credential (`"Portainer-Registry-DockerHub"`)
 1. **What & ticket:** Docker Hub pull credentials stored in Portainer (`CODE-138`).
@@ -267,7 +282,7 @@ Work top-to-bottom. Each wave groups credentials by exposure urgency, blast radi
 5. **Where the new value goes:** Update `password` (and `username` if needed) in `"Portainer-Registry-DockerHub"`, restart 1Password Connect, and **run `terraform apply`** in `terraform/portainer/`.
 6. **Proof it works:** Confirm clean post-apply drift check and a successful Docker Hub image pull in Portainer.
 7. **Order and blast radius:** Wave 2. Low blast radius (worst case before apply: anonymous Docker Hub pull rate limits).
-8. **Done = revoke the old one:** Delete the old PAT in Docker Hub → **Personal Access Tokens**. Confirm `docker login` with the old PAT fails.
+8. **Done = revoke the old one:** Delete the old PAT in Docker Hub → **Personal Access Tokens** (if verifying failure via `docker login`, use `--password-stdin` per *Handling a Credential Safely*).
 
 ### 15. Portainer GitOps Source GitHub PAT (`"Portainer-GitOps-Source"`)
 1. **What & ticket:** Fine-grained GitHub PAT (read-only on private `infra-cd-docker`) used by Portainer GitOps polling (`CODE-138`).
@@ -275,9 +290,9 @@ Work top-to-bottom. Each wave groups credentials by exposure urgency, blast radi
 3. **All other consumers:** None found in the repo (`scripts/forgejo-github-mirror.py:23` uses a separate PAT). Check outside the repo.
 4. **How to rotate at the vendor:** GitHub → **Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token** scoped strictly to `dark-vex/infra-cd-docker` with **Contents: Read-only** and a bounded expiry. **Do not click "Regenerate"** (invalidates immediately); creating a second token gives full overlap.
 5. **Where the new value goes:** Update `password` in `"Portainer-GitOps-Source"`, restart 1Password Connect, and **run `terraform apply`** in `terraform/portainer/`.
-6. **Proof it works:** Confirm clean post-apply drift check, and verify a Portainer stack GitOps poll succeeds against `infra-cd-docker` (Portainer UI → Stack → **Pull and redeploy** or check next 30m poll log).
+6. **Proof it works:** Confirm `terraform-portainer.yml` post-apply drift check is clean (`0` drifting resources), then wait for the next scheduled 30-minute Portainer GitOps Source poll and confirm in Portainer's stack status and activity logs that the poll succeeded against `infra-cd-docker` with zero authentication errors (do **not** use "Pull and redeploy" in the UI, which mutates live state outside GitOps).
 7. **Order and blast radius:** Wave 2. Medium blast radius: revoking the old PAT before `terraform apply` breaks 30m GitOps polling for all 16 Portainer stacks (running containers keep running).
-8. **Done = revoke the old one:** Delete the old fine-grained PAT in GitHub Settings. Confirm `git ls-remote` against `infra-cd-docker` with the old token fails with `401/403`.
+8. **Done = revoke the old one:** Delete the old fine-grained PAT in GitHub → **Settings → Developer settings → Fine-grained tokens** and confirm it no longer appears in active tokens (revocation is immediate; if also testing `401/403` via CLI, pass the token via stdin per *Handling a Credential Safely*).
 
 ### 16. NetBox API Token (`"NetBox API token"`)
 1. **What & ticket:** NetBox Cloud API token with write access (`CODE-138`). Note exposure nuance: `terraform/netbox/` was only on HCP between 2026-05-02 (#1362) and 2026-05-15 (#1404) before moving to Cloudflare R2, so HCP only holds the token if it has not been rotated since May 2026. Rotate anyway to close both the May HCP window and any old-runner exposure.
@@ -293,7 +308,7 @@ Work top-to-bottom. Each wave groups credentials by exposure urgency, blast radi
    4. Update operator shell `NETBOX_TOKEN` / `docker/agents` environment if sharing this token.
 6. **Proof it works:** (a) Trigger a PR plan on `.github/workflows/terraform-netbox.yml` → **`No changes`**; (b) launch one AWX `zabbix-hosts` job in check mode and confirm NetBox inventory sync succeeds; (c) test a read-only NetBox MCP query.
 7. **Order and blast radius:** Wave 2. High blast radius because it feeds Terraform, AWX Zabbix sync, Ansible dynamic inventories, and MCP. Keep the old token valid until all three proofs pass.
-8. **Done = revoke the old one:** Delete the old token in NetBox → **API Tokens**. Confirm `curl -H "Authorization: Token <old>"` (or `Bearer`) against `/api/status/` returns `401/403`.
+8. **Done = revoke the old one:** Delete the old token in NetBox → **API Tokens** and confirm it no longer appears in the token list (revocation is immediate; if also testing `401/403` against `/api/status/`, feed the authorization header via stdin per *Handling a Credential Safely*).
 
 ### 17. Grafana Cloud Service Account Token
 1. **What & ticket:** Grafana Cloud Service Account token (`glsa_...`, Editor role) (`CODE-138`).
@@ -303,7 +318,7 @@ Work top-to-bottom. Each wave groups credentials by exposure urgency, blast radi
 5. **Where the new value goes:** Update `password` in the 1Password item read at `terraform/grafana/providers.tf:39-42` (keep `url` untouched), then restart 1Password Connect.
 6. **Proof it works:** Manually trigger `.github/workflows/terraform-grafana-drift.yml` via **`workflow_dispatch`** (plan-only, requires no PR); confirm green run with no drift and no `error` issue opened.
 7. **Order and blast radius:** Wave 1 (fastest quick win). Low blast radius (Terraform & drift check only; live dashboards and alerts keep running).
-8. **Done = revoke the old one:** Delete the old token on the Service Account page in Grafana UI. Confirm `curl -H "Authorization: Bearer <old>" <stack-url>/api/org` returns `401`.
+8. **Done = revoke the old one:** Delete the old token on the Service Account page in Grafana UI and confirm it no longer appears in active tokens (revocation is immediate; if also testing `401` against `/api/org`, feed the authorization header via stdin per *Handling a Credential Safely*).
 
 ### 18. Proxmox API Tokens — 3 Active Hosts (`rabbit`, `gozzi`, `hpelvisor`)
 1. **What & ticket:** Proxmox VE API tokens (`user@realm!tokenid=secret`) for the PSP (`rabbit`) and BIO (`gozzi`, `hpelvisor`) hypervisors (`CODE-138`). **How `setup-*.sh` works:** the scripts do **not** create tokens; they are `data "external"` wrappers that fetch custom field `api_token` from each host's 1Password item via Connect REST and emit `{"api_token": "..."}`, which Terraform stored **in plaintext in HCP state**.
@@ -313,13 +328,7 @@ Work top-to-bottom. Each wave groups credentials by exposure urgency, blast radi
    - **BIO (`gen8` / `hpelvisor`):** `terraform/proxmox/gozzi-hpelvisor/data.tf:10-13,34` (`setup-hpelvisor.sh:6-11` → `provider.tf:41`) AND `terraform/proxmox/runners/data.tf:10-13,35` (`setup-hpelvisor.sh:6-11` → `provider.tf:37`).
    Workflows: `.github/workflows/terraform-psp.yml` (`[self-hosted, PSP, terraform]`), `.github/workflows/terraform-bio.yml` (`[self-hosted, LGU, terraform]`), plus local hand-applied `terraform/proxmox/runners/`.
 3. **All other consumers:** None in the repo read these 1Password `api_token` fields. Separate Proxmox credentials exist outside these items (audit and rotate separately if exposed): `monitoring@pve!exporter` (`ansible/pve-monitoring/playbook.yml:5`), `netbox-discover` tokens (`scripts/netbox-proxmox-ip-discover.py:11,17`), `scripts/proxmox-discover.py`, `.mcp.json:27-38` (`$PROXMOX_MCP_CONFIG_DIR` outside repo), and the Auth0 "Proxmox" OIDC realm secret.
-4. **How to rotate at the vendor:** Proxmox cannot regenerate an existing token ID's secret; create a **new token ID** (e.g., `terraform-2612`) for full overlap (preserve CODE-141 `pveproxy`/journal logs and audit `pveum user token list <user>` first):
-   ```sh
-   pveum user token add <user@realm> <newid> --privsep <same-as-old>
-   # If privsep=1, mirror existing ACLs:
-   pveum acl modify / --tokens '<user@realm>!<newid>' --roles <same-roles>
-   ```
-   (Tokens are cluster-wide in `/etc/pve/priv/token.cfg` if nodes are clustered, and independent of the root password.)
+4. **How to rotate at the vendor:** Proxmox cannot regenerate an existing token ID's secret; create a **new token ID** (e.g., `terraform-2612`) for full overlap (preserve CODE-141 `pveproxy`/journal logs and audit existing tokens via **Datacenter → Permissions → API Tokens** or `pveum user token list <user>` first). **Prefer the Proxmox Web UI** (**Datacenter → Permissions → API Tokens → Add**; mirror the old token's privilege separation and copy ACLs under **Datacenter → Permissions → Add → API Token Permission**) so the one-time secret is copied straight into 1Password without printing to terminal output. If using the CLI (`pveum user token add`), follow *Handling a Credential Safely* (private terminal, no transcript, history off, pipe JSON directly into 1Password without echoing). Tokens are cluster-wide in `/etc/pve/priv/token.cfg` if nodes are clustered, and independent of the root password.
 5. **Where the new value goes:** Update field labelled **exactly `api_token`** (`user@realm!newid=<secret>`) on that host's 1Password item (do not rename the label or edit `hostname`), then restart 1Password Connect (required because `setup-*.sh` calls Connect REST directly).
 6. **Proof it works:** One host at a time, confirm **`No changes`**:
    - PSP (`rabbit`): PR plan on `.github/workflows/terraform-psp.yml` **AND** local `terraform plan` in `terraform/proxmox/runners/`.
@@ -370,7 +379,7 @@ All 7 `Portainer-Stack-*` items are read via `data.onepassword_item.stack_env` (
    - `SLACK_WEBHOOK_URL`: check whether it shares the `#infrastructure` webhook (entry #26).
    - `BAREOS_FD_PASSWORD`/`BAREOS_SD_PASSWORD`: check external Bareos File Daemons / clients (rotating only the stack breaks remote backup clients) and whether persisted Bareos config files in Docker volumes ignore env vars after first boot.
 4. **How to rotate at the vendor:**
-   - **DB passwords (`DB_ADMIN_PASSWORD`, `DB_PASSWORD`) — CRITICAL `initdb` pitfall:** Postgres/MySQL containers only read DB password env vars on initial empty-volume `initdb`. Back up the DB volume, run `ALTER USER` inside the running DB container **first**, then update 1Password and run `terraform apply`.
+   - **DB passwords (`DB_ADMIN_PASSWORD`, `DB_PASSWORD`) — CRITICAL `initdb` pitfall:** Postgres/MySQL containers only read DB password env vars on initial empty-volume `initdb`. Back up the DB volume, then update both DB user passwords inside an interactive DB session with history disabled (`PSQL_HISTORY=/dev/null` + `\password` for Postgres, or `MYSQL_HISTFILE=/dev/null` for MySQL — per *Handling a Credential Safely*, never inline on the shell command line), **before** updating 1Password and running `terraform apply`.
    - **S3 keys:** Create a second key on the target S3 service (AWS IAM / B2 / MinIO / SeaweedFS) for overlap, switch via 1P + `terraform apply`, then revoke old key.
    - **Bareos FD/SD/WebUI:** Update persisted Bareos configs and any external clients in lockstep with the 1P env vars.
    - **Slack:** Coordinate with entry #26.
@@ -383,11 +392,11 @@ All 7 `Portainer-Stack-*` items are read via `data.onepassword_item.stack_env` (
 1. **What & ticket:** PostgreSQL admin and application user passwords for `n8n` (`CODE-140`).
 2. **Where it is read:** `terraform/portainer/stacks.tf:109-120` (item `Portainer-Stack-env6-n8n`). Secret `env_vars`: `POSTGRES_PASSWORD`, `POSTGRES_NON_ROOT_PASSWORD` (non-secret: `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_NON_ROOT_USER`). Workflow: `.github/workflows/terraform-portainer.yml`.
 3. **All other consumers:** None found in the repo. Check `infra-cd-docker` compose for any sidecar reading these env vars.
-4. **How to rotate at the vendor:** **CRITICAL `initdb` pitfall:** Back up the `n8n` Postgres volume (`terraform/CLAUDE.md:70`), then inside the running Postgres container run `ALTER USER <admin> WITH PASSWORD '<new1>';` and `ALTER USER <non_root> WITH PASSWORD '<new2>';`. (Changing only 1Password + `terraform apply` breaks `n8n` DB login immediately because Postgres ignores `POSTGRES_PASSWORD` on an initialized data dir.)
+4. **How to rotate at the vendor:** **CRITICAL `initdb` pitfall:** Back up the `n8n` Postgres volume (`terraform/CLAUDE.md:70`), then open an interactive `psql` session inside the running Postgres container with history disabled (`PSQL_HISTORY=/dev/null`, per *Handling a Credential Safely*) and run `\password <admin>` and `\password <non_root>` (prompts without echoing; never put passwords inline in shell or SQL history). (Changing only 1Password + `terraform apply` breaks `n8n` DB login immediately because Postgres ignores `POSTGRES_PASSWORD` on an initialized data dir.)
 5. **Where the new value goes:** Update `POSTGRES_PASSWORD` and `POSTGRES_NON_ROOT_PASSWORD` in `Portainer-Stack-env6-n8n`, restart 1Password Connect, and run `terraform apply` in `terraform/portainer/`.
 6. **Proof it works:** Clean post-apply drift check; confirm `n8n` container starts healthy, connects to Postgres cleanly, and runs a workflow.
-7. **Order and blast radius:** Wave 3 (brief `n8n` downtime between `ALTER USER` and `terraform apply` redeploy). Rollback: restore old passwords via `ALTER USER` + revert 1Password item + apply.
-8. **Done = revoke the old one:** `ALTER USER` immediately invalidates the old Postgres passwords. Confirm `psql` auth with the old passwords fails.
+7. **Order and blast radius:** Wave 3 (brief `n8n` downtime between changing the DB passwords and the `terraform apply` redeploy). Rollback: restore the old passwords interactively via `\password` (history disabled) + revert 1Password item + apply.
+8. **Done = revoke the old one:** `\password` immediately invalidates the old Postgres passwords. Confirm interactive `psql` auth (prompted, never inline) with the old passwords fails.
 
 ### 23. Portainer `env-7` NAS Stack Secrets (`minio`, `seaweedfs`, `acme-nas-certificate`)
 1. **What & ticket:** Three NAS-hosted Portainer stack credential sets (`CODE-140`):
@@ -423,7 +432,7 @@ All 7 `Portainer-Stack-*` items are read via `data.onepassword_item.stack_env` (
 3. **All other consumers:** Zero Proxmox VMs and zero Ansible playbooks read `lxc_access`. Live impact is on the **17 declared LXCs** (8 declared `started = true`: `rabbit` VMIDs `800, 804, 807, 808, 809` and `gozzi-hpelvisor` VMIDs `700, 704, 705`; 9 declared `started = false`: `rabbit` `801, 802, 803, 805, 806` and `gozzi-hpelvisor` `400, 401, 701, 801`) — definitely set on the 4 Terraform-created LXCs (`808, 809, 704, 801`) and potentially on any of the 13 adopted LXCs.
 4. **How to rotate at the vendor (CRITICAL Terraform behavior):** `terraform-proxmox-lxc` hardcodes `lifecycle { ignore_changes = [initialization[0].user_account] }` (because `user_account` is ForceNew), so **updating 1Password produces ZERO Terraform diffs and NEVER updates existing LXCs.** Also, `pct set` has no `--password` flag on existing containers. Rotate out-of-band:
    - First confirm SSH key access (`ssh_public_key`/`ssh_public_key_new`) and Proxmox host `pct` access.
-   - **Running LXCs (8):** On each Proxmox host run `pct exec <vmid> -- chpasswd` (feeding `root:<new-or-unique>` via non-logged stdin) OR `pct exec <vmid> -- passwd -l root` (locks password auth while keeping SSH keys and `pct enter` working — preferred where root password login is unneeded), or an ad-hoc Ansible `ansible.builtin.user` task with `no_log: true`.
+   - **Running LXCs (8):** On each Proxmox host run `pct exec <vmid> -- chpasswd` (feeding `root:<new-or-unique>` via non-logged stdin per *Handling a Credential Safely*) OR `pct exec <vmid> -- passwd -l root` (locks password auth while keeping SSH keys and `pct enter` working — preferred where root password login is unneeded), or an ad-hoc Ansible `ansible.builtin.user` task with `no_log: true`.
    - **Stopped LXCs (9):** Either decommission permanently unused containers, or rotate without booting via `pct mount <vmid>` → `chroot /var/lib/lxc/<vmid>/rootfs chpasswd` (or `passwd -l root`) → `pct unmount <vmid>`.
 5. **Where the new value goes:** Update field `password` on the `lxc_access` 1Password item (for future newly created LXCs only) and restart 1Password Connect.
 6. **Proof it works:** Verify SSH key login still works on every running LXC, verify root password login with the old password fails (or is locked), and run PR plans on `terraform-psp.yml` and `terraform-bio.yml` confirming **`No changes`** (0 replaces).
@@ -452,7 +461,7 @@ All 7 `Portainer-Stack-*` items are read via `data.onepassword_item.stack_env` (
    - **Group D — Out-of-band AWX UI:**
      10. AWX notification template `Slack-Notifications` (referenced at `ansible/awx-zabbix-bootstrap/playbook.yml:32,86`, `tasks/main.yml:363,425,479,540`; managed in AWX UI, not provisioned by git).
    - *(Ruled out: Alertmanager is not deployed; BetterStack bridge uses BetterStack API v2; GitHub Actions workflows have 0 Slack webhooks.)*
-4. **How to rotate at the vendor:** Slack App management (`api.slack.com/apps`) → **Incoming Webhooks → Add New Webhook to Workspace** targeting the same channel (verified against Slack docs — modern Slack Apps allow **multiple concurrent webhook URLs** to the same channel for full overlap; optionally mint separate URLs per consumer group to shrink future blast radius). If using a legacy custom integration (no dual URL), create a modern Slack App Incoming Webhook for the channel first, migrate all consumers, then delete the legacy integration.
+4. **How to rotate at the vendor:** In the **Slack App management console** → **Incoming Webhooks → Add New Webhook to Workspace** targeting the same channel (verified against Slack docs — modern Slack Apps allow **multiple concurrent webhook URLs** to the same channel for full overlap; optionally mint separate URLs per consumer group to shrink future blast radius). If using a legacy custom integration (no dual URL), create a modern Slack App Incoming Webhook for the channel first, migrate all consumers, then delete the legacy integration.
 5. **Where the new value goes (propagate to EVERY consumer before deleting the old URL):**
    1. Update `slack-url` (`address`) in 1Password (+ `Falcosidekick_kubenuc`/`Falcosidekick_k8s-vms-daniele` if sharing the URL, + `Portainer-Stack-env{6,8}-bareos` `SLACK_WEBHOOK_URL`).
    2. Restart 1Password Connect.
@@ -464,7 +473,7 @@ All 7 `Portainer-Stack-*` items are read via `data.onepassword_item.stack_env` (
    8. **AWX UI:** Administration → Notifications → `Slack-Notifications` → update webhook URL.
 6. **Proof it works:** Trigger a test notification from **each** consumer (Grafana UI → Contact points → `infra-slack` → Test; Graylog UI → `MailAlertsSlack` → Execute Test Notification; FluxCD event; Falcosidekick startup log + benign test warning; Bareos test notification; AWX UI → Test) and verify every message arrives in Slack.
 7. **Order and blast radius:** Wave 3. Medium blast radius (alerting goes silent if old URL is deleted before all 10 consumers are switched). Zero downtime with modern Slack App overlap.
-8. **Done = revoke the old one:** In `api.slack.com/apps` → **Incoming Webhooks**, click the Trash icon on the old webhook URL (revocation is immediate). Confirm a `curl -X POST -d '{"text":"test"}' <old-url>` returns `404`/`410` (`no_service` / `invalid_token`).
+8. **Done = revoke the old one:** In the **Slack App management console** → **Incoming Webhooks**, click the Trash icon on the old webhook URL (revocation is immediate) and confirm it no longer appears under *Webhook URLs for Your Workspace* (if also verifying `404`/`410` via CLI, read the URL from stdin per *Handling a Credential Safely* rather than inline on the command line).
 
 ---
 
