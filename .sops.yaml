@@ -88,10 +88,6 @@ creation_rules:
   - path_regex: terraform/proxmox/gozzi-hpelvisor/secrets\.sops\.yaml$
     age: age1ru88hxkjcnmne9xf8vsk3ntjreu9yrkzarvhh3396c0sksamr98q6wh96v
 
-  # Terraform Proxmox EC200 (MXP) — LXC hostnames
-  - path_regex: terraform/proxmox/ec200/secrets\.sops\.yaml$
-    age: age1sw5cenyxcc4ckp6fnczmj74lauu8evadlvuynffc0xl35gdk0qnst7st9a
-
   # Terraform OCI test-vpn — instance display_name
   - path_regex: terraform/oci/test_vpn/secrets\.sops\.yaml$
     age: age12ufmxgwl4l4wzt6va53z8kkyettr52qj840n0kj5ckaav3jvvc9qrtq5pt
