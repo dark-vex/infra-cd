@@ -15,13 +15,18 @@ on:
       - '.github/workflows/terraform-portainer.yml'
 
 permissions:
+  id-token: write
   contents: read
   pull-requests: write
+
+concurrency:
+  group: terraform-portainer
+  cancel-in-progress: false
 
 jobs:
   terraform-portainer:
     name: "Terraform Diff - Portainer"
-    runs-on: self-hosted
+    runs-on: [self-hosted, PSP, terraform]
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     environment: terraform-prod
     defaults:
@@ -34,7 +39,14 @@ jobs:
 
       - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4
         with:
-          cli_config_credentials_token: ${{ secrets.TF_API_TOKEN }}
+          terraform_version: 1.17.3
+
+      - name: Assume the state role (OIDC)
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ secrets.TF_STATE_ROLE_PORTAINER }}
+          aws-region: eu-south-1
+          role-duration-seconds: 7200
 
       - name: Terraform fmt
         id: fmt
@@ -43,7 +55,10 @@ jobs:
 
       - name: Terraform Init
         id: init
-        run: terraform init
+        run: terraform init -backend-config="bucket=$STATE_BUCKET" -backend-config="kms_key_id=$STATE_KMS_KEY_ARN"
+        env:
+          STATE_BUCKET: '${{ secrets.TF_STATE_BUCKET }}'
+          STATE_KMS_KEY_ARN: '${{ secrets.TF_STATE_KMS_KEY_ARN }}'
 
       - name: Terraform Validate
         id: validate
@@ -66,7 +81,7 @@ jobs:
         id: plan
         run: |
           set +e
-          terraform plan -no-color -input=false \
+          terraform plan -no-color -input=false -lock-timeout=5m \
             -var 'onepassword_token=${{ secrets.OP_TOKEN }}' \
             -var 'onepassword_endpoint=${{ secrets.OP_ENDPOINT }}' \
             > plan.log 2>&1
@@ -88,6 +103,38 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
           exit "$plan_exit"
+        continue-on-error: true
+        env:
+          SOPS_AGE_KEY: '${{ secrets.SOPS_AGE_KEY_PORTAINER }}'
+
+      # Names only, never values: resource addresses, actions and the names of the changed
+      # attributes, from the plan JSON (same jq as the post-apply drift check below). It lets a
+      # reviewer see WHAT the counted changes are without publishing any value (public repo).
+      - name: Terraform Plan, changed addresses and attribute names
+        if: github.event_name == 'pull_request'
+        run: |
+          set +e
+          terraform plan -no-color -input=false -lock-timeout=5m \
+            -var 'onepassword_token=${{ secrets.OP_TOKEN }}' \
+            -var 'onepassword_endpoint=${{ secrets.OP_ENDPOINT }}' \
+            -out=names.tfplan > names.log 2>&1
+          set -e
+          terraform show -json names.tfplan 2> /dev/null | jq -r '
+            .resource_changes[]?
+            | select(.change.actions != ["no-op"])
+            | (.change.before // {}) as $b
+            | (.change.after // {}) as $a
+            | (.change.after_unknown // {}) as $u
+            | "\(.address) \(.change.actions | join("+")): " +
+              ([ ($a | keys[]) as $k
+                 | select(($b[$k] != $a[$k]) or ($u[$k] == true))
+                 | $k ] | join(", "))' || echo "(names unavailable)"
+          # active is a plain boolean (not sensitive): show its before and after to explain a status-driven change
+          terraform show -json names.tfplan 2> /dev/null | jq -r '
+            .resource_changes[]?
+            | select(.type == "portainer_stack" and (.change.actions != ["no-op"]))
+            | "\(.address) active: before=\(.change.before.active) after=\(.change.after.active) unknown=\(.change.after_unknown.active // false)"' || true
+          rm -f names.tfplan
         continue-on-error: true
         env:
           SOPS_AGE_KEY: '${{ secrets.SOPS_AGE_KEY_PORTAINER }}'
@@ -157,7 +204,7 @@ jobs:
       - name: Terraform Apply
         run: |
           set +e
-          terraform apply -no-color -auto-approve \
+          terraform apply -no-color -auto-approve -lock-timeout=5m \
             -var 'onepassword_token=${{ secrets.OP_TOKEN }}' \
             -var 'onepassword_endpoint=${{ secrets.OP_ENDPOINT }}' \
             > apply.log 2>&1
@@ -179,7 +226,7 @@ jobs:
         run: |
           drift_check() {
             set +e
-            terraform plan -no-color -input=false -detailed-exitcode \
+            terraform plan -no-color -input=false -detailed-exitcode -lock-timeout=5m \
               -var 'onepassword_token=${{ secrets.OP_TOKEN }}' \
               -var 'onepassword_endpoint=${{ secrets.OP_ENDPOINT }}' \
               -out=drift.tfplan \

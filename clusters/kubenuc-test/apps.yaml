@@ -8,7 +8,6 @@ spec:
   dependsOn:
     - name: cluster-vars
     - name: charts
-    - name: charts-test
   sourceRef:
     kind: GitRepository
     name: flux-system

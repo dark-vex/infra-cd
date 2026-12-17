@@ -1,0 +1,32 @@
+---
+# Registration is switched off (no GitHub in a test); everything before it runs for real.
+# The profile comes from the per-platform host_vars in molecule.yml.
+- name: Converge
+  hosts: all
+  become: true
+  gather_facts: true
+
+  vars_files:
+    - ../../vars/main.yml
+
+  vars:
+    github_runner_name: "{{ inventory_hostname }}"
+    github_runner_expected_hostname: "{{ inventory_hostname }}"
+    github_runner_labels: [LGU]
+    github_runner_templates_dir: "{{ playbook_dir }}/../../templates"
+
+  pre_tasks:
+    # vars_files outranks play vars and inventory host_vars, so set it as a fact.
+    - name: Do not register in a test
+      ansible.builtin.set_fact:
+        github_runner_register: false
+
+    # vars_files also outranks the inventory host_vars that carry the profile, so read it
+    # back from the inventory explicitly.
+    - name: Take the profile from the platform
+      ansible.builtin.set_fact:
+        github_runner_profile: "{{ hostvars[inventory_hostname]['github_runner_profile'] | default('terraform') }}"
+
+  tasks:
+    - name: Run the runner tasks
+      ansible.builtin.import_tasks: ../../tasks/main.yml

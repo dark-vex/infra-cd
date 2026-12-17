@@ -1,0 +1,81 @@
+---
+# Checks every committed SOPS file against the creation rules of .sops.yaml and the retired-recipient
+# list (CODE-139, HCSEC-2026-64 re-key). Files are parsed (PyYAML, json), not pattern-matched. It reads
+# only the public `sops:` recipients, never decrypts, needs no key and no secret, so it is safe on pull
+# requests from forks. It is a structural check: it cannot prove encryption, a valid MAC, a rotated
+# data key or that a file decrypts.
+#
+# No `paths:` filter on purpose: the run takes seconds, and a path filter would leave the check
+# "pending" on unrelated pull requests if it is ever made a required check.
+name: sops-recipient-policy
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  policy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # The revision the retired list is compared with: the PR base, or the previous tip on a push.
+      BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.15'
+
+      - name: Install PyYAML
+        run: pip install pyyaml==6.0.2
+
+      - name: Check recipients against .sops.yaml and the retired list
+        run: |
+          base=""
+          if [ -n "$BASE_SHA" ] && [ -n "${BASE_SHA//0/}" ]; then
+            git fetch --no-tags --depth=1 origin "$BASE_SHA"
+            base="$BASE_SHA"
+          fi
+          python3 .github/scripts/check-sops-recipients.py ${base:+--base-ref "$base"}
+
+      - name: Install sops and age for the tests that run the real tools
+        # The version and the sha256 are the pins that belong to awx-ee/execution-environment.yml (kept
+        # in step with the signed release checksums by Renovate and the sops-checksum workflow): one source.
+        run: |
+          set -euo pipefail
+          v="$(sed -n -E 's/.*ARG SOPS_VERSION=([0-9][0-9.]*).*/\1/p' awx-ee/execution-environment.yml | head -n1)"
+          sum="$(sed -n -E 's/.*x86_64\).*SOPS_SHA256=([0-9a-f]{64}).*/\1/p' awx-ee/execution-environment.yml | head -n1)"
+          [[ "$v" =~ ^[0-9]+(\.[0-9]+)+$ ]] || { echo "::error::cannot read SOPS_VERSION"; exit 1; }
+          [[ "$sum" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::cannot read the amd64 SOPS_SHA256"; exit 1; }
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/sops" "https://github.com/getsops/sops/releases/download/v${v}/sops-v${v}.linux.amd64"
+          echo "${sum}  $RUNNER_TEMP/sops" | sha256sum -c -
+          sudo install -m 0755 "$RUNNER_TEMP/sops" /usr/local/bin/sops
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq age
+          sops --version
+          age-keygen --version
+
+      - name: Run the tests of the check
+        run: python3 .github/scripts/test_check_sops_recipients.py
+
+      - name: Run the tests of the re-key tools (stack table, rule editor)
+        run: python3 .github/scripts/test_sops_rekey_tools.py
+
+      - name: Run the tests of the phase script (real sops and age, disposable keys)
+        run: python3 .github/scripts/test_sops_rekey_phase.py
+
+      - name: Run the tests of the Ansible area runner (real sops and age, disposable keys)
+        run: python3 .github/scripts/test_sops_rekey_area.py
+
+      - name: Run the tests of the production-cluster tools (table, phases, Connect replacement)
+        run: python3 .github/scripts/test_sops_rekey_cluster.py

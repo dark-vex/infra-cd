@@ -1,0 +1,24 @@
+apiVersion: v1
+kind: Secret
+metadata:
+    name: forgejo-admin
+    namespace: forgejo
+type: Opaque
+stringData:
+    username: ENC[AES256_GCM,data:CX5Y3kXlwtA=,iv:0qtQltLDrLJu5EX/lCAcRyNpTrTyxDn1npg5kUZr92g=,tag:DZzogfH/UKQyOwdNpBnMmg==,type:str]
+    password: ENC[AES256_GCM,data:Ye3i3Jqa8gBovUItgGRtidtcgzX458ligro=,iv:kOHhzDpjlwtA37jHm5OtTnf5l1vx5KLkDluD/w56JwI=,tag:X+xbnLnWyMxGfzyxQsvFrQ==,type:str]
+sops:
+    age:
+        - enc: |
+            -----BEGIN AGE ENCRYPTED FILE-----
+            YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSA1VytqOERRd0N3NlB6cjNW
+            V0M3YWZyaXU3Q3l2TDQzc1ZVNVpvTGtGREdRClVwbjlFRXZMeWhyNDdpWHVCYnB6
+            S29ia1RhZHhsd09hbnpwc3ErZFVTZlkKLS0tIHAveWU2dTJaSjFEb2JHQXRSY3Vk
+            VTEwUVNwaU92SXFRM2s1eFMxeXVYZmcKc70dFoEsi8RAbvBak/Bjx86HHcbzIJFw
+            FCIvHSMbD4ciQTDwsYgYujsTX84YO4gQB7M9Hfiz3aXksGYVMLjFpg==
+            -----END AGE ENCRYPTED FILE-----
+          recipient: age1qqxcrhfd8cfewarecy2cv6c3fxqj7pql3wp9777ajx77tjt8euws67ec2g
+    encrypted_regex: ^(data|stringData)$
+    lastmodified: "2026-12-14T16:32:20Z"
+    mac: ENC[AES256_GCM,data:rx/CLqE5MUIvBEh/jEyucmu0vVyGJr5YZ6IHxEl6eMfxnHXsu2yP1b0Kk28AVDhkwhdAM2Ywe2pAkn1Cjjej3lbpwFAYiIvJ/sDPsu2Kn5l3BXpGt2SnlVITyMM/K/QMXOmZlmKEbMuFVSSb4LoDaS9GipbCobm800w3Dtbcf7A=,iv:/6gUaeJE+3C4bCZJuNQPfXnjM8ixLkTnSCD3scKcRaU=,tag:YDEUH4qm2BBiX18qNMjtpQ==,type:str]
+    version: 3.13.3
