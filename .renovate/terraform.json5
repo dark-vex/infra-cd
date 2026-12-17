@@ -9,14 +9,6 @@
       "semanticCommitScope": "terraform-hetzner"
     },
     {
-      "description": "Terraform providers - EC200 environment (separate PR)",
-      "matchManagers": ["terraform"],
-      "matchFileNames": ["terraform/proxmox/ec200/**"],
-      "groupName": "terraform-ec200-providers",
-      "semanticCommitType": "chore",
-      "semanticCommitScope": "terraform-ec200"
-    },
-    {
       "description": "Terraform providers - BIO environment (separate PR)",
       "matchManagers": ["terraform"],
       "matchFileNames": ["terraform/proxmox/gozzi-hpelvisor/**"],

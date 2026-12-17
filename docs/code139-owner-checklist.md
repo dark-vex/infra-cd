@@ -44,8 +44,9 @@ Jira or a PR, and an old key is retired only after the proof the runbook asks fo
       `docs/sops-rekey-terraform-runbook.md`: `K=~/.sops-rekey scripts/sops-rekey-phase.sh a netbox`, then the
       steps in the runbook. It also moves `SOPS_AGE_KEY_NETBOX` into the environment `terraform-prod`
       (you approve its plan and apply). *(CODE-139)*
-- [ ] **Decide `ec200`:** remove the stack, its rule and its secret (its file is only `lxc: {}` and its
-      workflow wants a runner label `mxp` that no longer exists), or re-key it offline. *(CODE-139)*
+- [x] **Decide `ec200`:** removed the stack (`terraform/proxmox/ec200/`), its workflow (`terraform-mxp.yml`),
+      its SOPS rule and retired its old key. Follow-ups: delete repo secret `SOPS_AGE_KEY_EC200`, hand-apply
+      the `state-bootstrap` role removal, and delete the HCP workspace under CODE-145. *(CODE-139)*
 - [ ] **Deactivate the idle AWS access keys** in the IAM console (reversible, delete them after a week if
       nothing broke): `terraform-s3-read` (AKIA..DOJD, idle since 2026-09-18), `aws-cli` (AKIA..CI7O, idle since
       2025-11) and `birrificiosottobisio-backups` (AKIA..QT6Y, idle since 2024-03), once you are sure nothing
@@ -118,7 +119,8 @@ HCP audit trail to export. State holds data-source values in plain text (the `te
 | What | Where |
 |---|---|
 | The idea, hygiene, phase A and B, rollback for a cluster-style area | `docs/sops-rekey-runbook.md` |
-| The 13 Terraform stacks | `docs/sops-rekey-terraform-runbook.md`, `scripts/sops-rekey-stacks.sh list` |
+| The 12 Terraform stacks | `docs/sops-rekey-terraform-runbook.md`, `scripts/sops-rekey-stacks.sh list` |
+| Credential rotation checklist (CODE-137, 138, 140) | `docs/credential-rotation-checklist.md` |
 | One phase, fail-closed | `K=~/.sops-rekey scripts/sops-rekey-phase.sh a\|b <stack>` |
 | Evidence without printing a value | `scripts/sops-rekey-verify.sh decrypt\|rotated\|list` |
 | The guardrail and its rules | `.github/scripts/check-sops-recipients.py`, `.sops-retired-recipients` |

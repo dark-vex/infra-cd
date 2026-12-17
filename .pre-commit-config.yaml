@@ -19,6 +19,6 @@ repos:
         name: SOPS recipients match .sops.yaml (CODE-139)
         entry: python .github/scripts/check-sops-recipients.py
         language: python
-        additional_dependencies: [pyyaml==6.0.2]
+        additional_dependencies: [pyyaml==6.0.5]
         pass_filenames: false
         files: '(\.(ya?ml|json)$|^\.sops-retired-recipients$)'

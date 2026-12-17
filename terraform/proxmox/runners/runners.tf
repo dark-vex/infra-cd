@@ -166,9 +166,11 @@ module "psp_e2e_runner_vm" {
   started       = true
   start_on_boot = true
 
-  # The cloud image has no qemu-guest-agent, and the provider would wait for it on create.
-  # Flip with CODE-147 (needs the package in the image or the role, and a reboot).
-  agent_enabled = false
+  # Guest agent is installed on the e2e VMs and enabled in Proxmox (CODE-147).
+  # Caution: a new VM created from the cloud image has no qemu-guest-agent, so the provider
+  # waits for it on create — create with agent_enabled = false first, install qemu-guest-agent,
+  # then flip to true (or accept the create timeout).
+  agent_enabled = true
 
   tags = ["runner", "e2e"]
 }
@@ -227,9 +229,11 @@ module "gen8_e2e_runner_vm" {
   started       = true
   start_on_boot = true
 
-  # The cloud image has no qemu-guest-agent, and the provider would wait for it on create.
-  # Flip with CODE-147 (needs the package in the image or the role, and a reboot).
-  agent_enabled = false
+  # Guest agent is installed on the e2e VMs and enabled in Proxmox (CODE-147).
+  # Caution: a new VM created from the cloud image has no qemu-guest-agent, so the provider
+  # waits for it on create — create with agent_enabled = false first, install qemu-guest-agent,
+  # then flip to true (or accept the create timeout).
+  agent_enabled = true
 
   tags = ["runner", "e2e"]
 }

@@ -19,24 +19,23 @@ set -euo pipefail
 
 row() {
   case "$1" in
-    auth0) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/auth0/secrets\.sops\.yaml$' terraform/auth0/secrets.sops.yaml SOPS_AGE_KEY_AUTH0 terraform-auth0.yml hcp ;;
-    authentik) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/authentik/secrets\.sops\.yaml$' terraform/authentik/secrets.sops.yaml SOPS_AGE_KEY_AUTHENTIK terraform-authentik.yml hcp ;;
-    aws) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/aws/secrets\.sops\.yaml$' terraform/aws/secrets.sops.yaml SOPS_AGE_KEY_AWS terraform-aws.yml hcp ;;
-    backblaze) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/backblaze/secrets\.sops\.yaml$' terraform/backblaze/secrets.sops.yaml SOPS_AGE_KEY_BACKBLAZE terraform-backblaze.yml hcp ;;
-    bio) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/proxmox/gozzi-hpelvisor/secrets\.sops\.yaml$' terraform/proxmox/gozzi-hpelvisor/secrets.sops.yaml SOPS_AGE_KEY_BIO terraform-bio.yml hcp ;;
-    cloudflare-tunnel) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/cloudflare-tunnel/secrets\.sops\.yaml$' terraform/cloudflare-tunnel/secrets.sops.yaml SOPS_AGE_KEY_CLOUDFLARE_TUNNEL terraform-cloudflare-tunnel.yml hcp ;;
-    dns) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/DNS/secrets\.sops\.yaml$' terraform/DNS/secrets.sops.yaml SOPS_AGE_KEY_DNS terraform-dns.yml hcp ;;
-    ec200) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/proxmox/ec200/secrets\.sops\.yaml$' terraform/proxmox/ec200/secrets.sops.yaml SOPS_AGE_KEY_EC200 terraform-mxp.yml hcp ;;
+    auth0) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/auth0/secrets\.sops\.yaml$' terraform/auth0/secrets.sops.yaml SOPS_AGE_KEY_AUTH0 terraform-auth0.yml s3 ;;
+    authentik) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/authentik/secrets\.sops\.yaml$' terraform/authentik/secrets.sops.yaml SOPS_AGE_KEY_AUTHENTIK terraform-authentik.yml s3 ;;
+    aws) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/aws/secrets\.sops\.yaml$' terraform/aws/secrets.sops.yaml SOPS_AGE_KEY_AWS terraform-aws.yml s3 ;;
+    backblaze) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/backblaze/secrets\.sops\.yaml$' terraform/backblaze/secrets.sops.yaml SOPS_AGE_KEY_BACKBLAZE terraform-backblaze.yml s3 ;;
+    bio) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/proxmox/gozzi-hpelvisor/secrets\.sops\.yaml$' terraform/proxmox/gozzi-hpelvisor/secrets.sops.yaml SOPS_AGE_KEY_BIO terraform-bio.yml s3 ;;
+    cloudflare-tunnel) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/cloudflare-tunnel/secrets\.sops\.yaml$' terraform/cloudflare-tunnel/secrets.sops.yaml SOPS_AGE_KEY_CLOUDFLARE_TUNNEL terraform-cloudflare-tunnel.yml s3 ;;
+    dns) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/DNS/secrets\.sops\.yaml$' terraform/DNS/secrets.sops.yaml SOPS_AGE_KEY_DNS terraform-dns.yml s3 ;;
     netbox) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/netbox/secrets\.sops\.yaml$' terraform/netbox/secrets.sops.yaml SOPS_AGE_KEY_NETBOX terraform-netbox.yml s3 ;;
-    oci-ams-vpn) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/oci/ams_vpn/secrets\.sops\.yaml$' terraform/oci/ams_vpn/secrets.sops.yaml SOPS_AGE_KEY_OCI_AMS_VPN terraform-oci.yml hcp ;;
-    oci-test-vpn) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/oci/test_vpn/secrets\.sops\.yaml$' terraform/oci/test_vpn/secrets.sops.yaml SOPS_AGE_KEY_OCI_TEST_VPN terraform-oci.yml hcp ;;
-    portainer) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/portainer/secrets\.sops\.yaml$' terraform/portainer/secrets.sops.yaml SOPS_AGE_KEY_PORTAINER terraform-portainer.yml hcp ;;
-    psp) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/proxmox/rabbit/secrets\.sops\.yaml$' terraform/proxmox/rabbit/secrets.sops.yaml SOPS_AGE_KEY_PSP terraform-psp.yml hcp ;;
+    oci-ams-vpn) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/oci/ams_vpn/secrets\.sops\.yaml$' terraform/oci/ams_vpn/secrets.sops.yaml SOPS_AGE_KEY_OCI_AMS_VPN terraform-oci.yml s3 ;;
+    oci-test-vpn) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/oci/test_vpn/secrets\.sops\.yaml$' terraform/oci/test_vpn/secrets.sops.yaml SOPS_AGE_KEY_OCI_TEST_VPN terraform-oci.yml s3 ;;
+    portainer) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/portainer/secrets\.sops\.yaml$' terraform/portainer/secrets.sops.yaml SOPS_AGE_KEY_PORTAINER terraform-portainer.yml s3 ;;
+    psp) printf '%s\t%s\t%s\t%s\t%s\n' 'terraform/proxmox/rabbit/secrets\.sops\.yaml$' terraform/proxmox/rabbit/secrets.sops.yaml SOPS_AGE_KEY_PSP terraform-psp.yml s3 ;;
     *) return 1 ;;
   esac
 }
 
-names="auth0 authentik aws backblaze bio cloudflare-tunnel dns ec200 netbox oci-ams-vpn oci-test-vpn portainer psp"
+names="auth0 authentik aws backblaze bio cloudflare-tunnel dns netbox oci-ams-vpn oci-test-vpn portainer psp"
 
 case "${1:-}" in
   list)
