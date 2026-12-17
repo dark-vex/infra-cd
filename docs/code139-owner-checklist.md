@@ -120,6 +120,7 @@ HCP audit trail to export. State holds data-source values in plain text (the `te
 |---|---|
 | The idea, hygiene, phase A and B, rollback for a cluster-style area | `docs/sops-rekey-runbook.md` |
 | The 12 Terraform stacks | `docs/sops-rekey-terraform-runbook.md`, `scripts/sops-rekey-stacks.sh list` |
+| Credential rotation checklist (CODE-137, 138, 140) | `docs/credential-rotation-checklist.md` |
 | One phase, fail-closed | `K=~/.sops-rekey scripts/sops-rekey-phase.sh a\|b <stack>` |
 | Evidence without printing a value | `scripts/sops-rekey-verify.sh decrypt\|rotated\|list` |
 | The guardrail and its rules | `.github/scripts/check-sops-recipients.py`, `.sops-retired-recipients` |
