@@ -547,3 +547,18 @@ resource "netbox_ip_address" "hpelvisor_seaweedfs_lxc_eth0" {
   status                       = "active"
   virtual_machine_interface_id = netbox_virtual_machine_interface.hpelvisor_seaweedfs_lxc_eth0.id
 }
+
+# ── NetBird routing peer at BGY (CODE-123, terraform/proxmox/rabbit/netbird-lxc.tf) ──
+# Static dual-homed LXC: eth0 on LAN (vmbr1, default route), eth1 on DMZ (vmbr2).
+
+resource "netbox_ip_address" "rabbit_netbird_bgy_lxc_eth0" {
+  ip_address                   = local.ips.vms.netbird_bgy_lan
+  status                       = "active"
+  virtual_machine_interface_id = netbox_virtual_machine_interface.rabbit_netbird_bgy_lxc_eth0.id
+}
+
+resource "netbox_ip_address" "rabbit_netbird_bgy_lxc_eth1" {
+  ip_address                   = local.ips.vms.netbird_bgy_dmz
+  status                       = "active"
+  virtual_machine_interface_id = netbox_virtual_machine_interface.rabbit_netbird_bgy_lxc_eth1.id
+}
