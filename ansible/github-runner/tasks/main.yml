@@ -323,6 +323,35 @@
     - github_runner_journald_file is changed
     - not ansible_check_mode
 
+# On Ubuntu 24.04 qemu-guest-agent.service is udev-activated (UnitFileState=static,
+# BindsTo=dev-virtio\x2dports-org.qemu.guest_agent.0.device). Unmask/enable it always, and
+# start it only when the virtio-serial channel exists (absent in containers and on a new VM
+# before agent_enabled = true is applied and rebooted; starting without it hangs 90s).
+- name: Check for the QEMU guest agent virtio-serial channel (e2e profile)
+  ansible.builtin.stat:
+    path: /dev/virtio-ports/org.qemu.guest_agent.0
+  register: github_runner_qemu_ga_channel
+  when: github_runner_profile == 'e2e'
+
+- name: Ensure qemu-guest-agent is enabled (e2e profile)
+  ansible.builtin.systemd:
+    name: qemu-guest-agent
+    enabled: true
+    masked: false
+    daemon_reload: true
+  when:
+    - github_runner_profile == 'e2e'
+    - not ansible_check_mode
+
+- name: Start qemu-guest-agent when the virtio channel is present (e2e profile)
+  ansible.builtin.systemd:
+    name: qemu-guest-agent
+    state: started
+  when:
+    - github_runner_profile == 'e2e'
+    - not ansible_check_mode
+    - github_runner_qemu_ga_channel.stat.exists
+
 - name: Create the directory for the job hook
   ansible.builtin.file:
     path: /usr/local/lib/github-runner
