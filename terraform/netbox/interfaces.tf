@@ -209,3 +209,12 @@ resource "netbox_device_interface" "dcknuc_tailscale0" {
   type        = "virtual"
   description = "Tailscale overlay"
 }
+
+# ── CN15KPF2KW (Aruba 1930 switch, Balerna) interfaces ───────────────────────
+
+resource "netbox_device_interface" "cn15kpf2kw_mgmt" {
+  device_id   = netbox_device.cn15kpf2kw.id
+  name        = "vlan1"
+  type        = "virtual"
+  description = "Management SVI"
+}

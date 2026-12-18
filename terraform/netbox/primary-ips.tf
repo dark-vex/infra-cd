@@ -250,3 +250,8 @@ resource "netbox_primary_ip" "sophos_xg_bgy" {
   ip_address_id = netbox_ip_address.sophos_xg_bgy_port_d.id
   device_id     = netbox_device.sophos_xg_bgy.id
 }
+
+resource "netbox_primary_ip" "cn15kpf2kw" {
+  ip_address_id = netbox_ip_address.cn15kpf2kw_mgmt.id
+  device_id     = netbox_device.cn15kpf2kw.id
+}
