@@ -30,10 +30,12 @@ zabbix_hosts_tags:
   - tag: managed-by
     value: ansible
 
-# Old host name -> new host name: fixes names that were mistyped in the UI.
-# Applied only when the old host exists and the new name is free (CODE-120).
+# Old host name -> new host name: fixes names that were mistyped in the UI
+# or left behind after a host rebuild. Applied only when the old host exists
+# and the new name is free (CODE-120, CODE-135).
 zabbix_hosts_renames:
   hpevilsor: hpelvisor
+  runner: psp-runner
 
 # JSON-RPC endpoint of the Zabbix API, built from the zabbix_server connection vars.
 # ansible_zabbix_url_path is the web root of the frontend ("zabbix" is the plugin
