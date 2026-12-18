@@ -204,6 +204,32 @@ jobs:
             echo "$summary"
           else
             echo "Apply did not reach a completion summary line (it likely failed). Full output is intentionally not shown here - run terraform locally with your own credentials to see it. Likely cause: $("$GITHUB_WORKSPACE/.github/scripts/tf-error-hint.sh" apply.log)"
+            # Safe to print: Terraform redacts sensitive values in diagnostics; only Error blocks are shown.
+            awk '
+              {
+                gsub(/\033\[[0-9;]*[A-Za-z]/, "")
+                gsub(/\r/, "")
+                sub(/^│ ?/, "")
+              }
+              total >= 20 { exit }
+              /^Error:/ {
+                print substr($0, 1, 200)
+                total++
+                ctx = 3
+                next
+              }
+              ctx > 0 {
+                if ($0 ~ /^[ \t]*$/) next
+                if ($0 ~ /^╵/ || $0 ~ /^[ \t]*[~+-] /) { ctx = 0; next }
+                if ($0 ~ /^(with |on |  )/) {
+                  print substr($0, 1, 200)
+                  total++
+                  ctx--
+                } else {
+                  ctx = 0
+                }
+              }
+            ' apply.log || true
           fi
           exit "$apply_exit"
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
