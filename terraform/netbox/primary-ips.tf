@@ -209,6 +209,11 @@ resource "netbox_primary_ip" "rabbit_test_mail_lxc" {
   virtual_machine_id = netbox_virtual_machine.rabbit_test_mail_lxc.id
 }
 
+resource "netbox_primary_ip" "rabbit_netbird_bgy_lxc" {
+  ip_address_id      = netbox_ip_address.rabbit_netbird_bgy_lxc_eth0.id
+  virtual_machine_id = netbox_virtual_machine.rabbit_netbird_bgy_lxc.id
+}
+
 # dcknuc is a dcim.device, not a VM —
 # netbox_primary_ip takes device_id for devices (6.0 merged the old
 # netbox_device_primary_ip into it) and virtual_machine_id for VMs.

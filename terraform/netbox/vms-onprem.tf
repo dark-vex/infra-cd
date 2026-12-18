@@ -219,6 +219,25 @@ resource "netbox_virtual_machine_interface" "rabbit_runner_vm_eth0" {
   name               = "eth0"
 }
 
+# Dedicated e2e runner (CODE-146, terraform/proxmox/runners/, VMID 5002)
+resource "netbox_virtual_machine" "rabbit_psp_e2e_runner_vm" {
+  name         = local.ips.vm_names.psp_e2e_runner
+  cluster_id   = netbox_cluster.rabbit_01_psp.id
+  role_id      = netbox_device_role.vps.id
+  platform_id  = netbox_platform.ubuntu.id
+  status       = "active"
+  vcpus        = 12
+  memory_mb    = 12288
+  disk_size_mb = 256000
+  tags         = [netbox_tag.tf_managed.slug, netbox_tag.dhcp.slug, netbox_tag.ip_discovery_pending.slug]
+  site_id      = netbox_site.bgy.id
+}
+
+resource "netbox_virtual_machine_interface" "rabbit_psp_e2e_runner_vm_eth0" {
+  virtual_machine_id = netbox_virtual_machine.rabbit_psp_e2e_runner_vm.id
+  name               = "eth0"
+}
+
 resource "netbox_virtual_machine" "rabbit_k3s_vm" {
   name         = local.ips.vm_names.k3s_vm
   cluster_id   = netbox_cluster.rabbit_01_psp.id
@@ -289,7 +308,7 @@ resource "netbox_virtual_machine_interface" "rabbit_k3s_mitm_eth0" {
 }
 
 # ── Bergamo LXCs — rabbit-01-psp cluster ─────────────────────────────────────
-# 10 LXCs managed in terraform/proxmox/rabbit/{lxc,seaweedfs-lxc}.tf
+# 11 LXCs managed in terraform/proxmox/rabbit/{lxc,seaweedfs-lxc,netbird-lxc}.tf
 
 resource "netbox_virtual_machine" "rabbit_satisfactory_shared_lxc" {
   name         = local.ips.vm_names.satisfactory_shared_lxc
@@ -454,6 +473,30 @@ resource "netbox_virtual_machine" "rabbit_seaweedfs_lxc" {
 resource "netbox_virtual_machine_interface" "rabbit_seaweedfs_lxc_eth0" {
   virtual_machine_id = netbox_virtual_machine.rabbit_seaweedfs_lxc.id
   name               = "eth0"
+}
+
+# NetBird routing peer for BGY LAN + DMZ (CODE-123, terraform/proxmox/rabbit/netbird-lxc.tf, VMID 808)
+resource "netbox_virtual_machine" "rabbit_netbird_bgy_lxc" {
+  name         = local.ips.vm_names.netbird_bgy_lxc
+  cluster_id   = netbox_cluster.rabbit_01_psp.id
+  role_id      = netbox_device_role.container.id
+  platform_id  = netbox_platform.debian.id
+  status       = "active"
+  vcpus        = 2
+  memory_mb    = 512
+  disk_size_mb = 8192
+  tags         = [netbox_tag.tf_managed.slug]
+  site_id      = netbox_site.bgy.id
+}
+
+resource "netbox_virtual_machine_interface" "rabbit_netbird_bgy_lxc_eth0" {
+  virtual_machine_id = netbox_virtual_machine.rabbit_netbird_bgy_lxc.id
+  name               = "eth0"
+}
+
+resource "netbox_virtual_machine_interface" "rabbit_netbird_bgy_lxc_eth1" {
+  virtual_machine_id = netbox_virtual_machine.rabbit_netbird_bgy_lxc.id
+  name               = "eth1"
 }
 
 # ── Bio Rack VMs — gozzi-pve cluster ─────────────────────────────────────────
@@ -713,6 +756,25 @@ resource "netbox_virtual_machine" "hpelvisor_gen8_runner" {
 
 resource "netbox_virtual_machine_interface" "hpelvisor_gen8_runner_eth0" {
   virtual_machine_id = netbox_virtual_machine.hpelvisor_gen8_runner.id
+  name               = "eth0"
+}
+
+# Dedicated e2e runner (CODE-146, terraform/proxmox/runners/, VMID 3002)
+resource "netbox_virtual_machine" "hpelvisor_gen8_e2e_runner" {
+  name         = local.ips.vm_names.gen8_e2e_runner
+  cluster_id   = netbox_cluster.hpelvisor.id
+  role_id      = netbox_device_role.vps.id
+  platform_id  = netbox_platform.ubuntu.id
+  status       = "active"
+  vcpus        = 16
+  memory_mb    = 16400
+  disk_size_mb = 256000
+  tags         = [netbox_tag.tf_managed.slug, netbox_tag.dhcp.slug, netbox_tag.ip_discovery_pending.slug]
+  site_id      = netbox_site.lgu.id
+}
+
+resource "netbox_virtual_machine_interface" "hpelvisor_gen8_e2e_runner_eth0" {
+  virtual_machine_id = netbox_virtual_machine.hpelvisor_gen8_e2e_runner.id
   name               = "eth0"
 }
 
@@ -1064,6 +1126,11 @@ resource "netbox_mac_address" "rabbit_runner_vm_eth0" {
   virtual_machine_interface_id = netbox_virtual_machine_interface.rabbit_runner_vm_eth0.id
 }
 
+resource "netbox_mac_address" "rabbit_psp_e2e_runner_vm_eth0" {
+  mac_address                  = "02:78:AE:25:E5:F7"
+  virtual_machine_interface_id = netbox_virtual_machine_interface.rabbit_psp_e2e_runner_vm_eth0.id
+}
+
 resource "netbox_mac_address" "rabbit_k3s_vm_eth0" {
   mac_address                  = "4A:9C:4A:6C:50:93"
   virtual_machine_interface_id = netbox_virtual_machine_interface.rabbit_k3s_vm_eth0.id
@@ -1172,6 +1239,11 @@ resource "netbox_mac_address" "gozzi_pve_backup_net1" {
 resource "netbox_mac_address" "hpelvisor_gen8_runner_eth0" {
   mac_address                  = "BC:24:11:11:99:ED"
   virtual_machine_interface_id = netbox_virtual_machine_interface.hpelvisor_gen8_runner_eth0.id
+}
+
+resource "netbox_mac_address" "hpelvisor_gen8_e2e_runner_eth0" {
+  mac_address                  = "02:25:EB:EF:25:90"
+  virtual_machine_interface_id = netbox_virtual_machine_interface.hpelvisor_gen8_e2e_runner_eth0.id
 }
 
 resource "netbox_mac_address" "hpelvisor_sensor_debian12_eth0" {
