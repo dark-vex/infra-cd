@@ -4,21 +4,43 @@
 # ansible/zabbix-agent (same key and identity on both sides). Every task that touches the
 # master or the derived values has no_log; the asserts read booleans, so a failure still
 # explains itself without printing a secret.
+- name: Refuse an unsafe AWX TLS-PSK host survey input
+  ansible.builtin.assert:
+    that:
+      - zabbix_hosts_tls_hosts | length == 0
+      - awx_tls_hosts is string
+      - awx_tls_hosts is match('^[A-Za-z0-9_.-]+(,[A-Za-z0-9_.-]+)*\Z')
+    fail_msg: >-
+      awx_tls_hosts must be exact comma-separated NetBox host names with no spaces,
+      patterns or trailing commas, and cannot be combined with zabbix_hosts_tls_hosts.
+      Nothing was changed.
+    quiet: true
+  when: awx_tls_hosts | default('', true) | length > 0
+
+- name: Resolve the TLS-PSK host list
+  ansible.builtin.set_fact:
+    zabbix_hosts_tls_hosts_effective: >-
+      {{ awx_tls_hosts.split(',')
+         if (awx_tls_hosts | default('', true) | length > 0)
+         else zabbix_hosts_tls_hosts }}
+
 - name: Refuse an unsafe TLS-PSK host selection
   ansible.builtin.assert:
     that:
-      - zabbix_hosts_tls_hosts is sequence
-      - zabbix_hosts_tls_hosts is not string
-      - zabbix_hosts_tls_hosts | length > 0
-      - zabbix_hosts_tls_hosts | length <= (zabbix_hosts_tls_max_hosts | int)
-      - zabbix_hosts_tls_hosts | unique | length == zabbix_hosts_tls_hosts | length
-      - zabbix_hosts_tls_hosts | difference(zabbix_hosts_desired | map(attribute='name') | list) | length == 0
+      - zabbix_hosts_tls_hosts_effective is sequence
+      - zabbix_hosts_tls_hosts_effective is not string
+      - zabbix_hosts_tls_hosts_effective | length > 0
+      - zabbix_hosts_tls_hosts_effective | length <= (zabbix_hosts_tls_max_hosts | int)
+      - zabbix_hosts_tls_hosts_effective | unique | length == zabbix_hosts_tls_hosts_effective | length
+      - zabbix_hosts_tls_hosts_effective | difference(zabbix_hosts_desired | map(attribute='name') | list) | length == 0
       - zabbix_hosts_tls_connect in ['psk', 'unencrypted']
+      - (zabbix_hosts_tls_force_rekey | string | lower) in ['true', 'false']
     fail_msg: >-
       zabbix_hosts_tls_enable needs zabbix_hosts_tls_hosts: an exact, duplicate-free list of
       1 to {{ zabbix_hosts_tls_max_hosts }} host names, every one a NetBox-derived monitored
-      host (unmatched here: {{ zabbix_hosts_tls_hosts | default([]) | difference(zabbix_hosts_desired | map(attribute='name') | list) }}),
-      and zabbix_hosts_tls_connect must be psk or unencrypted. Nothing was changed.
+      host (unmatched here: {{ zabbix_hosts_tls_hosts_effective | default([]) | difference(zabbix_hosts_desired | map(attribute='name') | list) }}),
+      zabbix_hosts_tls_connect must be psk or unencrypted,
+      and zabbix_hosts_tls_force_rekey must be true or false. Nothing was changed.
     quiet: true
 
 - name: Load the TLS-PSK master from the zabbix-agent SOPS file

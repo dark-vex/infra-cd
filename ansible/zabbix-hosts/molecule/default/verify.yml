@@ -132,6 +132,13 @@
         - {name: bad connect value, hosts: [test-a], connect: require, refuse: "psk or unencrypted"}
         - {name: master not hex, hosts: [test-a], master: "SENTINEL-NOT-A-MASTER", refuse: "64 lowercase hex"}
         - {name: bad generation, hosts: [test-a], generation: 0, refuse: "positive integer"}
+        - {name: awx hosts whitespace, awx_hosts: "test-a, test-c", refuse: "awx_tls_hosts"}
+        - {name: awx hosts glob, awx_hosts: "test-*", refuse: "awx_tls_hosts"}
+        - {name: awx hosts trailing comma, awx_hosts: "test-a,", refuse: "awx_tls_hosts"}
+        - {name: awx hosts combined with list, hosts: [test-a], awx_hosts: "test-c", refuse: "awx_tls_hosts"}
+        - {name: awx hosts duplicate, awx_hosts: "test-a,test-a", refuse: "exact, duplicate-free list"}
+        - {name: awx hosts unmatched, awx_hosts: "test-a,no-such-host", refuse: "no-such-host"}
+        - {name: bad force rekey value, hosts: [test-a], rekey: "yes", refuse: "zabbix_hosts_tls_force_rekey"}
       loop_control:
         loop_var: run
         label: "{{ run.name }}"
@@ -321,4 +328,37 @@
     - name: Nothing was created by the check run
       ansible.builtin.assert:
         that: "'test-checked' not in tls_by_host"
+        quiet: true
+
+    - name: Flip test-a back to PSK via AWX survey string
+      ansible.builtin.include_tasks: tls_run.yml
+      vars:
+        run:
+          name: awx survey flip
+          awx_hosts: "test-a"
+          generation: 2
+          rekey: "false"
+          watch: [test-a]
+
+    - name: Test-a is PSK with generation 2 via AWX survey
+      ansible.builtin.assert:
+        that:
+          - tls_by_host['test-a'].tls_connect == '2'
+          - (tls_by_host['test-a'].tags | selectattr('tag', 'equalto', 'tls_psk_generation') | map(attribute='value') | list) == ['2']
+          - zabbix_hosts_tls_changed == ['test-a']
+        quiet: true
+
+    - name: Force re-key test-a via AWX survey string
+      ansible.builtin.include_tasks: tls_run.yml
+      vars:
+        run:
+          name: awx survey force rekey
+          awx_hosts: "test-a"
+          generation: 2
+          rekey: "true"
+          watch: [test-a]
+
+    - name: Force re-key via AWX survey pushed again
+      ansible.builtin.assert:
+        that: zabbix_hosts_tls_changed == ['test-a']
         quiet: true
