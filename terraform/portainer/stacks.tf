@@ -65,7 +65,6 @@ locals {
       env_vars = [
         "SELFHOSTED_LOGS_HOST",
         "SELFHOSTED_METRICS_HOST",
-        "password",
       ]
     }
     "env-6/network-monitoring" = {
