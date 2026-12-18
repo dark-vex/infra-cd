@@ -94,6 +94,31 @@
       ansible.builtin.assert:
         that: v_writes_after.stdout == v_writes_before.stdout
 
+    # --- rotating the webhook updates the existing notification in place --
+    - name: Run with graylog_alerting_update_webhook=true and a rotated webhook
+      ansible.builtin.include_tasks: ../../tasks/main.yml
+      vars:
+        graylog_alerting_update_webhook: true
+        graylog_alerting_slack_webhook: "https://hooks.slack.com/services/T000/B000/molecule-stub-rotated"
+
+    - name: Read the state after the notification update
+      ansible.builtin.uri:
+        url: "{{ stub_state_url }}"
+        url_username: "{{ stub_auth.url_username }}"
+        url_password: "{{ stub_auth.url_password }}"
+        force_basic_auth: true
+        return_content: true
+      register: v_state_notif
+
+    - name: The notification was updated in place with the new webhook
+      ansible.builtin.assert:
+        that:
+          - v_state_notif.json.notifications | length == 1
+          - (v_state_notif.json.notifications.values() | list | first).id == v_notifs[0].id
+          - >-
+            (v_state_notif.json.notifications.values() | list | first)._webhook_len
+            == ((graylog_alerting_slack_webhook ~ '-rotated') | length)
+
     - name: Snapshot the rule list (a var cannot be overridden in terms of itself)
       ansible.builtin.set_fact:
         v_base_defs: "{{ graylog_alerting_definitions }}"

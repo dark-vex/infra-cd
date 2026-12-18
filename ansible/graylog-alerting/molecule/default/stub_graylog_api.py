@@ -94,7 +94,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"id": nid})
         m = re.fullmatch(r"/api/events/notifications/(\w+)", path)
         if m and method == "PUT":
+            if body.get("id") != m.group(1):
+                return self._send(400, {"errors": {"id": ["Notification IDs don't match"]}, "failed": True})
+            unknown = set(body["config"]) - SLACK_KEYS
+            if unknown:
+                return self._send(400, {"type": "RequestError", "message": f"Unable to map property {sorted(unknown)[0]}"})
             STATE["notifications"][m.group(1)] = self._mask(body, m.group(1))
+            STATE["notifications"][m.group(1)]["_webhook_len"] = len(body["config"]["webhook_url"])
             return self._send(200, {"id": m.group(1)})
 
         if path == "/api/events/definitions" and method == "GET":
