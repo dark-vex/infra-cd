@@ -6,7 +6,7 @@ resource "netbox_virtual_machine" "rabbit_web1" {
   cluster_id   = netbox_cluster.rabbit_01_psp.id
   role_id      = netbox_device_role.vps.id
   platform_id  = netbox_platform.ubuntu.id
-  status       = "active"
+  status       = "offline"
   vcpus        = 4
   memory_mb    = 4096
   disk_size_mb = 112640
@@ -315,7 +315,7 @@ resource "netbox_virtual_machine" "rabbit_satisfactory_shared_lxc" {
   cluster_id   = netbox_cluster.rabbit_01_psp.id
   role_id      = netbox_device_role.container.id
   platform_id  = netbox_platform.ubuntu.id
-  status       = "active"
+  status       = "offline"
   vcpus        = 4
   memory_mb    = 12288
   disk_size_mb = 30720
@@ -372,7 +372,7 @@ resource "netbox_virtual_machine" "rabbit_satisfactory_lxc" {
   cluster_id   = netbox_cluster.rabbit_01_psp.id
   role_id      = netbox_device_role.container.id
   platform_id  = netbox_platform.ubuntu.id
-  status       = "active"
+  status       = "offline"
   vcpus        = 4
   memory_mb    = 12288
   disk_size_mb = 30720
@@ -932,7 +932,7 @@ resource "netbox_virtual_machine" "hpelvisor_dolibarr_test_lxc" {
   cluster_id   = netbox_cluster.hpelvisor.id
   role_id      = netbox_device_role.container.id
   platform_id  = netbox_platform.debian.id
-  status       = "active"
+  status       = "offline"
   vcpus        = 2
   memory_mb    = 2048
   disk_size_mb = 51200
