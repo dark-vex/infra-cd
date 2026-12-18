@@ -53,14 +53,16 @@ github_runner_packages:
   - unzip
   - zlib1g
 
-# e2e profile only: what k3s needs on the host. No docker: no e2e job uses it, and it only
-# adds a daemon, iptables chains and a second image store.
+# e2e profile only: what k3s needs on the host, plus qemu-guest-agent for Proxmox (CODE-147;
+# the cloud image does not ship it). No docker: no e2e job uses it, and it only adds a
+# daemon, iptables chains and a second image store.
 github_runner_e2e_packages:
   - conntrack
   - ipset
   - iproute2
   - iptables
   - procps
+  - qemu-guest-agent
 
 # Paths the fail-closed start hook requires to be absent before a job may run.
 github_runner_e2e_residue_paths:

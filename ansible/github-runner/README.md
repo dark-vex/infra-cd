@@ -135,9 +135,11 @@ For the dedicated e2e VMs (`terraform/proxmox/runners/`, "e2e runners"). Run
 (`-e '{"github_runner_labels": ["PSP"]}'`, or `LGU` on the gen8 host: the same site labels the Terraform runners carry) so
 `.github/workflows/e2e-runner-smoke.yml` can target each host.
 
-- No docker package or group. Packages `conntrack iptables ipset iproute2`; a sysctl drop-in
-  (`fs.inotify.max_user_instances=8192`, `max_user_watches=524288`, `net.ipv4.ip_forward=1`);
-  a journald cap (`SystemMaxUse=1G`).
+- No docker package or group. Packages `conntrack iptables ipset iproute2 procps
+  qemu-guest-agent` (CODE-147: installs and enables `qemu-guest-agent.service` — udev-activated
+  `static` on Ubuntu 24.04 — and starts it when `/dev/virtio-ports/org.qemu.guest_agent.0` is
+  present); a sysctl drop-in (`fs.inotify.max_user_instances=8192`, `max_user_watches=524288`,
+  `net.ipv4.ip_forward=1`); a journald cap (`SystemMaxUse=1G`).
 - **Host reset:** the job hook calls `/usr/local/lib/github-runner/e2e-reset.sh` with
   `sudo -n ... || true` before and after every job, and the unit runs it once more at start
   (`ExecStartPre=-+`, 20 min timeout), so a reboot after a crash does not leave k3s up with the last job's
@@ -154,6 +156,6 @@ For the dedicated e2e VMs (`terraform/proxmox/runners/`, "e2e runners"). Run
   start hook turns that into a refused job. It exits 0 on a clean host.
 - **First-run checks** on the host: `systemctl show <unit> -p NoNewPrivileges` is `no`,
   `sudo -u github-runner sudo -n true` works, `sysctl fs.inotify.max_user_watches`, `dpkg -l
-  conntrack ipset`. Then run `e2e-runner-smoke` on each host before any real job.
+  conntrack ipset qemu-guest-agent`. Then run `e2e-runner-smoke` on each host before any real job.
 - **Do not register these before** a test-only 1Password Connect token and the `*_TEST` SOPS
   keys exist as `kubenuc-test` environment secrets: jobs otherwise get the production token.
