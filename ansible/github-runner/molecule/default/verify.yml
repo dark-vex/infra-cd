@@ -58,6 +58,17 @@
           - sudo_try.rc != 0
       when: profile == 'terraform'
 
+    - name: Collect installed packages on terraform hosts
+      ansible.builtin.package_facts:
+        manager: apt
+      when: profile == 'terraform'
+
+    - name: The terraform profile does not install qemu-guest-agent
+      ansible.builtin.assert:
+        that:
+          - "'qemu-guest-agent' not in ansible_facts.packages"
+      when: profile == 'terraform'
+
     - name: The e2e profile has passwordless sudo and no docker group
       ansible.builtin.assert:
         that:
@@ -433,7 +444,19 @@
       ansible.builtin.assert:
         that:
           - "'docker.io' not in ansible_facts.packages"
+          - "'qemu-guest-agent' in ansible_facts.packages"
           - github_runner_e2e_packages | difference(ansible_facts.packages.keys() | list) | length == 0
+
+    - name: Read the qemu-guest-agent service state
+      ansible.builtin.systemd:
+        name: qemu-guest-agent
+      register: qemu_ga_state
+
+    - name: The qemu-guest-agent unit is loaded and enabled (or static/udev-activated on Ubuntu 24.04)
+      ansible.builtin.assert:
+        that:
+          - qemu_ga_state.status.LoadState == 'loaded'
+          - qemu_ga_state.status.UnitFileState in ['enabled', 'static']
 
     - name: Read the sysctl and journald drop-ins
       ansible.builtin.slurp:

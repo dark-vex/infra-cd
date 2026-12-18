@@ -91,10 +91,12 @@ running guests (the new VM adds 12-16 GB), datastore free space and type.
 **Apply one VM at a time:** set one flag to `true`, `terraform plan` must say exactly
 `1 to add, 0 to change, 0 to destroy` (then `2 to add` with both), apply, and confirm the
 boot disk is `scsi0` in Proxmox. The e2e VMs have the guest agent enabled (`agent_enabled = true`,
-installed on the VMs and enabled in Proxmox; CODE-147). Caution: a new e2e VM created with
-`agent_enabled = true` makes the provider wait for the agent on create, and the cloud image has
-no `qemu-guest-agent`, so create it once with the agent disabled, install `qemu-guest-agent`,
-then flip it back (or accept the create timeout).
+installed by `ansible/github-runner` on the `e2e` profile and enabled in Proxmox; CODE-147).
+Caution: a new e2e VM created with `agent_enabled = true` makes the provider wait for the agent
+on create, and the cloud image has no `qemu-guest-agent`, so create it once with the agent
+disabled, run `ansible/github-runner` with `-e github_runner_profile=e2e` (which installs and
+enables `qemu-guest-agent`), then flip `agent_enabled = true` and reboot (or accept the create
+timeout).
 
 **Then** run `ansible/github-runner` with `-e github_runner_profile=e2e` (README there;
 `--check --diff` first) and add a placement label (`PSP` / `LGU`, the site labels the Terraform runners already carry) so the smoke workflow
