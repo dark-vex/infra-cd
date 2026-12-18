@@ -101,6 +101,37 @@ jobs:
         env:
           SOPS_AGE_KEY: '${{ secrets.SOPS_AGE_KEY_AUTHENTIK }}'
 
+      # Names only, never values: resource addresses, actions and the names of the changed
+      # attributes, from the plan JSON (same pattern as terraform-portainer.yml). It lets a
+      # reviewer see WHAT the counted changes are without publishing any value (public repo).
+      - name: Terraform Plan, changed addresses and attribute names
+        run: |
+          trap 'rm -f names.tfplan names.log' EXIT
+          set +e
+          terraform plan -no-color -input=false -lock-timeout=5m \
+            -var 'onepassword_token=${{ secrets.OP_TOKEN }}' \
+            -var 'onepassword_endpoint=${{ secrets.OP_ENDPOINT }}' \
+            -out=names.tfplan > names.log 2>&1
+          set -e
+          set -o pipefail
+          if [ -f names.tfplan ]; then
+            terraform show -json names.tfplan 2> /dev/null | jq -r '
+              .resource_changes[]?
+              | select(.change.actions != ["no-op"] and .change.actions != ["read"])
+              | (.change.before | if type == "object" then . else {} end) as $b
+              | (.change.after | if type == "object" then . else {} end) as $a
+              | (.change.after_unknown | if type == "object" then . else {} end) as $u
+              | "\(.address) \(.change.actions | join("+")): " +
+                ([ ([($b | keys[]), ($a | keys[]), ($u | keys[])] | unique[]) as $k
+                   | select(($b[$k] != $a[$k]) or ([ $u[$k] | .. | select(. == true) ] | length > 0))
+                   | $k ] | join(", "))' || echo "(names unavailable)"
+          else
+            echo "(names unavailable)"
+          fi
+        continue-on-error: true
+        env:
+          SOPS_AGE_KEY: '${{ secrets.SOPS_AGE_KEY_AUTHENTIK }}'
+
       - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         if: github.event_name == 'pull_request'
         with:
