@@ -216,3 +216,32 @@ resource "netbox_primary_ip" "dcknuc" {
   ip_address_id = netbox_ip_address.dcknuc_eth0.id
   device_id     = netbox_device.dcknuc.id
 }
+
+# On-prem physical devices whose management/primary IPs already live in ipam.tf.
+# All Ansible nb_inventory configs exclude devices (device_query_filters: id=0),
+# so setting primary_ip4 here has no side effects on Zabbix/Ansible automation.
+
+resource "netbox_primary_ip" "gozzi_01_lug" {
+  ip_address_id = netbox_ip_address.gozzi_01_lug_vmbr3.id
+  device_id     = netbox_device.gozzi_01_lug.id
+}
+
+resource "netbox_primary_ip" "hpelvisor" {
+  ip_address_id = netbox_ip_address.hpelvisor_vmbr3.id
+  device_id     = netbox_device.hpelvisor.id
+}
+
+resource "netbox_primary_ip" "rabbit_01_psp" {
+  ip_address_id = netbox_ip_address.rabbit_01_psp_eno2.id
+  device_id     = netbox_device.rabbit_01_psp.id
+}
+
+resource "netbox_primary_ip" "sophos_xg_lug" {
+  ip_address_id = netbox_ip_address.sophos_xg_lug_port_1.id
+  device_id     = netbox_device.sophos_xg_lug.id
+}
+
+resource "netbox_primary_ip" "sophos_xg_bgy" {
+  ip_address_id = netbox_ip_address.sophos_xg_bgy_port_d.id
+  device_id     = netbox_device.sophos_xg_bgy.id
+}
