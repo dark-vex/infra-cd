@@ -562,3 +562,11 @@ resource "netbox_ip_address" "rabbit_netbird_bgy_lxc_eth1" {
   status                       = "active"
   virtual_machine_interface_id = netbox_virtual_machine_interface.rabbit_netbird_bgy_lxc_eth1.id
 }
+
+# ── CN15KPF2KW (Aruba 1930 switch, Balerna) ──────────────────────────────────
+
+resource "netbox_ip_address" "cn15kpf2kw_mgmt" {
+  ip_address          = local.ips.devices.cn15kpf2kw.mgmt
+  status              = "active"
+  device_interface_id = netbox_device_interface.cn15kpf2kw_mgmt.id
+}
