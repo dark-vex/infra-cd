@@ -41,4 +41,3 @@ spec:
     url: "https://github.com/dark-vex/infra-cd.git"
     ref: "refs/heads/main"
     path: "clusters/k3s-rabbit"
-    pullSecret: "flux-system"
