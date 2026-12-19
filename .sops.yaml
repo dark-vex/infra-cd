@@ -5,7 +5,7 @@ creation_rules:
 
   # k8s-vms-daniele cluster — replace with actual age public key after `age-keygen`
   - path_regex: clusters/k8s-vms-daniele/vars/.*\.sops\.yaml$
-    age: age10zqzjdvku9q2qpq34pqjvss9jarc86wyqxe07x6f0qd8c2w9tvss03awl3,age1tr9d2uad8s3dfk06mvjjk7k8ed5er7mf6xg6w2mc8344y7nyld5s8tary2
+    age: age1tr9d2uad8s3dfk06mvjjk7k8ed5er7mf6xg6w2mc8344y7nyld5s8tary2
     encrypted_regex: ^(data|stringData)$
 
   # k3s-rabbit cluster — replace with actual age public key after `age-keygen`
@@ -38,7 +38,7 @@ creation_rules:
 
   # k8s-vms-daniele 1password bootstrap secret
   - path_regex: clusters/k8s-vms-daniele/apps/1password/secrets/.*\.sops\.yaml$
-    age: age10zqzjdvku9q2qpq34pqjvss9jarc86wyqxe07x6f0qd8c2w9tvss03awl3,age1tr9d2uad8s3dfk06mvjjk7k8ed5er7mf6xg6w2mc8344y7nyld5s8tary2
+    age: age1tr9d2uad8s3dfk06mvjjk7k8ed5er7mf6xg6w2mc8344y7nyld5s8tary2
     encrypted_regex: ^(data|stringData)$
 
   # kubenuc-test e2e: static, test-only credentials for apps whose production
