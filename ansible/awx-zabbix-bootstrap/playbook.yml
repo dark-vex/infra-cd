@@ -10,7 +10,7 @@
 #
 # Usage (from this directory, cwd matters for ansible.cfg):
 #   export SOPS_AGE_KEY_FILE=...   OP_CONNECT_HOST=...   OP_CONNECT_TOKEN=...
-#   ansible-playbook playbook.yml
+#   ansible-playbook playbook.yml -e @~/.sops-rekey/awx-extra-vars.yml
 #
 # Prerequisites that are NOT created here:
 #   - the EE image pushed by .github/workflows/build-awx-ee.yml (set the digest
@@ -20,10 +20,11 @@
 #     field comes back flattened to one line through Connect and AWX rejects it); the
 #     same pair's public half was
 #     installed on the guests by ansible/awx-guest-access;
-#   - 1Password item "SOPS Keys", file attachment age-awx-zabbix.agekey (the AWX age
-#     key, a recipient of the four Zabbix SOPS files, see .sops.yaml). Attachments
-#     are not fields: it is read with `op read` (the 1Password CLI must be installed,
-#     using the same OP_CONNECT_* as the lookups), reference in zabbix_awx_op_sops_ref;
+#   - zabbix_awx_sops_age_key passed as a required extra var via a mode-600 YAML
+#     file (-e @~/.sops-rekey/awx-extra-vars.yml, see docs/sops-rekey-ansible-runbook.md
+#     step 5): after the CODE-139 re-key, the AWX age key (recipient of the six Zabbix
+#     SOPS files in .sops.yaml) lives in the owner's Private 1Password vault, which
+#     Connect cannot read, so the playbook has no default `op read` lookup;
 #   - the AWX admin password (item awx_admin, used only by
 #     the AWX bootstrap playbooks) and the 1Password item "NetBox API token" (a
 #     Login): the token is its password, and the FULL URL (with https://) must be in
@@ -116,17 +117,13 @@
       {{ lookup('community.general.onepassword', zabbix_awx_op_netbox_item, vault='k8s_secrets',
                  field=zabbix_awx_op_netbox_token_field,
                  connect_host=lookup('env', 'OP_CONNECT_HOST'), connect_token=lookup('env', 'OP_CONNECT_TOKEN')) | trim }}
-    # The age keys are FILE ATTACHMENTS of the "SOPS Keys" item (one per stack), not
-    # fields, and the onepassword lookup cannot read attachments (it returned an empty
-    # string). The 1Password CLI reads them through a secret reference, using the same
-    # OP_CONNECT_HOST/OP_CONNECT_TOKEN. The attachment is an age key file (two comment
-    # lines and the AGE-SECRET-KEY line); only that line is kept.
-    zabbix_awx_op_sops_ref: op://k8s_secrets/SOPS Keys/age-awx-zabbix.agekey
+    # zabbix_awx_sops_age_key has NO default (CODE-139): the new AWX age key lives in
+    # the owner's Private 1Password vault, which Connect cannot read, so reading the
+    # old `SOPS Keys` attachment would risk restoring the retired key. Pass it via a
+    # mode-600 extra-vars file (-e @~/.sops-rekey/awx-extra-vars.yml, see
+    # docs/sops-rekey-ansible-runbook.md step 5); tasks/main.yml fails closed if absent.
     zabbix_awx_op_ssh_item: awx_guest_ssh
     zabbix_awx_op_ssh_field: notesPlain
-    zabbix_awx_sops_age_key: >-
-      {{ (lookup('ansible.builtin.pipe', 'op read "' ~ zabbix_awx_op_sops_ref ~ '"')
-          | regex_search('AGE-SECRET-KEY-[A-Z0-9]+')) or '' }}
     # The PUBLIC half of the same key pair (a plain text field of the same item, so the
     # lookup reads it), put in the awx-guest-access templates as an extra variable so
     # no 1Password lookup runs inside AWX. Where the guests see AWX connect from

@@ -96,8 +96,7 @@ resource "netbox_device" "sophos_xg_bgy" {
 # Confirmed by repo owner: virtualized on ms01-mxp, same as the other two
 # SophosXG instances are modeled as their own device regardless of being
 # virtualized (see sophos_xg_lug/bgy). No rack at MXP — matches ms01_mxp's
-# own precedent. Ports/IPs not yet confirmed; add once known, matching
-# ms01_mxp's own precedent of a bare device entry with no interfaces yet.
+# own precedent.
 resource "netbox_device" "sophos_xg_mxp" {
   name           = "sophos-xg-mxp"
   device_type_id = netbox_device_type.sophos_xg.id
