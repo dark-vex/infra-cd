@@ -80,7 +80,7 @@ creation_rules:
 
   # ansible/ — Teleport host connection details (VM IPs/hostnames)
   - path_regex: ansible/.*\.sops\.(yaml|yml|json)$
-    age: age13h7kx5mcfa0yn4mpf6udw39nup0sl4402mmemra9yfkymmscqd7s9grug2,age14ke474etv30yfzqdmxrpka8jt3mcu26junmh7za9re585tzaes4sdkx9es
+    age: age14ke474etv30yfzqdmxrpka8jt3mcu26junmh7za9re585tzaes4sdkx9es
 
   # Terraform Proxmox Rabbit (PSP) — VM/LXC hostnames
   - path_regex: terraform/proxmox/rabbit/secrets\.sops\.yaml$
