@@ -255,3 +255,13 @@ resource "netbox_primary_ip" "cn15kpf2kw" {
   ip_address_id = netbox_ip_address.cn15kpf2kw_mgmt.id
   device_id     = netbox_device.cn15kpf2kw.id
 }
+
+resource "netbox_primary_ip" "ms01_mxp" {
+  ip_address_id = netbox_ip_address.ms01_mxp_vmbr0.id
+  device_id     = netbox_device.ms01_mxp.id
+}
+
+resource "netbox_primary_ip" "sophos_xg_mxp" {
+  ip_address_id = netbox_ip_address.sophos_xg_mxp_port_1.id
+  device_id     = netbox_device.sophos_xg_mxp.id
+}

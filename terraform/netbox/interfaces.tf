@@ -218,3 +218,19 @@ resource "netbox_device_interface" "cn15kpf2kw_mgmt" {
   type        = "virtual"
   description = "Management SVI"
 }
+
+# ── ms01-mxp interfaces ──────────────────────────────────────────────────────
+
+resource "netbox_device_interface" "ms01_mxp_vmbr0" {
+  device_id = netbox_device.ms01_mxp.id
+  name      = "vmbr0"
+  type      = "bridge"
+}
+
+# ── sophos-xg-mxp interfaces ─────────────────────────────────────────────────
+
+resource "netbox_device_interface" "sophos_xg_mxp_port_1" {
+  device_id = netbox_device.sophos_xg_mxp.id
+  name      = "port_1"
+  type      = "1000base-t"
+}

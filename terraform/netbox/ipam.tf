@@ -570,3 +570,17 @@ resource "netbox_ip_address" "cn15kpf2kw_mgmt" {
   status              = "active"
   device_interface_id = netbox_device_interface.cn15kpf2kw_mgmt.id
 }
+
+# ── ms01-mxp & sophos-xg-mxp (MXP) ───────────────────────────────────────────
+
+resource "netbox_ip_address" "ms01_mxp_vmbr0" {
+  ip_address          = local.ips.devices.ms01_mxp.vmbr0
+  status              = "active"
+  device_interface_id = netbox_device_interface.ms01_mxp_vmbr0.id
+}
+
+resource "netbox_ip_address" "sophos_xg_mxp_port_1" {
+  ip_address          = local.ips.devices.sophos_xg_mxp.port_1
+  status              = "active"
+  device_interface_id = netbox_device_interface.sophos_xg_mxp_port_1.id
+}
