@@ -10,13 +10,13 @@ creation_rules:
 
   # k3s-rabbit cluster — replace with actual age public key after `age-keygen`
   - path_regex: clusters/k3s-rabbit/vars/.*\.sops\.yaml$
-    age: age12tmgn4lmzp3u3ruzhzyghc7qzx3zk8nc0p44kryq88dfg72vufrsc4d0tw,age1qa7a6kxx03jfsw9e5n7dq72vvf7feelcwxeqeh5qggljwfufcscqrejjvd
+    age: age1qa7a6kxx03jfsw9e5n7dq72vvf7feelcwxeqeh5qggljwfufcscqrejjvd
 
   # k3s-rabbit 1password bootstrap secrets (adopting the pre-existing out-of-band
   # Helm-installed Connect server under GitOps; dedicated per-consumer token per
   # the CODE 1Password token-split plan)
   - path_regex: clusters/k3s-rabbit/apps/1password/secrets/.*\.sops\.yaml$
-    age: age12tmgn4lmzp3u3ruzhzyghc7qzx3zk8nc0p44kryq88dfg72vufrsc4d0tw,age1qa7a6kxx03jfsw9e5n7dq72vvf7feelcwxeqeh5qggljwfufcscqrejjvd
+    age: age1qa7a6kxx03jfsw9e5n7dq72vvf7feelcwxeqeh5qggljwfufcscqrejjvd
     encrypted_regex: ^(data|stringData)$
 
   # oc-ampere cluster — replace with actual age public key after `age-keygen`
