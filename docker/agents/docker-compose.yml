@@ -56,8 +56,10 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - ${SSH_AUTH_SOCK:-/dev/null}:/ssh-agent
       - ~/.ssh:/root/.ssh:ro
-      # SOPS age private key for community.sops.sops (decrypts
-      # ansible/*/host_vars/*.sops.yaml — see ansible/CLAUDE.md). Same
+      # Owner's Ansible SOPS age private key for community.sops.sops (decrypts
+      # ansible/** SOPS files — see ansible/CLAUDE.md; stored in Private vault
+      # after CODE-139). Single-file bind mounts follow the inode: after rotating
+      # keys, rewrite the host file in place (>) or recreate this container. Same
       # empty-mount-source guard as SSH_AUTH_SOCK above: a bind mount (unlike
       # the OP_CONNECT_* passthroughs below) cannot have a blank source, so
       # an unset SOPS_AGE_KEY_FILE would otherwise break `docker compose up`
@@ -89,9 +91,9 @@ services:
       # inventory fail (unparsed_is_failed) instead of the run doing nothing.
       - NETBOX_API=${NETBOX_URL:-}
       - NETBOX_TOKEN=${NETBOX_TOKEN:-}
-      # SOPS: decrypts ansible/*/host_vars/*.sops.yaml at inventory-load
-      # time (see ansible/CLAUDE.md). host_group_vars must stay listed
-      # alongside community.sops.sops — vars_plugins_enabled replaces the
+      # SOPS: decrypts ansible/** SOPS files (host_vars, group_vars, secrets) at
+      # inventory-load time (see ansible/CLAUDE.md). host_group_vars must stay
+      # listed alongside community.sops.sops — vars_plugins_enabled replaces the
       # default list rather than appending, and dropping the builtin here
       # would silently stop plain group_vars/all.yml files from loading.
       - SOPS_AGE_KEY_FILE=/root/.config/sops/age/ansible-keys.txt
