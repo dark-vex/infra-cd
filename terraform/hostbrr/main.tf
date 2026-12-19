@@ -8,3 +8,6 @@ resource "virtfusion_server" "rmon_vpn" {
     prevent_destroy = true
   }
 }
+
+# throwaway proof: kubenuc new Connect OP_TOKEN (CODE-136)
+
