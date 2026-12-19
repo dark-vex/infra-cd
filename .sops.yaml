@@ -73,14 +73,12 @@ creation_rules:
   # to the same compromised recipient exposes the new master at once.
   - path_regex: ansible/(zabbix-agent/(group_vars/(all|sites_[A-Za-z0-9-]+|tags_[A-Za-z0-9-]+)|secrets/tls-psk)|zabbix-hosts/host_vars/zabbix_server)\.sops\.yaml$
     age: >-
-      age13h7kx5mcfa0yn4mpf6udw39nup0sl4402mmemra9yfkymmscqd7s9grug2,
-      age14t9tfew2a07agp47dlvkv98nzhp34fy0qzymxd6kv4t2ac3p5caqqnq383,
       age14ke474etv30yfzqdmxrpka8jt3mcu26junmh7za9re585tzaes4sdkx9es,
       age1cfwym5xepw6z9p80rssg7ejt877u323hq8k6wgpsekrpayhz2ycqd7xje3
 
   # ansible/ — Teleport host connection details (VM IPs/hostnames)
   - path_regex: ansible/.*\.sops\.(yaml|yml|json)$
-    age: age13h7kx5mcfa0yn4mpf6udw39nup0sl4402mmemra9yfkymmscqd7s9grug2,age14ke474etv30yfzqdmxrpka8jt3mcu26junmh7za9re585tzaes4sdkx9es
+    age: age14ke474etv30yfzqdmxrpka8jt3mcu26junmh7za9re585tzaes4sdkx9es
 
   # Terraform Proxmox Rabbit (PSP) — VM/LXC hostnames
   - path_regex: terraform/proxmox/rabbit/secrets\.sops\.yaml$
