@@ -1,16 +1,16 @@
-ansible_host: ENC[AES256_GCM,data:pT3xvsf3OPOz4Q==,iv:7vRjukgdKXzFbHHXTL6mgVp5f6fuyDCcGWyxnZn2u/w=,tag:Hp5Ct5kYs/Kn8h6aTQx8jw==,type:str]
+ansible_host: ENC[AES256_GCM,data:8QBoOHJO4TeA+A==,iv:7vRjukgdKXzFbHHXTL6mgVp5f6fuyDCcGWyxnZn2u/w=,tag:WPrW40pag9uskphU1KkSNQ==,type:str]
 sops:
     age:
         - enc: |
             -----BEGIN AGE ENCRYPTED FILE-----
-            YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSAwSWJmbkIxdlNIRVpPZkVm
-            OVJBUi8wMHREVlhqbzFMVmJaNEI0K0FHd3kwCll4TWFLVUNCckk4NG81dWFURDUy
-            VkNEeEpqZWFiTXBGMlFPdWxNQkNkZHcKLS0tIEszN1lHbU5ya0d3YUFjOWhvVTZn
-            WjNyOERJTFllTXluZHRJYmxQSitHaW8KMqNfQIXCVUgtRw/Ke7opLphFLHyC9xiE
-            5l2PGx/EYZIWvcFxhFCBR1/OEMCrUi+XukNEwVLv669lzsHloYqcog==
+            YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSBIK3o0ZS9TZXRTS21ZZUtU
+            aGdWK2V1Z0U4dmMvNTRQVjFRYks4by9HdlJvCmNxcnM1bjhiZUoyUTF2dVFWZzNk
+            OTdEaGVRdmQ1Mit2WXhIa3V2cHpNWU0KLS0tIFVtb1VoSmhsNUxvclJyNko4SGgr
+            bUFITkplQVJPbGxOb3FNbCtvMi9LLzQKImF8jjR3Nwk/TLm5/pmA38swzVVZcEz1
+            FiiuCpmBgenz/FsWWwegoEj2kC8Oxnw15vEPCMPCTQ/pSif2nvZtTQ==
             -----END AGE ENCRYPTED FILE-----
-          recipient: age13h7kx5mcfa0yn4mpf6udw39nup0sl4402mmemra9yfkymmscqd7s9grug2
-    lastmodified: "2026-08-23T07:44:13Z"
-    mac: ENC[AES256_GCM,data:ANOrCE9SxQA1ifX20X6G8ZungJmsfxvdCid2U3IdHjVDwrIPvNzBtZHXY4seoksRRarFDcpYE4tpialBhKjnlzics1YNGpray8lG9dbFj4it+yAHaZbDw8yKZKziy3awLd0DVz7SMTvYTdP28okiM+81EuY/TSb/jwU1M7qx2xA=,iv:nGd3bXKGCHcsDa0ScTnM4OopcNuNeuqvd0U5PXaVt+I=,tag:e8PPy7X7iQyoDw9VO/RbRg==,type:str]
+          recipient: age14ke474etv30yfzqdmxrpka8jt3mcu26junmh7za9re585tzaes4sdkx9es
+    lastmodified: "2026-12-19T09:39:31Z"
+    mac: ENC[AES256_GCM,data:yVaapLMGh/xo8IuQXO/TGp0tnpbvLGtq6bd99MTw13/fxlRcwk33DWyMNgPrqDSjgtZKhAwTi4ZC2dOaDQ3168WqgVK58C/QmWzjaavdR0CW5FBOO0Ir/aTIpbmql8dNiF4KKLRH7PG2g1MxOOO6B4IIGLTboMfH+sajmTHbC0U=,iv:XKQvxijXd5dGLZcSWJBE5AyEog9+XoxPDY+jFn9scWM=,tag:PCV0iJxB2CaGSd6LjaCOfQ==,type:str]
     unencrypted_suffix: _unencrypted
     version: 3.13.3

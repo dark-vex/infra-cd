@@ -184,7 +184,7 @@
       {{ (zabbix_hosts_new_psk | bool
           and not (zabbix_hosts_tls_enable | bool and zabbix_hosts_tls_connect == 'unencrypted'))
          or (zabbix_hosts_tls_enable | bool and zabbix_hosts_tls_connect == 'psk'
-             and item.name in zabbix_hosts_tls_hosts) }}
+             and item.name in (zabbix_hosts_tls_hosts_effective | default([]))) }}
   loop: "{{ zabbix_hosts_to_create | default([]) }}"
   loop_control:
     label: "{{ item.name }}"
@@ -227,7 +227,7 @@
       {{ (zabbix_hosts_new_psk | bool
           and not (zabbix_hosts_tls_enable | bool and zabbix_hosts_tls_connect == 'unencrypted'))
          or (zabbix_hosts_tls_enable | bool and zabbix_hosts_tls_connect == 'psk'
-             and item.name in zabbix_hosts_tls_hosts) }}
+             and item.name in (zabbix_hosts_tls_hosts_effective | default([]))) }}
   loop: "{{ zabbix_hosts_to_create | default([]) }}"
   loop_control:
     label: "{{ item.name }}"

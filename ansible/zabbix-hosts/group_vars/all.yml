@@ -30,10 +30,12 @@ zabbix_hosts_tags:
   - tag: managed-by
     value: ansible
 
-# Old host name -> new host name: fixes names that were mistyped in the UI.
-# Applied only when the old host exists and the new name is free (CODE-120).
+# Old host name -> new host name: fixes names that were mistyped in the UI
+# or left behind after a host rebuild. Applied only when the old host exists
+# and the new name is free (CODE-120, CODE-135).
 zabbix_hosts_renames:
   hpevilsor: hpelvisor
+  runner: psp-runner
 
 # JSON-RPC endpoint of the Zabbix API, built from the zabbix_server connection vars.
 # ansible_zabbix_url_path is the web root of the frontend ("zabbix" is the plugin
@@ -60,15 +62,19 @@ zabbix_hosts_allow_empty: false
 # when a run really creates a host; a run that creates nothing never decrypts it, in AWX or
 # anywhere else. `-e zabbix_hosts_new_psk=false` creates a plain record instead.
 zabbix_hosts_new_psk: true
-# Flipping EXISTING records (everything below) stays workstation-only: never set these in
-# AWX (the job templates take no extra vars of their own and an unattended run must not
-# rewrite existing host records). Needs the TLS-PSK master (the
-# same SOPS file zabbix-agent reads) and an EXACT list of host names, at most
-# zabbix_hosts_tls_max_hosts of them, every one a NetBox-derived host:
+# Flipping, re-keying or rolling back EXISTING records stays off by default: never set
+# zabbix_hosts_tls_enable in zabbix-hosts-check/apply (an unattended sync must not rewrite
+# existing host records). Needs the TLS-PSK master (the same SOPS file zabbix-agent reads)
+# and an EXACT list of host names, at most zabbix_hosts_tls_max_hosts of them, every one a
+# NetBox-derived host — either from a workstation:
 #   -e zabbix_hosts_tls_enable=true -e '{"zabbix_hosts_tls_hosts": ["vm-a", "vm-b"]}'
+# or from AWX via zabbix-hosts-tls-check / zabbix-hosts-tls-apply (which set
+# zabbix_hosts_tls_enable=true and prompt via survey for awx_tls_hosts,
+# zabbix_hosts_tls_connect and zabbix_hosts_tls_force_rekey).
 # A --check run prints the plan and writes nothing.
 zabbix_hosts_tls_enable: false
 zabbix_hosts_tls_hosts: []
+awx_tls_hosts: ""
 zabbix_hosts_tls_max_hosts: 5
 # psk (default) or unencrypted: `unencrypted` only puts tls_connect back to 1 (rollback, and
 # the first step of a rotation); it never touches the key or the generation tag.

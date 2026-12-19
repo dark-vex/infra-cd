@@ -209,10 +209,59 @@ resource "netbox_primary_ip" "rabbit_test_mail_lxc" {
   virtual_machine_id = netbox_virtual_machine.rabbit_test_mail_lxc.id
 }
 
+resource "netbox_primary_ip" "rabbit_netbird_bgy_lxc" {
+  ip_address_id      = netbox_ip_address.rabbit_netbird_bgy_lxc_eth0.id
+  virtual_machine_id = netbox_virtual_machine.rabbit_netbird_bgy_lxc.id
+}
+
 # dcknuc is a dcim.device, not a VM —
 # netbox_primary_ip takes device_id for devices (6.0 merged the old
 # netbox_device_primary_ip into it) and virtual_machine_id for VMs.
 resource "netbox_primary_ip" "dcknuc" {
   ip_address_id = netbox_ip_address.dcknuc_eth0.id
   device_id     = netbox_device.dcknuc.id
+}
+
+# On-prem physical devices whose management/primary IPs already live in ipam.tf.
+# All Ansible nb_inventory configs exclude devices (device_query_filters: id=0),
+# so setting primary_ip4 here has no side effects on Zabbix/Ansible automation.
+
+resource "netbox_primary_ip" "gozzi_01_lug" {
+  ip_address_id = netbox_ip_address.gozzi_01_lug_vmbr3.id
+  device_id     = netbox_device.gozzi_01_lug.id
+}
+
+resource "netbox_primary_ip" "hpelvisor" {
+  ip_address_id = netbox_ip_address.hpelvisor_vmbr3.id
+  device_id     = netbox_device.hpelvisor.id
+}
+
+resource "netbox_primary_ip" "rabbit_01_psp" {
+  ip_address_id = netbox_ip_address.rabbit_01_psp_eno2.id
+  device_id     = netbox_device.rabbit_01_psp.id
+}
+
+resource "netbox_primary_ip" "sophos_xg_lug" {
+  ip_address_id = netbox_ip_address.sophos_xg_lug_port_1.id
+  device_id     = netbox_device.sophos_xg_lug.id
+}
+
+resource "netbox_primary_ip" "sophos_xg_bgy" {
+  ip_address_id = netbox_ip_address.sophos_xg_bgy_port_d.id
+  device_id     = netbox_device.sophos_xg_bgy.id
+}
+
+resource "netbox_primary_ip" "cn15kpf2kw" {
+  ip_address_id = netbox_ip_address.cn15kpf2kw_mgmt.id
+  device_id     = netbox_device.cn15kpf2kw.id
+}
+
+resource "netbox_primary_ip" "ms01_mxp" {
+  ip_address_id = netbox_ip_address.ms01_mxp_vmbr0.id
+  device_id     = netbox_device.ms01_mxp.id
+}
+
+resource "netbox_primary_ip" "sophos_xg_mxp" {
+  ip_address_id = netbox_ip_address.sophos_xg_mxp_port_1.id
+  device_id     = netbox_device.sophos_xg_mxp.id
 }
