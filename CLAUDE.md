@@ -10,7 +10,7 @@
 |---|---|
 | GitOps/CD | FluxCD v2 |
 | K8s packaging | Helm + Kustomize |
-| IaC | Terraform (Cloud state in Fastnetserv org) |
+| IaC | Terraform (AWS S3 state via GitHub OIDC; NetBox on Cloudflare R2 — see `terraform/CLAUDE.md`) |
 | Config management | Ansible |
 | Secrets | 1Password Secrets Automation + 1Password Operator |
 | CI/CD | GitHub Actions (self-hosted runners) |
