@@ -1,8 +1,16 @@
 // Managed by Ansible (ansible/graylog) — manual edits will be overwritten.
-// Host: {{ inventory_hostname }}. Ships log files and systemd journal units to
-// Graylog's OTLP gRPC input.
+// Host: {{ inventory_hostname }}. Ships log files, systemd journal units and
+// Docker container logs to Graylog's OTLP gRPC input.
 // Endpoint and bearer token come from the environment (/etc/default/alloy):
 // GRAYLOG_OTLP_ENDPOINT, GRAYLOG_OTLP_TOKEN.
+{% set _drop_cfg = graylog_traefik_access_drop | default({}) %}
+{% set _ping_re = _drop_cfg.ping_routers | default([]) | map('regex_escape') | join('|') %}
+{% set _health_routers_re = _drop_cfg.health_routers | default([]) | map('regex_escape') | join('|') %}
+{% set _health_paths_re = _drop_cfg.health_paths | default([]) | map('regex_escape') | join('|') %}
+{% set _ping_branch = ['(?:' ~ _ping_re ~ ')\\|.*'] if (_ping_re | length > 0) else [] %}
+{% set _health_branch = ['(?:' ~ _health_routers_re ~ ')\\|(?:' ~ _health_paths_re ~ ')'] if ((_health_routers_re | length > 0) and (_health_paths_re | length > 0)) else [] %}
+{% set _has_access_drop = (_drop_cfg.service | default('') | length > 0) and ((_ping_branch + _health_branch) | length > 0) %}
+{% set _file_forward_receiver = 'loki.process.drop_noise.receiver' if _has_access_drop else 'otelcol.receiver.loki.graylog.receiver' %}
 {% if graylog_log_sources | default([]) | length > 0 %}
 
 local.file_match "logs" {
@@ -20,7 +28,7 @@ local.file_match "logs" {
 
 loki.source.file "logs" {
   targets    = local.file_match.logs.targets
-  forward_to = [otelcol.receiver.loki.graylog.receiver]
+  forward_to = [{{ _file_forward_receiver }}]
 }
 {% endif %}
 {% for src in graylog_journal_sources | default([]) %}
@@ -37,6 +45,97 @@ loki.source.journal "{{ src.name }}" {
   forward_to = [otelcol.receiver.loki.graylog.receiver]
 }
 {% endfor %}
+{% if graylog_docker_sources | default([]) | length > 0 %}
+
+// Discover only the configured Docker containers via the local daemon socket.
+discovery.docker "containers" {
+  host             = "unix:///var/run/docker.sock"
+  refresh_interval = "5s"
+
+  filter {
+    name   = "name"
+    values = [
+{% for src in graylog_docker_sources %}
+      "^/{{ src.container }}$",
+{% endfor %}
+    ]
+  }
+}
+
+discovery.relabel "docker_logs" {
+  targets = []
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/({{ graylog_docker_sources | map(attribute='container') | join('|') }})"
+    action        = "keep"
+  }
+{% for src in graylog_docker_sources %}
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/{{ src.container }}"
+    target_label  = "job"
+    replacement   = "{{ src.name }}"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/{{ src.container }}"
+    target_label  = "service"
+    replacement   = "{{ src.service | default(src.name) }}"
+  }
+{% endfor %}
+
+  rule {
+    source_labels = ["__meta_docker_container_log_stream"]
+    target_label  = "stream"
+  }
+}
+
+loki.source.docker "containers" {
+  host          = "unix:///var/run/docker.sock"
+  targets       = discovery.docker.containers.targets
+  relabel_rules = discovery.relabel.docker_logs.rules
+  labels        = {
+    host = "{{ inventory_hostname }}",
+  }
+  forward_to    = [otelcol.receiver.loki.graylog.receiver]
+}
+{% endif %}
+{% if _has_access_drop %}
+{% set _drop_expr = '^2[0-9]{2}\\|(?:' ~ ((_ping_branch + _health_branch) | join('|')) ~ ')$' %}
+
+// Scoped strictly to the Traefik JSON access-log service: parse fields into
+// the ephemeral extracted map (never promoted to persistent labels) and drop
+// only confirmed 2xx health/ping probes on Traefik/Pangolin's own routers.
+loki.process "drop_noise" {
+  stage.match {
+    selector = {{ ('{service="' ~ _drop_cfg.service ~ '"}') | to_json }}
+
+    stage.json {
+      expressions = {
+        downstream_status = "DownstreamStatus",
+        request_path      = "RequestPath",
+        router_name       = "RouterName",
+      }
+    }
+
+    stage.template {
+      source   = "health_drop_key"
+      template = "{% raw %}{{ .downstream_status }}|{{ .router_name }}|{{ .request_path }}{% endraw %}"
+    }
+
+    stage.drop {
+      source              = "health_drop_key"
+      expression          = {{ _drop_expr | to_json }}
+      drop_counter_reason = "healthcheck_2xx"
+    }
+  }
+
+  forward_to = [otelcol.receiver.loki.graylog.receiver]
+}
+{% endif %}
 
 otelcol.receiver.loki "graylog" {
   output {

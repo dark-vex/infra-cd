@@ -1,22 +1,22 @@
 creation_rules:
   # kubenuc production cluster — replace with actual age public key after `age-keygen`
   - path_regex: clusters/kubenuc/vars/.*\.sops\.yaml$
-    age: age182k0gk669fkgkq697d86huftt94cfg7s9hq56jaj9qffwu9k648qyyx5dd
+    age: age1urueyg74faq6nwrssl24rty27p9f7xpalmkl3wqghcwzl4wfhvqsepxxj9
 
   # k8s-vms-daniele cluster — replace with actual age public key after `age-keygen`
   - path_regex: clusters/k8s-vms-daniele/vars/.*\.sops\.yaml$
-    age: age10zqzjdvku9q2qpq34pqjvss9jarc86wyqxe07x6f0qd8c2w9tvss03awl3
+    age: age1tr9d2uad8s3dfk06mvjjk7k8ed5er7mf6xg6w2mc8344y7nyld5s8tary2
     encrypted_regex: ^(data|stringData)$
 
   # k3s-rabbit cluster — replace with actual age public key after `age-keygen`
   - path_regex: clusters/k3s-rabbit/vars/.*\.sops\.yaml$
-    age: age12tmgn4lmzp3u3ruzhzyghc7qzx3zk8nc0p44kryq88dfg72vufrsc4d0tw
+    age: age1qa7a6kxx03jfsw9e5n7dq72vvf7feelcwxeqeh5qggljwfufcscqrejjvd
 
   # k3s-rabbit 1password bootstrap secrets (adopting the pre-existing out-of-band
   # Helm-installed Connect server under GitOps; dedicated per-consumer token per
   # the CODE 1Password token-split plan)
   - path_regex: clusters/k3s-rabbit/apps/1password/secrets/.*\.sops\.yaml$
-    age: age12tmgn4lmzp3u3ruzhzyghc7qzx3zk8nc0p44kryq88dfg72vufrsc4d0tw
+    age: age1qa7a6kxx03jfsw9e5n7dq72vvf7feelcwxeqeh5qggljwfufcscqrejjvd
     encrypted_regex: ^(data|stringData)$
 
   # oc-ampere cluster — replace with actual age public key after `age-keygen`
@@ -33,12 +33,12 @@ creation_rules:
 
   # kubenuc 1password bootstrap secret
   - path_regex: clusters/kubenuc/apps/1password/secrets/.*\.sops\.yaml$
-    age: age182k0gk669fkgkq697d86huftt94cfg7s9hq56jaj9qffwu9k648qyyx5dd
+    age: age1urueyg74faq6nwrssl24rty27p9f7xpalmkl3wqghcwzl4wfhvqsepxxj9
     encrypted_regex: ^(data|stringData)$
 
   # k8s-vms-daniele 1password bootstrap secret
   - path_regex: clusters/k8s-vms-daniele/apps/1password/secrets/.*\.sops\.yaml$
-    age: age10zqzjdvku9q2qpq34pqjvss9jarc86wyqxe07x6f0qd8c2w9tvss03awl3
+    age: age1tr9d2uad8s3dfk06mvjjk7k8ed5er7mf6xg6w2mc8344y7nyld5s8tary2
     encrypted_regex: ^(data|stringData)$
 
   # kubenuc-test e2e: static, test-only credentials for apps whose production

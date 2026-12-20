@@ -1,0 +1,14 @@
+---
+- name: Prepare Molecule host for Docker log-source testing
+  hosts: all
+  become: true
+  gather_facts: false
+
+  tasks:
+    # A real Docker host already has the docker group (created by docker-ce);
+    # the bare Debian Molecule image does not, so create it once before converge
+    # so the role's conditional docker-group assignment can be exercised.
+    - name: Ensure docker group exists
+      ansible.builtin.group:
+        name: docker
+        state: present

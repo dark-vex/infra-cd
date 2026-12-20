@@ -9,7 +9,7 @@ a kubeconfig or 1Password is done by the owner. Nobody else sees a key and nobod
 a two-line `age.agekey` (old and new together) and then with the new key alone, with the same `sops-age` Secret
 shape and the same Kustomization decryption config as here, so steps 2 and 6 are not a first. What is **not**
 proven anywhere yet is the production `kustomize-controller` version, the Connect swap, and `k3s-rabbit`. The
-owner's overall list of what waits is `docs/code139-owner-checklist.md`; the 1Password console steps for the new
+owner's list of what is still open is `docs/code139-owner-checklist.md`; the 1Password console steps for the new
 Connect servers and tokens are the checklist on CODE-136 (comment 19759), which this runbook does not repeat.
 
 ## What is different for the production clusters

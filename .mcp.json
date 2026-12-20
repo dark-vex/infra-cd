@@ -24,6 +24,26 @@
         "NETBOX_TOKEN": "${NETBOX_TOKEN}"
       }
     },
+    "pangolin-cloud": {
+      "type": "stdio",
+      "command": "mcp-pangolin",
+      "env": {
+        "PANGOLIN_BASE_URL": "${PANGOLIN_CLOUD_BASE_URL}",
+        "PANGOLIN_API_KEY": "${PANGOLIN_CLOUD_API_KEY}",
+        "PANGOLIN_OPENAPI_FILE": "${PANGOLIN_OPENAPI_FILE}",
+        "PANGOLIN_READ_ONLY": "true"
+      }
+    },
+    "pangolin-selfhosted": {
+      "type": "stdio",
+      "command": "mcp-pangolin",
+      "env": {
+        "PANGOLIN_BASE_URL": "${PANGOLIN_SELFHOSTED_BASE_URL}",
+        "PANGOLIN_API_KEY": "${PANGOLIN_SELFHOSTED_API_KEY}",
+        "PANGOLIN_OPENAPI_FILE": "${PANGOLIN_OPENAPI_FILE}",
+        "PANGOLIN_READ_ONLY": "true"
+      }
+    },
     "proxmox-gozzi": {
       "command": "docker",
       "args": ["compose", "-f", "${PROXMOX_MCP_CONFIG_DIR}/docker-compose.yml", "run", "--rm", "--no-deps", "proxmox-mcp-gozzi"]

@@ -10,7 +10,7 @@
 |---|---|
 | GitOps/CD | FluxCD v2 |
 | K8s packaging | Helm + Kustomize |
-| IaC | Terraform (Cloud state in Fastnetserv org) |
+| IaC | Terraform (AWS S3 state via GitHub OIDC; NetBox on Cloudflare R2 — see `terraform/CLAUDE.md`) |
 | Config management | Ansible |
 | Secrets | 1Password Secrets Automation + 1Password Operator |
 | CI/CD | GitHub Actions (self-hosted runners) |
@@ -46,7 +46,7 @@ This repository uses **1Password** for most secrets, and **SOPS** (age-encrypted
 
 ## Claude Code MCP Servers
 
-The project-scoped `.mcp.json` at the repo root configures Graylog, Grafana, and NetBox MCP servers for observability/troubleshooting and infra-inventory lookups. It references credentials via env vars only (`${GRAYLOG_MCP_TOKEN}`, `${GRAFANA_URL}`, `${GRAFANA_API_KEY}`, `${NETBOX_URL}`, `${NETBOX_TOKEN}`) — no tokens are committed. See the README's "Claude Code MCP Setup" section for how to export them from 1Password before starting a session. NetBox access through this MCP is **read-only** by convention — inventory writes always go through `terraform/netbox/*.tf` PRs, never a direct MCP write (see the `documentation` skill).
+The project-scoped `.mcp.json` at the repo root configures Graylog, Grafana, and NetBox MCP servers for observability/troubleshooting and infra-inventory lookups, plus two read-only Pangolin servers (`pangolin-cloud`, `pangolin-selfhosted`; third-party `mcp-pangolin`, built from a pinned reviewed commit, state only, no request logs). It references credentials via env vars only (`${GRAYLOG_MCP_TOKEN}`, `${GRAFANA_URL}`, `${GRAFANA_API_KEY}`, `${NETBOX_URL}`, `${NETBOX_TOKEN}`) — no tokens are committed. See the README's "Claude Code MCP Setup" section for how to export them from 1Password before starting a session. NetBox access through this MCP is **read-only** by convention — inventory writes always go through `terraform/netbox/*.tf` PRs, never a direct MCP write (see the `documentation` skill).
 
 ---
 
