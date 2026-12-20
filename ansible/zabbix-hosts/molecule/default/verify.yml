@@ -88,6 +88,122 @@
       ansible.builtin.assert:
         that: duplicates_refused | bool
 
+# --- Proxy assignment for new hosts (CODE-124 step 2, Track B1) -------------------------
+# converge.yml maps the ddlns_lgu site to test-proxy (seeded by prepare.yml): the host it
+# created there is monitored by that proxy, the others are untouched. The refusals run the
+# real tasks and must stop before ANY write, which the missing host group of a fresh site
+# proves (the host groups are the first write of the role).
+- name: Verify the proxy assignment for new hosts
+  hosts: zabbix_server
+  gather_facts: false
+
+  vars_files:
+    - ../../group_vars/all.yml
+
+  tasks:
+    - name: Log in to the throwaway Zabbix API
+      ansible.builtin.uri:
+        url: "{{ zabbix_hosts_api_url }}"
+        method: POST
+        body_format: json
+        body: {jsonrpc: "2.0", id: 1, method: user.login, params: {username: "{{ ansible_user }}", password: "{{ ansible_httpapi_pass }}"}}
+      delegate_to: localhost
+      register: px_login
+      no_log: true
+
+    - name: Read the hosts and the proxy
+      ansible.builtin.uri:
+        url: "{{ zabbix_hosts_api_url }}"
+        method: POST
+        headers:
+          Authorization: "Bearer {{ px_login.json.result }}"
+        body_format: json
+        body: "{{ item }}"
+      delegate_to: localhost
+      register: px_read
+      loop:
+        - {jsonrpc: "2.0", id: 1, method: host.get, params: {output: [host, monitored_by, proxyid], filter: {host: [test-a, legacy-host, test-c]}}}
+        - {jsonrpc: "2.0", id: 1, method: proxy.get, params: {output: [proxyid, name], filter: {name: [test-proxy]}}}
+      loop_control:
+        label: "{{ item.method }}"
+      no_log: true
+
+    - name: The host created at the mapped site is monitored by the proxy, the others are not
+      ansible.builtin.assert:
+        that:
+          - px_hosts['test-a'].monitored_by == '1'
+          - px_hosts['test-a'].proxyid == px_proxyid
+          - px_hosts['legacy-host'].monitored_by == '0'
+          - px_hosts['test-c'].monitored_by == '0'
+        quiet: true
+      vars:
+        px_hosts: "{{ dict(px_read.results[0].json.result | map(attribute='host') | zip(px_read.results[0].json.result)) }}"
+        px_proxyid: "{{ px_read.results[1].json.result[0].proxyid }}"
+
+    - name: A mapped proxy that does not exist refuses the run before anything is written
+      block:
+        - name: Run the tasks with a new host at a site mapped to a missing proxy
+          ansible.builtin.include_tasks: ../../tasks/main.yml
+          vars:
+            zabbix_hosts_desired_override:
+              - {name: px-a, ip: 10.99.0.20, site: ddlns_px}
+            zabbix_hosts_site_proxies: {ddlns_px: no-such-proxy}
+            zabbix_hosts_renames: {}
+            zabbix_hosts_new_psk: false
+        - name: Not reached
+          ansible.builtin.set_fact:
+            px_missing_refused: false
+      rescue:
+        - name: The assertion stopped the run
+          ansible.builtin.set_fact:
+            px_missing_refused: "{{ 'is not in Zabbix' in (ansible_failed_result.msg | default('')) }}"
+
+    - name: Neither the host nor its site host group was created
+      community.zabbix.zabbix_group:
+        host_groups: ["{{ zabbix_hosts_site_group_prefix }}ddlns_px"]
+        state: present
+      check_mode: true
+      register: px_group
+
+    - name: The missing proxy was refused and nothing was written
+      ansible.builtin.assert:
+        that:
+          - px_missing_refused | bool
+          - px_group.changed
+        quiet: true
+
+    - name: A malformed mapping refuses the run
+      block:
+        - name: Run the tasks with a proxy name that is not a valid name
+          ansible.builtin.include_tasks: ../../tasks/main.yml
+          vars:
+            zabbix_hosts_desired_override:
+              - {name: px-b, ip: 10.99.0.21, site: ddlns_px}
+            zabbix_hosts_site_proxies: {ddlns_px: "bad name"}
+            zabbix_hosts_renames: {}
+            zabbix_hosts_new_psk: false
+        - name: Not reached
+          ansible.builtin.set_fact:
+            px_malformed_refused: false
+      rescue:
+        - name: The assertion stopped the run
+          ansible.builtin.set_fact:
+            px_malformed_refused: "{{ 'must map a NetBox site slug' in (ansible_failed_result.msg | default('')) }}"
+
+    - name: The malformed mapping was refused
+      ansible.builtin.assert:
+        that: px_malformed_refused | bool
+        quiet: true
+
+    - name: A mapping entry for a site with no desired host is not looked up
+      ansible.builtin.include_tasks: ../../tasks/main.yml
+      vars:
+        zabbix_hosts_desired_override:
+          - {name: test-a, ip: 10.99.0.1, site: ddlns_lgu}
+        zabbix_hosts_site_proxies: {ddlns_nowhere: no-such-proxy}
+        zabbix_hosts_renames: {}
+        zabbix_hosts_new_psk: false
+
 # --- TLS-PSK for the host records (CODE-124) --------------------------------------------
 # The real tls tasks against the throwaway server. The master is the fake one of
 # ../../../zabbix-agent/vars/tls_test_vector.yml, shared with the agent scenario.
