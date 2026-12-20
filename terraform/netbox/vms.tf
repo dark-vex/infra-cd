@@ -40,14 +40,6 @@ resource "netbox_cluster" "rabbit_01_psp" {
   site_id         = netbox_site.bgy.id
 }
 
-# ec200 (MXP) had no cluster in NetBox at all before this — its only
-# guest, the mon-mxp monitoring LXC, was completely untracked.
-resource "netbox_cluster" "ec200" {
-  name            = "ec200"
-  cluster_type_id = netbox_cluster_type.proxmox_ve.id
-  site_id         = netbox_site.mxp.id
-}
-
 resource "netbox_cluster" "hetzner_nbg" {
   name            = "hetzner-nbg"
   cluster_type_id = netbox_cluster_type.hetzner_cloud.id
@@ -88,7 +80,8 @@ resource "netbox_virtual_machine" "mail2" {
   vcpus        = 2
   memory_mb    = 4096
   disk_size_mb = 40960
-  site_id      = 5
+  site_id      = netbox_site.nbg.id
+  tags         = [netbox_tag.tf_managed.slug]
 }
 
 resource "netbox_virtual_machine_interface" "mail2_wt0" {
@@ -104,7 +97,8 @@ resource "netbox_virtual_machine" "vpn_01" {
   status     = "active"
   vcpus      = 1
   memory_mb  = 1024
-  site_id    = 7
+  site_id    = netbox_site.nl.id
+  tags       = [netbox_tag.tf_managed.slug]
 }
 
 resource "netbox_virtual_machine" "vpn_02" {
@@ -114,7 +108,8 @@ resource "netbox_virtual_machine" "vpn_02" {
   status     = "active"
   vcpus      = 1
   memory_mb  = 1024
-  site_id    = 7
+  site_id    = netbox_site.nl.id
+  tags       = [netbox_tag.tf_managed.slug]
 }
 
 # ── Virtual Machines (OCI eu-zurich-1) ───────────────────────────────────────
@@ -128,6 +123,7 @@ resource "netbox_virtual_machine" "oci_kubearm" {
   memory_mb    = 24576
   disk_size_mb = 51200
   site_id      = netbox_site.zrh.id
+  tags         = [netbox_tag.tf_managed.slug]
 }
 
 resource "netbox_virtual_machine" "oci_teleport" {
@@ -139,6 +135,7 @@ resource "netbox_virtual_machine" "oci_teleport" {
   memory_mb    = 1024
   disk_size_mb = 48128
   site_id      = netbox_site.zrh.id
+  tags         = [netbox_tag.tf_managed.slug]
 }
 
 resource "netbox_virtual_machine" "oci_test_vpn" {
@@ -150,6 +147,7 @@ resource "netbox_virtual_machine" "oci_test_vpn" {
   memory_mb    = 1024
   disk_size_mb = 48128
   site_id      = netbox_site.zrh.id
+  tags         = [netbox_tag.tf_managed.slug]
 }
 
 # ── Virtual Machines (Hostbrr / VirtFusion) ──────────────────────────────────
@@ -170,6 +168,7 @@ resource "netbox_virtual_machine" "hostbrr_rmon_vpn" {
   memory_mb    = 10240
   disk_size_mb = 81920
   site_id      = netbox_site.fra.id
+  tags         = [netbox_tag.tf_managed.slug]
 }
 
 resource "netbox_virtual_machine_interface" "hostbrr_rmon_vpn_wt0" {

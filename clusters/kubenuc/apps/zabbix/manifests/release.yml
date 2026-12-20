@@ -59,12 +59,37 @@ spec:
       # ZBX_TIMEOUT: 4 # The variable is used to specify timeout for processing checks. By default, value is 4.
       # ZBX_JAVAGATEWAY_ENABLE: false # The variable enable communication with Zabbix Java Gateway to collect Java related checks. By default, value is false.
       ZBX_VMWARECACHESIZE: 128M
+      # Chart default is 4 (debug); 3 logs warnings and above
+      ZBX_DEBUGLEVEL: 3
+      # Proxy -> server link uses TLS-PSK. The identity/key come from the
+      # zabbix-proxy-psk Secret (OnePasswordItem, secrets/); the proxy record on
+      # the server holds the same pair. 0444 because the chart exposes no
+      # fsGroup and the image runs as a non-root uid; the volume is a pod-local
+      # tmpfs.
+      extraEnv:
+        - name: ZBX_TLSCONNECT
+          value: psk
+        - name: ZBX_TLSPSKIDENTITY
+          valueFrom:
+            secretKeyRef:
+              name: zabbix-proxy-psk
+              key: identity
+        - name: ZBX_TLSPSKFILE
+          value: key
       extraVolumes:
-      - name: zabbix-agent-psk-key
-        configMap:
-          name: zabbix-agent-psk-key
+        - name: psk
+          secret:
+            secretName: zabbix-proxy-psk
+            defaultMode: 0444
+            items:
+              - key: key
+                path: key
+      extraVolumeMounts:
+        - name: psk
+          mountPath: /var/lib/zabbix/enc
+          readOnly: true
       service:
-        type: NodePort
+        type: ClusterIP
         port: 10051
 
     zabbixAgent:
@@ -75,6 +100,3 @@ spec:
 
     ingress:
       enabled: false
-
-    nodeSelector:
-      kubernetes.io/hostname: "kubenuc-w1"

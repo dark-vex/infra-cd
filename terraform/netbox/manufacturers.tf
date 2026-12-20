@@ -113,3 +113,18 @@ resource "netbox_device_type" "nuc7cjyh" {
   u_height        = 0
   is_full_depth   = false
 }
+
+# Aruba Instant On 1930 switch (CN15KPF2KW at Balerna) — imported from NetBox (ID 1)
+import {
+  to = netbox_device_type.aruba_1930_24p_poe
+  id = "1"
+}
+
+resource "netbox_device_type" "aruba_1930_24p_poe" {
+  manufacturer_id = netbox_manufacturer.aruba-hpe.id
+  model           = "1930-24p-PoE"
+  slug            = "1930-24p-gigabit-cl4-poe-4p-sfp-195w"
+  u_height        = 1
+  is_full_depth   = true
+  description     = "1930 24p Gigabit CL4 PoE 4p SFP+ 195W"
+}

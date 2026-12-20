@@ -6,18 +6,25 @@ on:
       - main
     paths:
       - 'terraform/proxmox/rabbit/**'
+      - '.github/workflows/terraform-psp.yml'
   pull_request:
     paths:
       - 'terraform/proxmox/rabbit/**'
+      - '.github/workflows/terraform-psp.yml'
 
 permissions:
+  id-token: write
   contents: read
   pull-requests: write
+
+concurrency:
+  group: terraform-proxmox-rabbit
+  cancel-in-progress: false
 
 jobs:
   terraform-proxmox:
     name: "Terraform Diff (Proxmox)"
-    runs-on: self-hosted
+    runs-on: [self-hosted, PSP, terraform]
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     environment: terraform-prod
     defaults:
@@ -31,7 +38,13 @@ jobs:
       - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4
         with:
           terraform_version: 1.17.3
-          cli_config_credentials_token: ${{ secrets.TF_API_TOKEN }}
+
+      - name: Assume the state role (OIDC)
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ secrets.TF_STATE_ROLE_PROXMOX_RABBIT }}
+          aws-region: eu-south-1
+          role-duration-seconds: 7200
 
       - name: Create Pub key
         run: |
@@ -45,7 +58,10 @@ jobs:
 
       - name: Terraform Init
         id: init
-        run: terraform init
+        run: terraform init -backend-config="bucket=$STATE_BUCKET" -backend-config="kms_key_id=$STATE_KMS_KEY_ARN"
+        env:
+          STATE_BUCKET: '${{ secrets.TF_STATE_BUCKET }}'
+          STATE_KMS_KEY_ARN: '${{ secrets.TF_STATE_KMS_KEY_ARN }}'
 
       - name: Terraform Validate
         id: validate
@@ -57,7 +73,7 @@ jobs:
         # pipefail keeps terraform's exit code; stderr is not saved.
         run: |
           set -o pipefail
-          terraform plan -no-color -var onepassword_token=$OP_TOKEN -var onepassword_endpoint=$OP_ENDPOINT | tee "$RUNNER_TEMP/plan.txt"
+          terraform plan -no-color -lock-timeout=5m -var onepassword_token=$OP_TOKEN -var onepassword_endpoint=$OP_ENDPOINT | tee "$RUNNER_TEMP/plan.txt"
         continue-on-error: true
         env:
           OP_TOKEN: '${{ secrets.OP_TOKEN }}'
@@ -136,7 +152,7 @@ jobs:
 
       - name: Terraform Apply
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-        run: terraform apply -auto-approve -var onepassword_token=$OP_TOKEN -var onepassword_endpoint=$OP_ENDPOINT
+        run: terraform apply -auto-approve -lock-timeout=5m -var onepassword_token=$OP_TOKEN -var onepassword_endpoint=$OP_ENDPOINT
         env:
           OP_TOKEN: '${{ secrets.OP_TOKEN }}'
           OP_ENDPOINT: '${{ secrets.OP_ENDPOINT }}'

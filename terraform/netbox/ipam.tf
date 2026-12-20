@@ -547,3 +547,40 @@ resource "netbox_ip_address" "hpelvisor_seaweedfs_lxc_eth0" {
   status                       = "active"
   virtual_machine_interface_id = netbox_virtual_machine_interface.hpelvisor_seaweedfs_lxc_eth0.id
 }
+
+# ── NetBird routing peer at BGY (CODE-123, terraform/proxmox/rabbit/netbird-lxc.tf) ──
+# Static dual-homed LXC: eth0 on LAN (vmbr1, default route), eth1 on DMZ (vmbr2).
+
+resource "netbox_ip_address" "rabbit_netbird_bgy_lxc_eth0" {
+  ip_address                   = local.ips.vms.netbird_bgy_lan
+  status                       = "active"
+  virtual_machine_interface_id = netbox_virtual_machine_interface.rabbit_netbird_bgy_lxc_eth0.id
+}
+
+resource "netbox_ip_address" "rabbit_netbird_bgy_lxc_eth1" {
+  ip_address                   = local.ips.vms.netbird_bgy_dmz
+  status                       = "active"
+  virtual_machine_interface_id = netbox_virtual_machine_interface.rabbit_netbird_bgy_lxc_eth1.id
+}
+
+# ── CN15KPF2KW (Aruba 1930 switch, Balerna) ──────────────────────────────────
+
+resource "netbox_ip_address" "cn15kpf2kw_mgmt" {
+  ip_address          = local.ips.devices.cn15kpf2kw.mgmt
+  status              = "active"
+  device_interface_id = netbox_device_interface.cn15kpf2kw_mgmt.id
+}
+
+# ── ms01-mxp & sophos-xg-mxp (MXP) ───────────────────────────────────────────
+
+resource "netbox_ip_address" "ms01_mxp_vmbr0" {
+  ip_address          = local.ips.devices.ms01_mxp.vmbr0
+  status              = "active"
+  device_interface_id = netbox_device_interface.ms01_mxp_vmbr0.id
+}
+
+resource "netbox_ip_address" "sophos_xg_mxp_port_1" {
+  ip_address          = local.ips.devices.sophos_xg_mxp.port_1
+  status              = "active"
+  device_interface_id = netbox_device_interface.sophos_xg_mxp_port_1.id
+}

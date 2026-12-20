@@ -22,10 +22,19 @@
 # and the Zabbix API token, as ansible_zabbix_auth_key). The token must belong to a
 # Super admin user: creating host groups needs it.
 #
-# TLS-PSK (CODE-124), workstation only and off by default: an exact host list with
+# TLS-PSK (CODE-124), off by default: run from a workstation with
 #   -e zabbix_hosts_tls_enable=true -e '{"zabbix_hosts_tls_hosts": ["<name>"]}'
-# moves those host records to PSK (see tasks/tls.yml; run --check first). It also needs the
-# TLS-PSK master in ../zabbix-agent/secrets/tls-psk.sops.yaml.
+# or from AWX via zabbix-hosts-tls-check / zabbix-hosts-tls-apply to flip, re-key or roll
+# back host records (see tasks/tls.yml; run --check first). It also needs the TLS-PSK
+# master in ../zabbix-agent/secrets/tls-psk.sops.yaml.
+#
+# Proxies (CODE-124 step 2), off by default: zabbix_hosts_site_proxies (group_vars/all.yml) makes
+# NEW hosts at a mapped site monitored by that site's proxy. Moving EXISTING hosts is a separate,
+# workstation-only step: -e zabbix_hosts_proxy_enable=true -e '{"zabbix_hosts_proxy_hosts": [...]}'
+# (see tasks/proxy.yml; run --check first; rollback with -e zabbix_hosts_proxy_target=server).
+# The PSK of one proxy record is another workstation-only step (tasks/proxy_psk.yml): -e
+# zabbix_hosts_proxy_psk_enable=true -e zabbix_hosts_proxy_psk_name=<record> with
+# ZBX_PROXY_PSK_IDENTITY and ZBX_PROXY_PSK_KEY in the environment; mode mixed, then psk.
 - name: Manage the Zabbix hosts from NetBox
   hosts: zabbix_server
   gather_facts: false

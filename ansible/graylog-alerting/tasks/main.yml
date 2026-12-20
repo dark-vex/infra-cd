@@ -180,7 +180,8 @@
         url: "{{ graylog_alerting_api_base_url }}/events/notifications/{{ graylog_alerting_notification.id }}"
         method: PUT
         body_format: json
-        body: "{{ graylog_alerting_notification_body }}"
+        # PUT answers 400 "Notification IDs don't match" unless the body carries the id.
+        body: "{{ graylog_alerting_notification_body | combine({'id': graylog_alerting_notification.id}) }}"
       changed_when: true
       when:
         - graylog_alerting_notification | length > 0

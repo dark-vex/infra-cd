@@ -47,7 +47,7 @@
         output: [hostid, host, tls_connect]
         selectTags: [tag, value]
         filter:
-          host: "{{ zabbix_hosts_tls_hosts }}"
+          host: "{{ zabbix_hosts_tls_hosts_effective }}"
     validate_certs: "{{ ansible_httpapi_validate_certs | default(true) }}"
     follow_redirects: none
   delegate_to: localhost
@@ -62,13 +62,13 @@
 - name: Refuse a selected host that is neither in Zabbix nor being created
   ansible.builtin.assert:
     that: >-
-      zabbix_hosts_tls_hosts
+      zabbix_hosts_tls_hosts_effective
       | difference(zabbix_hosts_tls_records.json.result | map(attribute='host') | list)
       | difference(zabbix_hosts_to_create | default([]) | map(attribute='name') | list)
       | length == 0
     fail_msg: >-
       Selected host(s) with no Zabbix record and not being created by this run: nothing was
-      changed (check the exact names in zabbix_hosts_tls_hosts).
+      changed (check the exact names in zabbix_hosts_tls_hosts / awx_tls_hosts).
     quiet: true
 
 - name: Move each selected host record

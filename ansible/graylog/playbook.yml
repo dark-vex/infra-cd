@@ -1,6 +1,6 @@
 ---
 # Ships host logs to the self-hosted Graylog's OTLP gRPC input via Grafana Alloy.
-# Targets: haproxy1 (LXC 800) and the Hetzner mail host (mail2).
+# Targets: haproxy1, mail2, mail1-bio, and rmon-vpn (Pangolin + Traefik).
 #
 # The OTLP endpoint (host:port) and bearer token are fetched from 1Password via
 # Connect — never committed. Requires OP_CONNECT_HOST / OP_CONNECT_TOKEN in the

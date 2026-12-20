@@ -88,6 +88,365 @@
       ansible.builtin.assert:
         that: duplicates_refused | bool
 
+# --- Proxy assignment for new hosts (CODE-124 step 2, Track B1) -------------------------
+# converge.yml maps the ddlns_lgu site to test-proxy (seeded by prepare.yml): the host it
+# created there is monitored by that proxy, the others are untouched. The refusals run the
+# real tasks and must stop before ANY write, which the missing host group of a fresh site
+# proves (the host groups are the first write of the role).
+- name: Verify the proxy assignment for new hosts
+  hosts: zabbix_server
+  gather_facts: false
+
+  vars_files:
+    - ../../group_vars/all.yml
+
+  tasks:
+    - name: Log in to the throwaway Zabbix API
+      ansible.builtin.uri:
+        url: "{{ zabbix_hosts_api_url }}"
+        method: POST
+        body_format: json
+        body: {jsonrpc: "2.0", id: 1, method: user.login, params: {username: "{{ ansible_user }}", password: "{{ ansible_httpapi_pass }}"}}
+      delegate_to: localhost
+      register: px_login
+      no_log: true
+
+    - name: Read the hosts and the proxy
+      ansible.builtin.uri:
+        url: "{{ zabbix_hosts_api_url }}"
+        method: POST
+        headers:
+          Authorization: "Bearer {{ px_login.json.result }}"
+        body_format: json
+        body: "{{ item }}"
+      delegate_to: localhost
+      register: px_read
+      loop:
+        - {jsonrpc: "2.0", id: 1, method: host.get, params: {output: [host, monitored_by, proxyid], filter: {host: [test-a, legacy-host, test-c]}}}
+        - {jsonrpc: "2.0", id: 1, method: proxy.get, params: {output: [proxyid, name], filter: {name: [test-proxy]}}}
+      loop_control:
+        label: "{{ item.method }}"
+      no_log: true
+
+    - name: The host created at the mapped site is monitored by the proxy, the others are not
+      ansible.builtin.assert:
+        that:
+          - px_hosts['test-a'].monitored_by == '1'
+          - px_hosts['test-a'].proxyid == px_proxyid
+          - px_hosts['legacy-host'].monitored_by == '0'
+          - px_hosts['test-c'].monitored_by == '0'
+        quiet: true
+      vars:
+        px_hosts: "{{ dict(px_read.results[0].json.result | map(attribute='host') | zip(px_read.results[0].json.result)) }}"
+        px_proxyid: "{{ px_read.results[1].json.result[0].proxyid }}"
+
+    - name: A mapped proxy that does not exist refuses the run before anything is written
+      block:
+        - name: Run the tasks with a new host at a site mapped to a missing proxy
+          ansible.builtin.include_tasks: ../../tasks/main.yml
+          vars:
+            zabbix_hosts_desired_override:
+              - {name: px-a, ip: 10.99.0.20, site: ddlns_px}
+            zabbix_hosts_site_proxies: {ddlns_px: no-such-proxy}
+            zabbix_hosts_renames: {}
+            zabbix_hosts_new_psk: false
+        - name: Not reached
+          ansible.builtin.set_fact:
+            px_missing_refused: false
+      rescue:
+        - name: The assertion stopped the run
+          ansible.builtin.set_fact:
+            px_missing_refused: "{{ 'is not in Zabbix' in (ansible_failed_result.msg | default('')) }}"
+
+    - name: Neither the host nor its site host group was created
+      community.zabbix.zabbix_group:
+        host_groups: ["{{ zabbix_hosts_site_group_prefix }}ddlns_px"]
+        state: present
+      check_mode: true
+      register: px_group
+
+    - name: The missing proxy was refused and nothing was written
+      ansible.builtin.assert:
+        that:
+          - px_missing_refused | bool
+          - px_group.changed
+        quiet: true
+
+    - name: A malformed mapping refuses the run
+      block:
+        - name: Run the tasks with a proxy name that is not a valid name
+          ansible.builtin.include_tasks: ../../tasks/main.yml
+          vars:
+            zabbix_hosts_desired_override:
+              - {name: px-b, ip: 10.99.0.21, site: ddlns_px}
+            zabbix_hosts_site_proxies: {ddlns_px: "bad name"}
+            zabbix_hosts_renames: {}
+            zabbix_hosts_new_psk: false
+        - name: Not reached
+          ansible.builtin.set_fact:
+            px_malformed_refused: false
+      rescue:
+        - name: The assertion stopped the run
+          ansible.builtin.set_fact:
+            px_malformed_refused: "{{ 'must map a NetBox site slug' in (ansible_failed_result.msg | default('')) }}"
+
+    - name: The malformed mapping was refused
+      ansible.builtin.assert:
+        that: px_malformed_refused | bool
+        quiet: true
+
+    - name: A mapping entry for a site with no desired host is not looked up
+      ansible.builtin.include_tasks: ../../tasks/main.yml
+      vars:
+        zabbix_hosts_desired_override:
+          - {name: test-a, ip: 10.99.0.1, site: ddlns_lgu}
+        zabbix_hosts_site_proxies: {ddlns_nowhere: no-such-proxy}
+        zabbix_hosts_renames: {}
+        zabbix_hosts_new_psk: false
+
+# --- Moving EXISTING hosts to or from a proxy (CODE-124 step 2, Track B3) ---------------
+# The real proxy tasks against the throwaway server. test-proxy (seeded by prepare.yml) never
+# connects, so its state is not "online": the default run refuses it, allow_offline moves
+# anyway. test-c is an existing host at the mapped ddlns_lgu site; test-a was already created
+# on the proxy (B1); test-b sits at ddlns_bgy, which has no mapping.
+- name: Verify moving existing hosts to or from a proxy
+  hosts: zabbix_server
+  gather_facts: false
+
+  vars_files:
+    - ../../group_vars/all.yml
+
+  vars:
+    px_base_desired:
+      - {name: test-a, ip: 10.99.0.1, site: ddlns_lgu}
+      - {name: test-b, ip: 10.99.0.2, site: ddlns_bgy}
+      - {name: test-c, ip: 10.99.0.3, site: ddlns_lgu}
+
+  tasks:
+    - name: Selection and mapping refusals (nothing is written)
+      ansible.builtin.include_tasks: proxy_run.yml
+      loop:
+        - {name: empty selector, hosts: [], refuse: "exact, duplicate-free list"}
+        - {name: selector is a string, hosts: "test-c", refuse: "exact, duplicate-free list"}
+        - {name: unmatched name, hosts: [test-c, no-such-host], refuse: "no-such-host"}
+        - {name: duplicate name, hosts: [test-c, test-c], refuse: "exact, duplicate-free list"}
+        - {name: too many hosts, hosts: [test-a, test-c], max: 1, refuse: "1 to 1 host names"}
+        - {name: bad target, hosts: [test-c], target: both, refuse: "proxy or server"}
+        - {name: bad allow offline, hosts: [test-c], offline: "yes", refuse: "zabbix_hosts_proxy_allow_offline"}
+        - {name: site without mapping, hosts: [test-b], refuse: "no entry in zabbix_hosts_site_proxies"}
+        - {name: no mapping at all, hosts: [test-c], mapping: {}, refuse: "no entry in zabbix_hosts_site_proxies"}
+        - {name: mapped proxy missing, hosts: [test-c], mapping: {ddlns_lgu: no-such-proxy}, refuse: "is not in Zabbix"}
+        - {name: host not in zabbix, hosts: [test-b], target: server, refuse: "no Zabbix record"}
+      loop_control:
+        loop_var: run
+        label: "{{ run.name }}"
+
+    - name: Flag off leaves an existing host untouched
+      ansible.builtin.include_tasks: proxy_run.yml
+      vars:
+        run: {name: flag off, enable: false, hosts: [test-c], offline: true, watch: [test-c]}
+
+    - name: Test-c is still monitored by the server
+      ansible.builtin.assert:
+        that: px_by_host['test-c'].monitored_by == '0'
+        quiet: true
+
+    - name: A proxy that is not online is refused
+      ansible.builtin.include_tasks: proxy_run.yml
+      vars:
+        run: {name: proxy offline, hosts: [test-c], refuse: "is not online", watch: [test-c]}
+
+    - name: Test-c was not moved
+      ansible.builtin.assert:
+        that: px_by_host['test-c'].monitored_by == '0'
+        quiet: true
+
+    - name: Check mode plans the move and writes nothing
+      ansible.builtin.include_tasks: proxy_run.yml
+      vars:
+        run: {name: check mode, hosts: [test-c], offline: true, check: true, watch: [test-c]}
+
+    - name: Test-c is still on the server after a check run
+      ansible.builtin.assert:
+        that: px_by_host['test-c'].monitored_by == '0'
+        quiet: true
+
+    - name: Remember the record before the move
+      ansible.builtin.set_fact:
+        px_before: "{{ px_by_host }}"
+      no_log: true
+
+    - name: Move an existing host to its site's proxy
+      ansible.builtin.include_tasks: proxy_run.yml
+      vars:
+        run: {name: move, hosts: [test-c], offline: true, watch: [test-c, test-a]}
+
+    - name: Test-c is on the proxy and nothing else of the record changed
+      ansible.builtin.assert:
+        that:
+          - px_by_host['test-c'].monitored_by == '1'
+          - px_by_host['test-c'].proxyid == px_proxyid
+          - px_by_host['test-c'].status == px_before['test-c'].status
+          - px_by_host['test-c'].tls_connect == px_before['test-c'].tls_connect
+          - px_by_host['test-c'].tags == px_before['test-c'].tags
+          - px_by_host['test-c'].parentTemplates == px_before['test-c'].parentTemplates
+          - zabbix_hosts_proxy_changed == ['test-c']
+        quiet: true
+      vars:
+        px_proxyid: "{{ px_by_host['test-a'].proxyid }}"
+
+    - name: Run it again
+      ansible.builtin.include_tasks: proxy_run.yml
+      vars:
+        run: {name: move again, hosts: [test-c, test-a], offline: true, watch: [test-c]}
+
+    - name: Nothing changed the second time (test-a was born on the proxy)
+      ansible.builtin.assert:
+        that: zabbix_hosts_proxy_changed | length == 0
+        quiet: true
+
+    - name: Roll back to the server
+      ansible.builtin.include_tasks: proxy_run.yml
+      vars:
+        run: {name: rollback, hosts: [test-c], target: server, watch: [test-c]}
+
+    - name: Test-c is on the server again, with no proxy
+      ansible.builtin.assert:
+        that:
+          - px_by_host['test-c'].monitored_by == '0'
+          - px_by_host['test-c'].proxyid in ['0', '']
+          - zabbix_hosts_proxy_changed == ['test-c']
+        quiet: true
+
+# --- PSK of a proxy record (CODE-124 step 2, Track B2) ----------------------------------------
+# The real proxy PSK tasks against test-proxy (an active proxy record, seeded by prepare.yml).
+# tls_psk and tls_psk_identity are write-only, so the state read back is tls_accept; the key
+# and the identity must never appear in a refusal.
+- name: Verify the PSK of a proxy record
+  hosts: zabbix_server
+  gather_facts: false
+
+  vars_files:
+    - ../../group_vars/all.yml
+
+  vars:
+    pp_identity: zbx-test-identity-SENTINEL
+    # 64 hex characters, built so the fake key is not a literal that secret scanners flag.
+    pp_key: "{{ '0123456789abcdef' * 4 }}"
+
+  tasks:
+    - name: Seed a passive proxy record
+      ansible.builtin.uri:
+        url: "{{ zabbix_hosts_api_url }}"
+        method: POST
+        body_format: json
+        body: {jsonrpc: "2.0", id: 1, method: user.login, params: {username: "{{ ansible_user }}", password: "{{ ansible_httpapi_pass }}"}}
+      register: pp_seed_login
+      no_log: true
+
+    - name: Create the passive proxy
+      ansible.builtin.uri:
+        url: "{{ zabbix_hosts_api_url }}"
+        method: POST
+        headers:
+          Authorization: "Bearer {{ pp_seed_login.json.result }}"
+        body_format: json
+        body: {jsonrpc: "2.0", id: 1, method: proxy.create, params: {name: test-passive, operating_mode: 1, address: 127.0.0.1}}
+      register: pp_seed
+      no_log: true
+      failed_when: pp_seed.json.error is defined and 'already exists' not in (pp_seed.json.error.data | default(''))
+
+    - name: Input and target refusals (nothing is written)
+      ansible.builtin.include_tasks: proxy_psk_run.yml
+      loop:
+        - {name: empty name, proxy: "", refuse: "one proxy record name"}
+        - {name: bad name, proxy: "bad name", refuse: "one proxy record name"}
+        - {name: bad mode, mode: both, refuse: "mixed, psk or unencrypted"}
+        - {name: bad force, force: "yes", refuse: "zabbix_hosts_proxy_psk_force"}
+        - {name: empty identity, identity: "", refuse: "ZBX_PROXY_PSK_IDENTITY"}
+        - {name: key not hex, key: "SENTINEL-NOT-HEX", refuse: "ZBX_PROXY_PSK_KEY"}
+        - {name: key too short, key: "abcdef", refuse: "ZBX_PROXY_PSK_KEY"}
+        - {name: unknown proxy, proxy: no-such-proxy, watch: test-proxy, refuse: "not in Zabbix"}
+        - {name: passive proxy, proxy: test-passive, watch: test-passive, refuse: "not an active proxy"}
+      loop_control:
+        loop_var: run
+        label: "{{ run.name }}"
+
+    - name: Flag off leaves the record untouched
+      ansible.builtin.include_tasks: proxy_psk_run.yml
+      vars:
+        run: {name: flag off, enable: false}
+
+    - name: The proxy accepts plaintext only
+      ansible.builtin.assert:
+        that: pp_state.tls_accept == '1'
+        quiet: true
+
+    - name: Check mode plans the change and writes nothing
+      ansible.builtin.include_tasks: proxy_psk_run.yml
+      vars:
+        run: {name: check mode, check: true}
+
+    - name: Still plaintext after a check run
+      ansible.builtin.assert:
+        that:
+          - pp_state.tls_accept == '1'
+        quiet: true
+
+    - name: Stage the link as plaintext + PSK
+      ansible.builtin.include_tasks: proxy_psk_run.yml
+      vars:
+        run: {name: mixed}
+
+    - name: The record accepts both
+      ansible.builtin.assert:
+        that:
+          - pp_state.tls_accept == '3'
+          - zabbix_hosts_proxy_psk_changed | bool
+        quiet: true
+
+    - name: Run it again
+      ansible.builtin.include_tasks: proxy_psk_run.yml
+      vars:
+        run: {name: mixed again}
+
+    - name: Nothing changed the second time
+      ansible.builtin.assert:
+        that:
+          - pp_state.tls_accept == '3'
+          - not (zabbix_hosts_proxy_psk_changed | bool)
+        quiet: true
+
+    - name: Force a re-push of the key
+      ansible.builtin.include_tasks: proxy_psk_run.yml
+      vars:
+        run: {name: force, force: true}
+
+    - name: It was pushed again
+      ansible.builtin.assert:
+        that: zabbix_hosts_proxy_psk_changed | bool
+        quiet: true
+
+    - name: Switch to PSK only
+      ansible.builtin.include_tasks: proxy_psk_run.yml
+      vars:
+        run: {name: psk only, mode: psk}
+
+    - name: The record accepts PSK only
+      ansible.builtin.assert:
+        that: pp_state.tls_accept == '2'
+        quiet: true
+
+    - name: Roll back without any key in the environment
+      ansible.builtin.include_tasks: proxy_psk_run.yml
+      vars:
+        run: {name: rollback, mode: unencrypted, identity: "", key: ""}
+
+    - name: The record is plaintext again
+      ansible.builtin.assert:
+        that: pp_state.tls_accept == '1'
+        quiet: true
+
 # --- TLS-PSK for the host records (CODE-124) --------------------------------------------
 # The real tls tasks against the throwaway server. The master is the fake one of
 # ../../../zabbix-agent/vars/tls_test_vector.yml, shared with the agent scenario.
@@ -132,6 +491,13 @@
         - {name: bad connect value, hosts: [test-a], connect: require, refuse: "psk or unencrypted"}
         - {name: master not hex, hosts: [test-a], master: "SENTINEL-NOT-A-MASTER", refuse: "64 lowercase hex"}
         - {name: bad generation, hosts: [test-a], generation: 0, refuse: "positive integer"}
+        - {name: awx hosts whitespace, awx_hosts: "test-a, test-c", refuse: "awx_tls_hosts"}
+        - {name: awx hosts glob, awx_hosts: "test-*", refuse: "awx_tls_hosts"}
+        - {name: awx hosts trailing comma, awx_hosts: "test-a,", refuse: "awx_tls_hosts"}
+        - {name: awx hosts combined with list, hosts: [test-a], awx_hosts: "test-c", refuse: "awx_tls_hosts"}
+        - {name: awx hosts duplicate, awx_hosts: "test-a,test-a", refuse: "exact, duplicate-free list"}
+        - {name: awx hosts unmatched, awx_hosts: "test-a,no-such-host", refuse: "no-such-host"}
+        - {name: bad force rekey value, hosts: [test-a], rekey: "yes", refuse: "zabbix_hosts_tls_force_rekey"}
       loop_control:
         loop_var: run
         label: "{{ run.name }}"
@@ -321,4 +687,37 @@
     - name: Nothing was created by the check run
       ansible.builtin.assert:
         that: "'test-checked' not in tls_by_host"
+        quiet: true
+
+    - name: Flip test-a back to PSK via AWX survey string
+      ansible.builtin.include_tasks: tls_run.yml
+      vars:
+        run:
+          name: awx survey flip
+          awx_hosts: "test-a"
+          generation: 2
+          rekey: "false"
+          watch: [test-a]
+
+    - name: Test-a is PSK with generation 2 via AWX survey
+      ansible.builtin.assert:
+        that:
+          - tls_by_host['test-a'].tls_connect == '2'
+          - (tls_by_host['test-a'].tags | selectattr('tag', 'equalto', 'tls_psk_generation') | map(attribute='value') | list) == ['2']
+          - zabbix_hosts_tls_changed == ['test-a']
+        quiet: true
+
+    - name: Force re-key test-a via AWX survey string
+      ansible.builtin.include_tasks: tls_run.yml
+      vars:
+        run:
+          name: awx survey force rekey
+          awx_hosts: "test-a"
+          generation: 2
+          rekey: "true"
+          watch: [test-a]
+
+    - name: Force re-key via AWX survey pushed again
+      ansible.builtin.assert:
+        that: zabbix_hosts_tls_changed == ['test-a']
         quiet: true

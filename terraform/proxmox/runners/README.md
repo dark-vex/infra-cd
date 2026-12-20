@@ -62,10 +62,74 @@ Recovery from an empty VM: stop and delete it in Proxmox (it has no disk and no 
 2. Do not give the runner user sudo and do not put a Terraform CLI token in `$HOME`. Terraform
    workflows must use a per-job CLI config in `$RUNNER_TEMP` (or, after the S3 move, OIDC
    with no HCP token at all).
-3. A follow-up PR adds an Ansible role so the next rebuild is repeatable (the current runner
-   install is undocumented).
+3. The `ansible/github-runner` role does steps 1-2 repeatably (see its README); run it
+   once per VM.
 4. Re-enable the disabled Terraform workflows only after the HCP and S3 migration, not on the
    new runners alone.
+
+## e2e runners (CODE-146)
+
+The k3s e2e workflows (`validate-kubenuc`, `validate-k8s-vms`, `runs-on: [self-hosted, e2e]`)
+install k3s on the host with sudo, which the sudo-less Terraform runners deliberately cannot
+do. Two dedicated VMs, one per Proxmox host, on the same node as that host's Terraform runner
+(old-runner sizing: PSP 6x2 vCPU / 12288 MB, gen8 8x2 / 16400 MB, 250 GB disk).
+
+**Variables** (gitignored `runners.auto.tfvars`, sensitive objects like the Terraform
+runners, minus `node_name`): `psp_e2e_runner`, `gen8_e2e_runner`, and the plain flags
+`create_psp_e2e_runner` / `create_gen8_e2e_runner` (default `false`; `count` cannot take a
+sensitive value, hence a flag). Optional `vlan_id` and `firewall` (default `false`) for the
+network isolation below. Validation errors are static text and never echo the values: flag
+true needs the object; names, MACs and VM IDs (per host) must differ from the other VMs;
+MAC format; `ipv4_address` is `dhcp` or a CIDR; `disk_size` 100-400. The PSP disk goes on a
+datastore with room (the main one was 83% full when this was written), gen8 on its large
+one: check `pvesm status` and the datastore **type** (a thick LVM datastore allocates the
+full 250 GB).
+
+**Capacity pre-check, per host:** free RAM and the sum of memory already committed to
+running guests (the new VM adds 12-16 GB), datastore free space and type.
+
+**Apply one VM at a time:** set one flag to `true`, `terraform plan` must say exactly
+`1 to add, 0 to change, 0 to destroy` (then `2 to add` with both), apply, and confirm the
+boot disk is `scsi0` in Proxmox. The e2e VMs have the guest agent enabled (`agent_enabled = true`,
+installed by `ansible/github-runner` on the `e2e` profile and enabled in Proxmox; CODE-147).
+Caution: a new e2e VM created with `agent_enabled = true` makes the provider wait for the agent
+on create, and the cloud image has no `qemu-guest-agent`, so create it once with the agent
+disabled, run `ansible/github-runner` with `-e github_runner_profile=e2e` (which installs and
+enables `qemu-guest-agent`), then flip `agent_enabled = true` and reboot (or accept the create
+timeout).
+
+**Then** run `ansible/github-runner` with `-e github_runner_profile=e2e` (README there;
+`--check --diff` first) and add a placement label (`PSP` / `LGU`, the site labels the Terraform runners already carry) so the smoke workflow
+`e2e-runner-smoke.yml` can target each host. Run it on each before any real job.
+
+**Do not let these runners take real jobs before** the `kubenuc-test` environment has its
+own test-only 1Password Connect token and `*_TEST` SOPS keys as *environment* secrets: until
+then the jobs get the repo-level production `OP_TOKEN`, and a job is root on a persistent VM.
+
+**Isolation (not done by this stack):** an e2e VM should reach the internet on 443, DNS, NTP
+and the 1Password Connect endpoint only, and have other RFC1918 ranges dropped. Do it with
+the VM's `vlan_id` / `firewall` plus PVE firewall rules. Caution: enabling the datacenter
+firewall changes the hosts' input policy, so schedule a window.
+
+**Rollback:** `prevent_destroy` makes flipping a flag back to `false` an error. Delete the VM
+in Proxmox, set its `create_*` flag to `false` (or the next plan recreates it), then `terraform state rm 'module.psp_e2e_runner_vm[0]'` (or
+`module.gen8_e2e_runner_vm[0]`). A `removed { destroy = false }` block works only after the
+module block itself has been deleted from the configuration, not while the count-gated block
+is still there. Finish with a plan that shows no changes.
+
+**Image bumps:** changing `ubuntu_image_url` / `ubuntu_image_sha256` replaces the shared
+`proxmox_download_file` (its `url` and `checksum` force replacement). The VMs are given a
+composed image id (`local.psp_image_file_id` / `local.gen8_image_file_id` in `images.tf`:
+datastore, content type and the fixed `file_name`) instead of the download's `.id`, because
+that `.id` becomes "known after apply" on replacement and the VM module does not ignore
+`disk.file_id` (ForceNew): with `.id`, a bump planned to replace all four VMs and
+`prevent_destroy` failed the plan (checked offline with the real provider). With the composed
+id a bump replaces only the two downloads (the plan shows `2 to add, 2 to destroy` and no VM
+change); existing VMs keep their cloned disks, and only VMs created afterwards boot the new
+image. Keep `file_name` fixed: changing it changes the id and replaces the VMs. Read the plan
+before applying a bump anyway; this applies to the Terraform runners too.
+**Empty-VM recovery:** if a VM is deleted by hand,
+`terraform plan` shows a plain addition of `...[0]`.
 
 ## Retire the old runners
 

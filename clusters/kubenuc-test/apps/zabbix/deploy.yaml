@@ -12,10 +12,16 @@ spec:
     name: flux-system
   path: ./clusters/kubenuc/apps/zabbix/manifests
   prune: true
+  # The production PSK Secret comes from a OnePasswordItem that the test cluster
+  # does not apply (CODE-152); drop the PSK wiring from the release.
   patches:
     - target:
         kind: HelmRelease
         name: zabbix
       patch: |
         - op: remove
-          path: /spec/values/nodeSelector
+          path: /spec/values/zabbixProxy/extraEnv
+        - op: remove
+          path: /spec/values/zabbixProxy/extraVolumes
+        - op: remove
+          path: /spec/values/zabbixProxy/extraVolumeMounts

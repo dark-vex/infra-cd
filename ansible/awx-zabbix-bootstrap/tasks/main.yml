@@ -142,13 +142,18 @@
 
 # The prefix is followed by a [1] class, not a bare 1, on purpose: the repo's gitleaks rule
 # (AGE-SECRET-KEY- then letters or digits) flags the literal text, even in a regex.
-- name: Refuse an age key that is empty or not an age secret key
+- name: Refuse a missing or malformed AWX SOPS age key
   ansible.builtin.assert:
-    that: zabbix_awx_sops_age_key is match('^AGE-SECRET-KEY-[1][QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}\Z')
+    that:
+      - zabbix_awx_sops_age_key is defined
+      - zabbix_awx_sops_age_key is string
+      - zabbix_awx_sops_age_key is match('^AGE-SECRET-KEY-[1][QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}\Z')
     fail_msg: >-
-      The age key read with `op read` from {{ zabbix_awx_op_sops_ref }} is empty or is not
-      a complete age secret key (the prefix, then the digit 1, then 58 characters): the attachment
-      must be the age key file; override the reference with -e zabbix_awx_op_sops_ref.
+      zabbix_awx_sops_age_key is required and must be a complete age secret key
+      (the prefix, then the digit 1, then 58 characters). Pass it via a mode-600
+      extra-vars file (-e @~/.sops-rekey/awx-extra-vars.yml, see
+      docs/sops-rekey-ansible-runbook.md step 5): the AWX age key lives in the
+      owner's Private 1Password vault, which Connect cannot read.
     quiet: true
 
 # update_secrets: false sets the secret inputs when the credential is created
@@ -368,6 +373,82 @@
   loop_control:
     label: "zabbix-hosts-{{ item.name }}"
 
+# Dedicated TLS-PSK templates for zabbix-hosts (CODE-124): flips, re-keys or rolls back
+# existing Zabbix host records via host.update. Kept separate from zabbix-hosts-check/apply
+# so routine NetBox sync runs remain prompt-free and never rewrite existing records.
+- name: Ensure the zabbix-hosts TLS-PSK job templates exist
+  awx.awx.job_template:
+    name: "zabbix-hosts-tls-{{ item.name }}"
+    organization: "{{ zabbix_awx_org }}"
+    project: "{{ zabbix_awx_project }}"
+    inventory: zabbix-hosts
+    playbook: ansible/zabbix-hosts/playbook.yml
+    execution_environment: "{{ zabbix_awx_ee_name }}"
+    job_type: "{{ item.job_type }}"
+    credentials:
+      - infra-cd-sops
+    extra_vars:
+      zabbix_hosts_tls_enable: true
+    diff_mode: true
+    verbosity: 0
+    timeout: 1800
+    allow_simultaneous: false
+    ask_inventory_on_launch: false
+    ask_credential_on_launch: false
+    ask_job_type_on_launch: false
+    ask_variables_on_launch: false
+    ask_limit_on_launch: false
+    ask_scm_branch_on_launch: false
+    ask_diff_mode_on_launch: false
+    ask_verbosity_on_launch: false
+    ask_tags_on_launch: false
+    ask_skip_tags_on_launch: false
+    ask_execution_environment_on_launch: false
+    ask_instance_groups_on_launch: false
+    ask_forks_on_launch: false
+    ask_job_slice_count_on_launch: false
+    ask_timeout_on_launch: false
+    ask_labels_on_launch: false
+    survey_enabled: true
+    survey_spec:
+      name: ""
+      description: ""
+      spec:
+        - question_name: NetBox host name(s) to update (comma-separated, max 5)
+          question_description: Exact NetBox VM/LXC name(s) separated by commas, no spaces or patterns (e.g. host-a,host-b).
+          variable: awx_tls_hosts
+          type: text
+          required: true
+          default: ""
+          min: 1
+          max: 512
+        - question_name: TLS mode (psk or unencrypted rollback)
+          question_description: Set psk for normal enrollment/rekey, or unencrypted to roll back tls_connect=1.
+          variable: zabbix_hosts_tls_connect
+          type: multiplechoice
+          required: true
+          default: psk
+          choices:
+            - psk
+            - unencrypted
+        - question_name: Force re-key existing PSK hosts
+          question_description: Set true only to re-push key/identity/generation on hosts already on PSK (e.g. after rename or rotation).
+          variable: zabbix_hosts_tls_force_rekey
+          type: multiplechoice
+          required: true
+          default: "false"
+          choices:
+            - "false"
+            - "true"
+    notification_templates_error:
+      - "{{ zabbix_awx_error_notification }}"
+    state: present
+  loop:
+    - { name: check, job_type: check }
+    - { name: apply, job_type: run }
+  loop_control:
+    label: "zabbix-hosts-tls-{{ item.name }}"
+
 - name: Ensure the zabbix-agent job templates exist
   awx.awx.job_template:
     name: "zabbix-agent-{{ item.name }}"
@@ -556,7 +637,7 @@
     organization: "{{ zabbix_awx_org }}"
     state: present
 
-- name: Grant the operators team Execute on the four job templates
+- name: Grant the operators team Execute on the six job templates
   awx.awx.role:
     team: "{{ zabbix_awx_team }}"
     role: execute
@@ -566,6 +647,8 @@
   loop:
     - zabbix-hosts-check
     - zabbix-hosts-apply
+    - zabbix-hosts-tls-check
+    - zabbix-hosts-tls-apply
     - zabbix-agent-check
     - zabbix-agent-apply
 

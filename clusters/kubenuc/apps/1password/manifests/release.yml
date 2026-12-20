@@ -10,7 +10,7 @@ spec:
   chart:
     spec:
       chart: connect
-      version: "2.4.3"
+      version: "2.4.4"
       interval: 15m
       sourceRef:
         kind: HelmRepository
@@ -75,4 +75,4 @@ spec:
           cpu: 50m
           memory: 64Mi
         limits:
-          memory: 128Mi
+          memory: 256Mi

@@ -37,7 +37,6 @@ docker compose exec terraform-agent sh -c "cd /workspace/terraform/hetzner && tf
 
 All Terraform environments are mounted read-only at `/workspace/terraform/`:
 - `/workspace/terraform/DNS/`              — Cloudflare DNS records
-- `/workspace/terraform/ec200/`            — Legacy standalone ec200 (pre-module)
 - `/workspace/terraform/hetzner/`          — Hetzner Cloud mail server
 - `/workspace/terraform/modules/`          — Reusable modules
   - `proxmox-vm/`       — Proxmox VM module
@@ -47,7 +46,6 @@ All Terraform environments are mounted read-only at `/workspace/terraform/`:
 - `/workspace/terraform/netbird/`          — Netbird VPN (networks, groups, policies)
 - `/workspace/terraform/oci/`              — Oracle Cloud Infrastructure (two accounts)
 - `/workspace/terraform/proxmox/`          — Proxmox hosts (one workspace each)
-  - `ec200/`             — EC200 (MXP)
   - `gozzi-hpelvisor/`   — Gozzi-01 BIO + hpelvisor
   - `rabbit/`            — Rabbit-01 PSP
 - `/workspace/terraform/tailscale/`        — Tailscale VPN (ACLs, DNS, auth keys)
@@ -56,7 +54,7 @@ All Terraform environments are mounted read-only at `/workspace/terraform/`:
 
 - Use the NetBox MCP tools (read-only) to verify current inventory state before editing `terraform/netbox/*.tf` — NetBox writes always go through a Terraform PR, never a direct MCP write (see the `documentation` skill)
 - Use `mcp__grafana__get_dashboard_by_uid` to check existing dashboards before adding new ones under `terraform/grafana/`
-- Terraform state is in Terraform Cloud (Fastnetserv org) — `terraform init` requires `TF_API_TOKEN`
+- Terraform state is in AWS S3 via a per-stack GitHub OIDC role (`TF_STATE_ROLE_<STACK>`; `terraform/netbox/` uses S3 on Cloudflare R2) — in CI, `terraform init` passes `-backend-config` from `TF_STATE_BUCKET` and `TF_STATE_KMS_KEY_ARN` in the `terraform-prod` environment; local runs need AWS credentials (or R2 credentials for `netbox`) and the same `-backend-config` flags per `terraform/CLAUDE.md` and `terraform/state-bootstrap/README.md`
 - 1Password provider requires `OP_TOKEN` and `OP_ENDPOINT` env vars
 - Always run `terraform fmt -check` before committing
 - Ollama available at `$OLLAMA_HOST` for code generation

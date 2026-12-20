@@ -11,6 +11,7 @@ resource "netbox_device" "astronomical_01_prg" {
   location_id    = netbox_location.prague.id
   platform_id    = netbox_platform.proxmox.id
   status         = "decommissioning"
+  tags           = [netbox_tag.tf_managed.slug]
 }
 
 resource "netbox_device" "rabbit_01_psp" {
@@ -24,6 +25,7 @@ resource "netbox_device" "rabbit_01_psp" {
   rack_position  = 26
   platform_id    = netbox_platform.proxmox.id
   status         = "active"
+  tags           = [netbox_tag.tf_managed.slug]
 }
 
 resource "netbox_device" "gozzi_01_lug" {
@@ -37,6 +39,7 @@ resource "netbox_device" "gozzi_01_lug" {
   rack_position  = 15
   platform_id    = netbox_platform.proxmox.id
   status         = "active"
+  tags           = [netbox_tag.tf_managed.slug]
 }
 
 resource "netbox_device" "ms01_mxp" {
@@ -47,6 +50,7 @@ resource "netbox_device" "ms01_mxp" {
   location_id    = netbox_location.milan.id
   platform_id    = netbox_platform.proxmox.id
   status         = "active"
+  tags           = [netbox_tag.tf_managed.slug]
 }
 
 resource "netbox_device" "hpelvisor" {
@@ -60,6 +64,7 @@ resource "netbox_device" "hpelvisor" {
   rack_position  = 13
   platform_id    = netbox_platform.proxmox.id
   status         = "active"
+  tags           = [netbox_tag.tf_managed.slug]
 }
 
 resource "netbox_device" "sophos_xg_lug" {
@@ -72,6 +77,7 @@ resource "netbox_device" "sophos_xg_lug" {
   rack_face      = "front"
   rack_position  = 10
   status         = "active"
+  tags           = [netbox_tag.tf_managed.slug]
 }
 
 resource "netbox_device" "sophos_xg_bgy" {
@@ -84,13 +90,13 @@ resource "netbox_device" "sophos_xg_bgy" {
   rack_face      = "front"
   rack_position  = 10
   status         = "active"
+  tags           = [netbox_tag.tf_managed.slug]
 }
 
 # Confirmed by repo owner: virtualized on ms01-mxp, same as the other two
 # SophosXG instances are modeled as their own device regardless of being
 # virtualized (see sophos_xg_lug/bgy). No rack at MXP — matches ms01_mxp's
-# own precedent. Ports/IPs not yet confirmed; add once known, matching
-# ms01_mxp's own precedent of a bare device entry with no interfaces yet.
+# own precedent.
 resource "netbox_device" "sophos_xg_mxp" {
   name           = "sophos-xg-mxp"
   device_type_id = netbox_device_type.sophos_xg.id
@@ -98,6 +104,7 @@ resource "netbox_device" "sophos_xg_mxp" {
   site_id        = netbox_site.mxp.id
   location_id    = netbox_location.milan.id
   status         = "active"
+  tags           = [netbox_tag.tf_managed.slug]
 }
 
 # Intel NUC, Debian 13 + Docker, confirmed by repo owner. Hosts (at least)
@@ -116,4 +123,25 @@ resource "netbox_device" "dcknuc" {
   location_id    = netbox_location.milan.id
   platform_id    = netbox_platform.debian.id
   status         = "active"
+  tags           = [netbox_tag.tf_managed.slug]
+}
+
+# Aruba Instant On 1930 24p PoE switch in Bio Rack (Balerna) — imported from NetBox (ID 1)
+import {
+  to = netbox_device.cn15kpf2kw
+  id = "1"
+}
+
+resource "netbox_device" "cn15kpf2kw" {
+  name           = "CN15KPF2KW"
+  device_type_id = netbox_device_type.aruba_1930_24p_poe.id
+  role_id        = netbox_device_role.switch.id
+  site_id        = netbox_site.lgu.id
+  location_id    = netbox_location.balerna.id
+  rack_id        = netbox_rack.bio.id
+  rack_face      = "front"
+  rack_position  = 16
+  serial         = "CN15KPF2KW"
+  status         = "active"
+  tags           = [netbox_tag.tf_managed.slug]
 }

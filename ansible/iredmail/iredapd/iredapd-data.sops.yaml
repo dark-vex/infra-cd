@@ -1,16 +1,16 @@
-email_list: ENC[AES256_GCM,data:9zON+6QP1hzGlLBj1dTdXKQ8AbNbV8tu6ldgXJ0m5O7e,iv:r8mrv2S0YuKAQ+tWJiRWGSqlj7TfUdmdMQ0W3KnmwGU=,tag:3ESRAv9DguKIYkXapB4j7w==,type:str]
+email_list: ENC[AES256_GCM,data:iNcxoU6NlOFWKRw416iBj8wP+Q/W3qVmxz37KLIWnlEp,iv:r8mrv2S0YuKAQ+tWJiRWGSqlj7TfUdmdMQ0W3KnmwGU=,tag:0UJu+bm7U6xkXrlxte+XYw==,type:str]
 sops:
     age:
         - enc: |
             -----BEGIN AGE ENCRYPTED FILE-----
-            YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSA2UW91UUJ3VUZFVzVVSXU3
-            ei9XWjNxa3lUNmZZUmg2Mk5vcVRoRC9iWEhBCnFsbElhWFd4UEpPaTFpMXBqTENY
-            ME9mWFB3cWU2NEdzWjJrb0orb2t5VW8KLS0tIE1UT0t3U1lsNitGK0pubXhLZ3E0
-            WGx5YTFDQnkyUFFaclQwenZXek9DeGcKP/rFpKk9eyTYijwUJpeTwbbXwwvzD+R9
-            qMkBQF427B6FR91ZJ2PKfyzzdfjKLO5v6RXYQUi97zAZT3ZBKGo11w==
+            YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSBPU0dUOU1DVWw0bFVBTU1F
+            c0IwKzIvSlRzdnhQZXR0N3dPSHJNY0NJN2xRCnlWNGp5VlRkcXF4dEt2RG43QWhL
+            dUVBbzR0RS8vL3JCODYxYjZlY1laMTAKLS0tIExQdW43dnphbnd4R1dJQWhFZzNz
+            WWdyaFBhcWRwK0ZZT1l4NmRDd200WkEKyjCzGgh5hSXAAAEfCk+7QjDAl+qrtJ27
+            /3Iu2EnXgxRwSGFt+n+ftiwot9+LODZIGp9FYB96ZUThOmA5WLrWMw==
             -----END AGE ENCRYPTED FILE-----
-          recipient: age13h7kx5mcfa0yn4mpf6udw39nup0sl4402mmemra9yfkymmscqd7s9grug2
-    lastmodified: "2026-08-09T08:10:14Z"
-    mac: ENC[AES256_GCM,data:HJjakREBaGnUE30UCryvbFZMeySlX6VfvTSlcbs9jeCDP5WI0jjfQjce+EjPP898eNDAUSvTCvEH8qiL4cSu7WeeckkwWWQ2K4ubGxYPk3YhnwPqu51QQ4UMVrVTK/PKuHLzxu3S+CauiApLZWt9uLqwm/im4Qxh5yQNquvmZQo=,iv:w8jgs43IL3flNXiSUInPeaGi4GFQLS4VNXHbERKT8c0=,tag:WsXGmHuEnsh8n1nqMMfjWA==,type:str]
+          recipient: age14ke474etv30yfzqdmxrpka8jt3mcu26junmh7za9re585tzaes4sdkx9es
+    lastmodified: "2026-12-19T09:39:31Z"
+    mac: ENC[AES256_GCM,data:ZNwKkGu4cydQBXFjbNUIpq/rqHdw8S6nS+HjZ52pmSjlI1I0I10yZ+ZHwCdg+vlCI53mrqr7Y87K5fGfkRvr7/oNvaaWt3N7blOPO+Hs6nkH0cAZ1T90BrH1y5WO7V4sonK3Wq2KEgfanfBLZB6NBtW79CXS0er2CuKMEH+REEE=,iv:cN/kROCtlEnhTxzARJY/9xEik4h3TJ5SAg/daVX/jSI=,tag:59u32+yr++tT35svqJ7TBg==,type:str]
     unencrypted_suffix: _unencrypted
     version: 3.13.3

@@ -3,7 +3,7 @@
 # and docker, and a job left Terraform credentials in its home. The role must remove the
 # privileges (terraform profile) and the credential files (both profiles).
 - name: Prepare
-  hosts: all:!runner-fresh
+  hosts: all:!runner-fresh:!runner-e2e-fresh
   become: true
   gather_facts: false
   vars_files:

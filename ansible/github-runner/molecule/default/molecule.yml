@@ -35,6 +35,18 @@ platforms:
     tmpfs:
       - /run
       - /tmp
+  # Never prepared: the first --check of the e2e profile runs where nothing exists yet.
+  - name: runner-e2e-fresh
+    image: geerlingguy/docker-ubuntu2404-ansible:latest
+    pre_build_image: true
+    privileged: true
+    command: /lib/systemd/systemd
+    cgroupns_mode: host
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    tmpfs:
+      - /run
+      - /tmp
   - name: runner-e2e
     image: geerlingguy/docker-ubuntu2404-ansible:latest
     pre_build_image: true
@@ -58,6 +70,8 @@ provisioner:
       runner-fresh:
         github_runner_profile: terraform
       runner-e2e:
+        github_runner_profile: e2e
+      runner-e2e-fresh:
         github_runner_profile: e2e
 verifier:
   name: ansible
