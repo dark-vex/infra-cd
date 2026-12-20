@@ -1,6 +1,6 @@
 data "onepassword_item" "nextcloud_backup" {
   vault = "66qfxcmgwlhutunx6slav6fyve"
-  title = "Backblaze Nextcloud-Fastnetserv bucket"
+  uuid  = "d3ry57jkk47zpmmckeykhwzhry"
 }
 
 data "sops_file" "backblaze_secrets" {

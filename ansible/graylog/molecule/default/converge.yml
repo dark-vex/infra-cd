@@ -25,6 +25,29 @@
       - name: haproxy
         unit: haproxy.service
         service: haproxy
+    # Exercises Docker container sources and drop filters (rmon-vpn shape).
+    graylog_docker_sources:
+      - name: pangolin
+        container: pangolin
+        service: pangolin
+      - name: gerbil
+        container: gerbil
+        service: gerbil
+      - name: traefik
+        container: pangolin-traefik
+        service: pangolin-traefik
+    graylog_traefik_access_drop:
+      service: pangolin-traefik-access
+      ping_routers:
+        - ping@internal
+      health_routers:
+        - api-router@file
+        - next-router@file
+      health_paths:
+        - /ping
+        - /health
+        - /healthz
+        - /api/v1/health
 
   vars_files:
     - ../../group_vars/graylog_clients.yml

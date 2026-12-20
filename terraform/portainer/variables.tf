@@ -9,3 +9,5 @@ variable "onepassword_endpoint" {
   type        = string
   sensitive   = true
 }
+
+# proof

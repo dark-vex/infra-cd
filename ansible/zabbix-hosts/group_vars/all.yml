@@ -30,10 +30,12 @@ zabbix_hosts_tags:
   - tag: managed-by
     value: ansible
 
-# Old host name -> new host name: fixes names that were mistyped in the UI.
-# Applied only when the old host exists and the new name is free (CODE-120).
+# Old host name -> new host name: fixes names that were mistyped in the UI
+# or left behind after a host rebuild. Applied only when the old host exists
+# and the new name is free (CODE-120, CODE-135).
 zabbix_hosts_renames:
   hpevilsor: hpelvisor
+  runner: psp-runner
 
 # JSON-RPC endpoint of the Zabbix API, built from the zabbix_server connection vars.
 # ansible_zabbix_url_path is the web root of the frontend ("zabbix" is the plugin
@@ -60,15 +62,19 @@ zabbix_hosts_allow_empty: false
 # when a run really creates a host; a run that creates nothing never decrypts it, in AWX or
 # anywhere else. `-e zabbix_hosts_new_psk=false` creates a plain record instead.
 zabbix_hosts_new_psk: true
-# Flipping EXISTING records (everything below) stays workstation-only: never set these in
-# AWX (the job templates take no extra vars of their own and an unattended run must not
-# rewrite existing host records). Needs the TLS-PSK master (the
-# same SOPS file zabbix-agent reads) and an EXACT list of host names, at most
-# zabbix_hosts_tls_max_hosts of them, every one a NetBox-derived host:
+# Flipping, re-keying or rolling back EXISTING records stays off by default: never set
+# zabbix_hosts_tls_enable in zabbix-hosts-check/apply (an unattended sync must not rewrite
+# existing host records). Needs the TLS-PSK master (the same SOPS file zabbix-agent reads)
+# and an EXACT list of host names, at most zabbix_hosts_tls_max_hosts of them, every one a
+# NetBox-derived host — either from a workstation:
 #   -e zabbix_hosts_tls_enable=true -e '{"zabbix_hosts_tls_hosts": ["vm-a", "vm-b"]}'
+# or from AWX via zabbix-hosts-tls-check / zabbix-hosts-tls-apply (which set
+# zabbix_hosts_tls_enable=true and prompt via survey for awx_tls_hosts,
+# zabbix_hosts_tls_connect and zabbix_hosts_tls_force_rekey).
 # A --check run prints the plan and writes nothing.
 zabbix_hosts_tls_enable: false
 zabbix_hosts_tls_hosts: []
+awx_tls_hosts: ""
 zabbix_hosts_tls_max_hosts: 5
 # psk (default) or unencrypted: `unencrypted` only puts tls_connect back to 1 (rollback, and
 # the first step of a rotation); it never touches the key or the generation tag.
@@ -83,3 +89,53 @@ zabbix_hosts_tls_cache_wait_seconds: 60
 # Where the shared secret and derivation live (the zabbix-agent role owns them).
 zabbix_hosts_tls_master_file: "{{ playbook_dir }}/../zabbix-agent/secrets/tls-psk.sops.yaml"
 zabbix_hosts_tls_derivation_file: "{{ playbook_dir }}/../zabbix-agent/vars/tls_derivation.yml"
+
+# --- Proxy assignment for NEW hosts (CODE-124 step 2, Track B1) ------------------------
+# NetBox site slug (the part after "sites_") -> NAME of the Zabbix proxy record that
+# monitors the hosts the run creates at that site, e.g. {site-slug: proxy-record-name}.
+# Empty (the default) means every new host is monitored by the server, exactly as before:
+# the create task then passes neither monitored_by nor proxy. Every proxy that a host to be
+# created needs must already exist in Zabbix; the run checks that before it writes anything
+# and refuses otherwise. This only decides where a NEW record is monitored from: an existing
+# host is never moved by a routine run.
+zabbix_hosts_site_proxies: {}
+
+# --- Moving EXISTING hosts to or from a proxy (CODE-124 step 2, Track B3) ---------------
+# Off by default and workstation-only (no AWX template sets it): a routine or unattended run
+# never moves an existing host. Needs an EXACT list of host names, at most
+# zabbix_hosts_proxy_max_hosts of them, every one a NetBox-derived host:
+#   -e zabbix_hosts_proxy_enable=true -e '{"zabbix_hosts_proxy_hosts": ["vm-a", "vm-b"]}'
+# Where a host goes is zabbix_hosts_site_proxies (above): target `proxy` (default) sets
+# monitored_by=proxy with the proxy mapped to the host's site, refusing a site with no mapping
+# and, unless zabbix_hosts_proxy_allow_offline is true, a proxy that is not online. Target
+# `server` is the rollback: monitored_by=server. Only monitored_by and proxyid are written,
+# nothing else of the record. A --check run prints the plan and writes nothing.
+zabbix_hosts_proxy_enable: false
+zabbix_hosts_proxy_hosts: []
+zabbix_hosts_proxy_max_hosts: 5
+zabbix_hosts_proxy_target: proxy
+zabbix_hosts_proxy_allow_offline: false
+# The server applies a host change at its next configuration cache sync: judge health only
+# after this pause (rolling back takes one as well).
+zabbix_hosts_proxy_cache_wait_seconds: 60
+
+# --- PSK of a proxy RECORD (CODE-124 step 2, Track B2) ----------------------------------
+# Off by default and workstation-only. Sets tls_accept and the PSK identity/key on ONE proxy
+# record per run, the server side of the proxy-to-server link (the proxy side is its own
+# deployment, e.g. the OnePasswordItem Secret of the kubenuc proxy). Both values are read from the
+# controller's environment, so they never go into argv, git or SOPS:
+#   op run --env-file=... -- ansible-playbook playbook.yml \
+#     -e zabbix_hosts_proxy_psk_enable=true -e zabbix_hosts_proxy_psk_name=<proxy record name>
+# with ZBX_PROXY_PSK_IDENTITY and ZBX_PROXY_PSK_KEY (hex, 32-512 characters) exported.
+# mode: mixed (tls_accept=3, plaintext and PSK, the staging step), psk (2, PSK only) or
+# unencrypted (1, rollback; the key is not touched). tls_psk and tls_psk_identity are WRITE-ONLY
+# in the API, so "already done" is only tls_accept; zabbix_hosts_proxy_psk_force re-pushes the
+# key (a rotation or a repair). ORDER MATTERS: change the proxy side first or in the same step
+# as the record, or the link drops (the proxy then logs `message is missing header`).
+# An active proxy only; a --check run prints the plan and writes nothing.
+zabbix_hosts_proxy_psk_enable: false
+zabbix_hosts_proxy_psk_name: ""
+zabbix_hosts_proxy_psk_mode: mixed
+zabbix_hosts_proxy_psk_force: false
+zabbix_hosts_proxy_psk_identity: "{{ lookup('env', 'ZBX_PROXY_PSK_IDENTITY') }}"
+zabbix_hosts_proxy_psk_key: "{{ lookup('env', 'ZBX_PROXY_PSK_KEY') }}"

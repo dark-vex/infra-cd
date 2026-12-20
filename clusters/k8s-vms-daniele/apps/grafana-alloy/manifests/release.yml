@@ -688,6 +688,12 @@ spec:
             targets = [
               {"__address__" = "https://${AWX_HOST}"},
               {"__address__" = "https://${AWX_TEST_HOST}"},
+              // Harbor through Pangolin Cloud, probed from outside the kubenuc cluster so the
+              // whole public path (Pangolin -> Newt -> ingress -> Harbor) is exercised. Harbor's
+              // own /api/v2.0/ping returns 200 only when core is serving; a 5xx from any hop
+              // fails the probe. The `service` label is what the HarborExternalProbeFailing
+              // alert selects on (no FQDN in the rule).
+              {"__address__" = "https://${HARBOR_HOST}/api/v2.0/ping", "service" = "harbor"},
             ]
 
             rule {

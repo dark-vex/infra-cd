@@ -945,3 +945,98 @@ resource "grafana_rule_group" "graylog_otlp_cert_guard" {
     }
   }
 }
+
+# ---------------------------------------------------------------------------
+# Harbor reachability through Pangolin Cloud. Harbor is published via Pangolin
+# Cloud (Newt on kubenuc); Pangolin's own target health check is TCP-only, so a
+# Harbor 5xx (the 2026-12-20 "Internal Server Error") never marks the target
+# unhealthy. This rule is the end-to-end signal: the blackbox `http_2xx` job in
+# clusters/k8s-vms-daniele's grafana-alloy probes Harbor's /api/v2.0/ping from
+# outside kubenuc (label service="harbor"). A probe that stops reporting also
+# alerts (no_data_state = Alerting): a blind monitor is the failure to avoid.
+# Routing: per-rule notification_settings to the infra Slack contact point.
+# ---------------------------------------------------------------------------
+resource "grafana_rule_group" "harbor_external_guard" {
+  name             = "harbor-external-guard"
+  folder_uid       = grafana_folder.alerting.uid
+  interval_seconds = 60
+
+  rule {
+    name           = "HarborExternalProbeFailing"
+    condition      = "B"
+    for            = "5m"
+    no_data_state  = "Alerting"
+    exec_err_state = "Alerting"
+
+    data {
+      ref_id = "A"
+
+      relative_time_range {
+        from = 300
+        to   = 0
+      }
+
+      datasource_uid = "grafanacloud-prom"
+      model = jsonencode({
+        refId         = "A"
+        expr          = "min(probe_success{job=\"blackbox\", service=\"harbor\"})"
+        instant       = true
+        range         = false
+        intervalMs    = 1000
+        maxDataPoints = 43200
+      })
+    }
+
+    data {
+      ref_id = "B"
+
+      relative_time_range {
+        from = 0
+        to   = 0
+      }
+
+      datasource_uid = "-100"
+      model = jsonencode({
+        refId = "B"
+        type  = "classic_conditions"
+        datasource = {
+          type = "__expr__"
+          uid  = "-100"
+        }
+        conditions = [
+          {
+            evaluator = {
+              type   = "lt"
+              params = [1]
+            }
+            operator = {
+              type = "and"
+            }
+            query = {
+              params = ["A"]
+            }
+            reducer = {
+              type   = "last"
+              params = []
+            }
+            type = "query"
+          }
+        ]
+      })
+    }
+
+    labels = {
+      severity = "critical"
+    }
+
+    annotations = {
+      summary     = "Harbor is failing its external probe (or the probe stopped reporting)"
+      description = "probe_success{job=\"blackbox\", service=\"harbor\"} has been 0 for 5 minutes, or the series stopped reporting. The probe runs from k8s-vms-daniele against Harbor's /api/v2.0/ping through Pangolin Cloud, so it fails on a Harbor 5xx, a Pangolin/Newt outage or a TLS problem. Check in order: Pangolin Cloud site and target state (pangolin-cloud MCP: org_by_orgId_sites, org_by_orgId_public_resources), the harbor pods and haproxy-ingress on kubenuc, then Graylog. If the series is simply absent, check the blackbox exporter and the grafana-alloy pods on k8s-vms-daniele and that HARBOR_HOST is set in that cluster's cluster-vars."
+    }
+
+    notification_settings {
+      contact_point = grafana_contact_point.infra_slack.name
+      group_by      = ["alertname"]
+    }
+  }
+}

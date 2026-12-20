@@ -111,7 +111,7 @@ Work top-to-bottom. Each wave groups credentials by exposure urgency, blast radi
 ## CODE-137 — Cloud & VPS Credentials (P0)
 
 ### 1. Cloudflare API Token (`CLOUDFLARE_API_TOKEN`)
-1. **What & ticket:** Cloudflare API token (`Terraform`) authenticating Terraform DNS and Tunnel configuration (`CODE-137` / `CODE-138`; flagged in `docs/code139-owner-checklist.md:20-25` as seen from Azure ranges). Note: env-var tokens are not written into Terraform state; the exposure path here was HCP Terraform workspace variables / remote runs.
+1. **What & ticket:** Cloudflare API token (`Terraform`) authenticating Terraform DNS and Tunnel configuration (`CODE-137` / `CODE-138`; seen from Azure ranges, recorded on CODE-141 and in the 2026-12-15 version of `docs/code139-owner-checklist.md` in git history). Note: env-var tokens are not written into Terraform state; the exposure path here was HCP Terraform workspace variables / remote runs.
 2. **Where it is read:** GitHub Actions secret `CLOUDFLARE_API_TOKEN` injected into `terraform/DNS/provider.tf:35-37` (`terraform-dns.yml:76,153`) and `terraform/cloudflare-tunnel/provider.tf:28-30` (`terraform-cloudflare-tunnel.yml:74,151`). Not stored in 1Password.
 3. **All other consumers:** None in the repo share this GitHub secret. Separate Cloudflare credentials exist in 1Password and clusters (verify they are distinct tokens in the Cloudflare dashboard):
    - K8s `external-dns`: `OnePasswordItem`s `Cloudflare_kubenuc` (`clusters/kubenuc/apps/external-dns/secrets/cloudflare-api-token.yml:11`) and `Cloudflare_k8s-vms-daniele` (`clusters/k8s-vms-daniele/apps/external-dns/secrets/cloudflare-api-token.yml:11`).
@@ -180,7 +180,7 @@ Work top-to-bottom. Each wave groups credentials by exposure urgency, blast radi
 8. **Done = revoke the old one:** Revoke/delete the old token in the VirtFusion API panel (or via support ticket confirmation). Confirm the old token returns `401 Unauthorized` against `/api/v1/connect`.
 
 ### 7. AWS Static IAM Key (Former `"AWS backup-s3"` Item) — Done for Terraform
-1. **What & ticket:** Static AWS IAM access key formerly used by `terraform/aws/` (`CODE-137`). **Note:** the repo cannot prove which IAM user owns the key stored in `"AWS backup-s3"` — the legacy user `terraform-s3-read` named in `docs/code139-owner-checklist.md:51` is a **hypothesis, not a confirmed fact**.
+1. **What & ticket:** Static AWS IAM access key formerly used by `terraform/aws/` (`CODE-137`). **Note:** the repo cannot prove which IAM user owns the key stored in `"AWS backup-s3"` — the legacy user `terraform-s3-read` named in the 2026-12-15 version of `docs/code139-owner-checklist.md` (git history) is a **hypothesis, not a confirmed fact**.
 2. **Where it is read:** **No longer read anywhere in the repo.** `terraform/aws/` was migrated off 1Password onto the dedicated OIDC management role `terraform-aws-s3-manage` (`TF_AWS_MANAGE_ROLE`) in CODE-144 (`terraform/aws/provider.tf:1-6`, `.github/workflows/terraform-aws.yml:42-51`).
 3. **All other consumers:** Zero live consumers in the repo for `"AWS backup-s3"`. (K8s database backups use separate 1Password items — see #7b below.) Check AWS CloudTrail / IAM Access Key Last Used for the matched key ID to rule out external scripts.
 4. **How to rotate at the vendor:** No replacement static key is needed for Terraform (OIDC replaced it).
@@ -191,10 +191,10 @@ Work top-to-bottom. Each wave groups credentials by exposure urgency, blast radi
    1. Open `"AWS backup-s3"` in 1Password and read its non-secret access-key identifier (`AKIA...` prefix).
    2. Match that **exact access-key ID** to its owning IAM user in AWS Console → **IAM → Users → Security credentials** (or `aws iam list-access-keys` across users).
    3. Inspect **Access Key Last Used** and CloudTrail events for **that matched key ID**.
-   4. Confirm **that matched key** is **Inactive** (reversible), wait a week with zero usage, then **Delete** it. Separately verify and clean up the idle keys listed in `docs/code139-owner-checklist.md:50-53` (`terraform-s3-read`, `aws-cli`, `birrificiosottobisio-backups`).
+   4. Confirm **that matched key** is **Inactive** (reversible), wait a week with zero usage, then **Delete** it. Separately verify and clean up the idle keys named in the 2026-12-15 version of `docs/code139-owner-checklist.md` (git history; deactivated by the owner 2026-12-20) (`terraform-s3-read`, `aws-cli`, `birrificiosottobisio-backups`).
 
 ### 7b. Live K8s AWS S3 Backup IAM Keys (`CODE-137`)
-1. **What & ticket:** Live static AWS IAM user keys used by Kubernetes database backups to S3 (`eu-south-1`), tracked in `docs/code139-owner-checklist.md:53` ("the four live keys are rotated later with their consumers", `CODE-137`). Not in HCP Terraform state directly, but in scope if exposed via Connect (`k8s_secrets` vault).
+1. **What & ticket:** Live static AWS IAM user keys used by Kubernetes database backups to S3 (`eu-south-1`), tracked in the 2026-12-15 version of `docs/code139-owner-checklist.md` (git history; "the four live keys are rotated later with their consumers", `CODE-137`). Not in HCP Terraform state directly, but in scope if exposed via Connect (`k8s_secrets` vault).
 2. **Where it is read:** Five Kubernetes `OnePasswordItem` CRDs:
    - `clusters/kubenuc/apps/nextcloud/secrets/nx-db-s3-backup.yml:7` (`nx_backup_key`)
    - `clusters/kubenuc/apps/harbor/secrets/harbor-db-s3-backup.yml:7` (`harbor_backup_key`)
@@ -480,7 +480,7 @@ All 7 `Portainer-Stack-*` items are read via `data.onepassword_item.stack_env` (
 ## Reference — Already Done / Out-of-HCP Related Credentials
 
 ### Already Done / Tracked Elsewhere
-- **`OP_TOKEN` (Terraform CI 1Password Connect token — CODE-136):** Replaced in `terraform-prod` behind required reviewer and old token revoked on 2026-12-13 (`docs/code139-owner-checklist.md:104-105`); stripped from `validate-{kubenuc,k8s-vms}.yml`. Full Connect server replacements on production clusters are tracked under **CODE-136** and `docs/sops-rekey-clusters-runbook.md`.
+- **`OP_TOKEN` (Terraform CI 1Password Connect token — CODE-136):** Replaced in `terraform-prod` behind required reviewer and old token revoked on 2026-12-13 (see section 3 of `docs/code139-owner-checklist.md`); stripped from `validate-{kubenuc,k8s-vms}.yml`. Full Connect server replacements on production clusters are tracked under **CODE-136** and `docs/sops-rekey-clusters-runbook.md`.
 - **`TF_API_TOKEN` (HCP Terraform token):** Delete when the HCP Terraform organization and retired workspaces are decommissioned under **CODE-145**.
 - **SOPS age keys (CODE-139):** All 12 active Terraform SOPS keys are rotated and retired in `.sops-retired-recipients`, and `proxmox-ec200` was removed and retired in #2712/#2713.
 

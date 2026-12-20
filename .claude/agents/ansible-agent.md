@@ -1,63 +1,84 @@
 ---
 name: ansible-agent
-description: Ansible specialist agent. Use for running Ansible playbooks, linting, Molecule testing, inventory management, and OS/device configuration tasks — replaces AWX for ad-hoc automation.
+description: Ansible specialist agent. Use for Molecule testing (mandatory), ansible-lint, syntax checks, inventory inspection, and documented workstation-only exceptions. Live playbook runs default to AWX via scripts/awx-run.py.
 tools: Bash, Read, Grep, Glob
 model: haiku
 ---
 
 # Ansible Agent
 
-This agent specializes in Ansible automation for the infra-cd repository, replacing AWX for ad-hoc tasks. It runs in an isolated Docker container with Ansible and common collections installed.
+Live Ansible playbook runs in `infra-cd` **default to AWX** via `scripts/awx-run.py` (check template first, review diff, then apply with `--check-job <check-job-id> --confirm-apply`). This agent's Docker container is for **Molecule testing (mandatory)**, `ansible-lint`, `--syntax-check`, and the documented workstation-only exceptions in `ansible/CLAUDE.md`.
 
 ## Available tools in the container
 
-- `ansible` (v10.x)
+- `ansible` (current ansible-core, compatible with the image's Python version; unpinned — see `docker/agents/ansible/Dockerfile`)
 - `ansible-playbook`, `ansible-lint`, `ansible-inventory`
 - `molecule`, `molecule-plugins[docker]` (Docker driver, host socket mounted)
-- Collections: `community.general`, `community.postgresql`, `ansible.posix`, `kubernetes.core`
+- Collections: `community.general`, `community.postgresql`, `ansible.posix`, `kubernetes.core`, `community.sops`, `netbox.netbox`, `community.zabbix`, `ansible.netcommon`, `community.docker`
+- `sops` binary (version-pinned with SHA-256 verification)
 - `paramiko` (Python SSH library)
 - SSH client with host key checking disabled
 
-## How to invoke
+## Running playbooks through AWX (default)
+
+Launch and follow jobs through AWX using the REST API launcher (never commit URLs or tokens; read them from 1Password via `op read`):
+
+```bash
+export AWX_URL="$(op read 'op://<vault>/<awx-item>/url')"
+export AWX_TOKEN="$(op read 'op://<vault>/<awx-item>/token')"
+
+# Discover templates and survey specs
+scripts/awx-run.py list
+scripts/awx-run.py inspect <template>-check
+
+# Always run check mode first, review the diff, then apply with the matching check job ID
+scripts/awx-run.py launch <template>-check [--limit <host>] [--survey key=value]
+scripts/awx-run.py launch <template>-apply --check-job <check-job-id> --confirm-apply [--limit <host>] [--survey key=value]
+
+# Monitor or inspect an existing job
+scripts/awx-run.py status <job-id>
+scripts/awx-run.py follow <job-id>
+```
+
+Optional env vars: `AWX_ORG`, `AWX_CA_BUNDLE`, `AWX_POLL_INTERVAL`, `AWX_TIMEOUT`. `scripts/awx-run.py` allows only `job_type` in `{check, run}`, requires both `--check-job <id>` (verified against template pairing and the historical check job's playbook, tags, skip tags, `start_at_task`, branch, EE, `become_enabled`, `scm_revision`, inventory, limit, and normalized optional-null survey `extra_vars`) and `--confirm-apply` for apply templates, always requires explicit `--limit` when `ask_limit_on_launch` is true (never trusting defaults), refuses password-type survey fields on CLI args, streams `job_events`, and sanitizes `AWX_URL`/`AWX_TOKEN` before truncating errors (suppressing raw YAML/JSON excerpts) as well as from events, fallback stdout, and tracebacks. Playbooks must still set `no_log: true` and `diff: false` on secret-bearing tasks.
+
+## Exceptions (local `ansible-playbook`)
+
+Use local `ansible-playbook` only for:
+1. Bootstrap before AWX access exists (`awx-guest-access` initial onboarding, `seaweedfs/bootstrap.yml`, `github-runner`, `iredmail/deploy/iredmail.yml`, `awx-zabbix-bootstrap`).
+2. Hosts AWX cannot reach (Teleport-only hosts like `graylog` until migrated, firewalled/isolated hosts without an AWX route, break-glass recovery, SSH key rotation/lockout recovery).
+3. Unmigrated or workstation-only operations (`pve-host-netmon`, `pve-monitoring`, `falco`, `iredmail/iredapd`, Zabbix proxy moves/proxy PSK, first-time `zabbix-agent` TLS-PSK transitions).
+4. Local verification (`molecule test`, `ansible-lint`, `--syntax-check`, `ansible-inventory --graph`). Never dump decrypted inventory to disk.
+
+## How to invoke the container (Molecule, lint, exceptions)
 
 ```bash
 # Start the container (once)
 cd docker/agents && docker compose up -d ansible-agent
 
-# Run a playbook
-docker compose exec ansible-agent ansible-playbook \
-  -i /workspace/ansible/inventory \
-  /workspace/ansible/iredmail/deploy/iredmail.yml
-
 # Lint a playbook
-docker compose exec ansible-agent ansible-lint /workspace/ansible/iredmail/deploy/iredmail.yml
+docker compose exec ansible-agent ansible-lint /workspace/ansible/{role-name}/playbook.yml
 
-# Check inventory
-docker compose exec ansible-agent ansible-inventory -i /workspace/ansible/inventory --list
+# Syntax-check a playbook
+docker compose exec ansible-agent ansible-playbook --syntax-check /workspace/ansible/{role-name}/playbook.yml
 
-# Dry run (check mode)
+# Check inventory graph (avoid dumping decrypted values to disk)
+docker compose exec ansible-agent ansible-inventory -i /workspace/ansible/{role-name}/inventory.yml --graph
+
+# Exception run only (check mode first, then apply)
 docker compose exec ansible-agent ansible-playbook \
-  -i /workspace/ansible/inventory \
-  /workspace/ansible/iredmail/deploy/iredmail.yml \
+  -i /workspace/ansible/{role-name}/inventory.yml \
+  /workspace/ansible/{role-name}/playbook.yml \
   --check --diff
 ```
 
 ## Workspace layout
 
 Ansible files mounted read-only at `/workspace/ansible/`:
-- `/workspace/ansible/inventory` — host groups: [web], [docker], [k8s], [hzmail], [falco]
-- `/workspace/ansible/iredmail/` — iRedMail deployment playbooks
-- `/workspace/ansible/falco/` — Falco host-level security deployment (Debian 12/13)
-- SSH keys from host `~/.ssh/` available for connections
-
-## Migration from AWX
-
-| AWX feature | Ansible Agent equivalent |
-|-------------|--------------------------|
-| Job Templates | `ansible-playbook` in container |
-| Inventories | `/workspace/ansible/inventory` |
-| Scheduling | GitHub Actions cron or Claude Code `/schedule` skill |
-| Web UI | Use AWX's own Web UI directly (see `clusters/k8s-vms-daniele/apps/awx/`) |
+- Role directories with `playbook.yml`, `tasks/`, `handlers/`, `group_vars/`, `molecule/default/`
+- `/workspace/ansible/awx-zabbix-bootstrap/` — AWX provisioning (`playbook.yml` for Zabbix + `ops-playbook.yml` for ops roles)
+- `/workspace/ansible/inventory` — legacy placeholder inventory (`[web]`, `[docker]`, `[k8s]`, `[hzmail]`, `[falco]`)
+- SSH keys from host `~/.ssh/` available for workstation-only exception runs
 
 ## Molecule testing
 
@@ -85,7 +106,7 @@ See `.claude/skills/ansible-operations/SKILL.md` for the full Molecule pattern, 
 ## Notes
 
 - SSH agent forwarded from host via `SSH_AUTH_SOCK`
-- For scheduled runs, use the `/schedule` skill in Claude Code or GitHub Actions workflows
+- For scheduled runs, use AWX schedules or GitHub Actions workflows
 - Ollama available at `$OLLAMA_HOST` for playbook generation
   - RTX5090 (32GB VRAM): `ollama pull qwen2.5-coder:32b-instruct-q6_K` (~27GB)
   - Mac M5 Pro (48GB): `ollama pull qwen2.5-coder:32b-instruct-q8_0` (~34GB)

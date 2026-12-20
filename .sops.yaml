@@ -1,27 +1,27 @@
 creation_rules:
   # kubenuc production cluster — replace with actual age public key after `age-keygen`
   - path_regex: clusters/kubenuc/vars/.*\.sops\.yaml$
-    age: age182k0gk669fkgkq697d86huftt94cfg7s9hq56jaj9qffwu9k648qyyx5dd
+    age: age1urueyg74faq6nwrssl24rty27p9f7xpalmkl3wqghcwzl4wfhvqsepxxj9
 
   # k8s-vms-daniele cluster — replace with actual age public key after `age-keygen`
   - path_regex: clusters/k8s-vms-daniele/vars/.*\.sops\.yaml$
-    age: age10zqzjdvku9q2qpq34pqjvss9jarc86wyqxe07x6f0qd8c2w9tvss03awl3
+    age: age1tr9d2uad8s3dfk06mvjjk7k8ed5er7mf6xg6w2mc8344y7nyld5s8tary2
     encrypted_regex: ^(data|stringData)$
 
   # k3s-rabbit cluster — replace with actual age public key after `age-keygen`
   - path_regex: clusters/k3s-rabbit/vars/.*\.sops\.yaml$
-    age: age12tmgn4lmzp3u3ruzhzyghc7qzx3zk8nc0p44kryq88dfg72vufrsc4d0tw
+    age: age1qa7a6kxx03jfsw9e5n7dq72vvf7feelcwxeqeh5qggljwfufcscqrejjvd
 
   # k3s-rabbit 1password bootstrap secrets (adopting the pre-existing out-of-band
   # Helm-installed Connect server under GitOps; dedicated per-consumer token per
   # the CODE 1Password token-split plan)
   - path_regex: clusters/k3s-rabbit/apps/1password/secrets/.*\.sops\.yaml$
-    age: age12tmgn4lmzp3u3ruzhzyghc7qzx3zk8nc0p44kryq88dfg72vufrsc4d0tw
+    age: age1qa7a6kxx03jfsw9e5n7dq72vvf7feelcwxeqeh5qggljwfufcscqrejjvd
     encrypted_regex: ^(data|stringData)$
 
   # oc-ampere cluster — replace with actual age public key after `age-keygen`
   - path_regex: clusters/oc-ampere/vars/.*\.sops\.yaml$
-    age: age13fpkwl74k6lttn534vthcq08mr2r684067e2p9yw9h0w5j967g3qlsydgm
+    age: age1rdgj6k245umgzkhhlvrumr2lucmz4wwx6qstp0kxy5s4salq75rqnwamlg
 
   # kubenuc-test cluster — replace with actual age public key after `age-keygen`
   - path_regex: clusters/kubenuc-test/vars/.*\.sops\.yaml$
@@ -33,12 +33,12 @@ creation_rules:
 
   # kubenuc 1password bootstrap secret
   - path_regex: clusters/kubenuc/apps/1password/secrets/.*\.sops\.yaml$
-    age: age182k0gk669fkgkq697d86huftt94cfg7s9hq56jaj9qffwu9k648qyyx5dd
+    age: age1urueyg74faq6nwrssl24rty27p9f7xpalmkl3wqghcwzl4wfhvqsepxxj9
     encrypted_regex: ^(data|stringData)$
 
   # k8s-vms-daniele 1password bootstrap secret
   - path_regex: clusters/k8s-vms-daniele/apps/1password/secrets/.*\.sops\.yaml$
-    age: age10zqzjdvku9q2qpq34pqjvss9jarc86wyqxe07x6f0qd8c2w9tvss03awl3
+    age: age1tr9d2uad8s3dfk06mvjjk7k8ed5er7mf6xg6w2mc8344y7nyld5s8tary2
     encrypted_regex: ^(data|stringData)$
 
   # kubenuc-test e2e: static, test-only credentials for apps whose production
@@ -73,12 +73,12 @@ creation_rules:
   # to the same compromised recipient exposes the new master at once.
   - path_regex: ansible/(zabbix-agent/(group_vars/(all|sites_[A-Za-z0-9-]+|tags_[A-Za-z0-9-]+)|secrets/tls-psk)|zabbix-hosts/host_vars/zabbix_server)\.sops\.yaml$
     age: >-
-      age13h7kx5mcfa0yn4mpf6udw39nup0sl4402mmemra9yfkymmscqd7s9grug2,
-      age14t9tfew2a07agp47dlvkv98nzhp34fy0qzymxd6kv4t2ac3p5caqqnq383
+      age14ke474etv30yfzqdmxrpka8jt3mcu26junmh7za9re585tzaes4sdkx9es,
+      age1cfwym5xepw6z9p80rssg7ejt877u323hq8k6wgpsekrpayhz2ycqd7xje3
 
   # ansible/ — Teleport host connection details (VM IPs/hostnames)
   - path_regex: ansible/.*\.sops\.(yaml|yml|json)$
-    age: age13h7kx5mcfa0yn4mpf6udw39nup0sl4402mmemra9yfkymmscqd7s9grug2
+    age: age14ke474etv30yfzqdmxrpka8jt3mcu26junmh7za9re585tzaes4sdkx9es
 
   # Terraform Proxmox Rabbit (PSP) — VM/LXC hostnames
   - path_regex: terraform/proxmox/rabbit/secrets\.sops\.yaml$
