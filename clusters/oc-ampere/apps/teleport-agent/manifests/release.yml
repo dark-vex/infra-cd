@@ -37,3 +37,8 @@ spec:
     labels:
       teleport.internal/resource-id: 4bf255f2-c455-42ce-a149-418b8b01dd22
     roles: kube,app,discovery
+    teleportConfig:
+      app_service:
+        enabled: false
+      discovery_service:
+        enabled: false
