@@ -7,9 +7,20 @@ paths: ansible/**
 
 # Ansible Operations
 
+## Execution default: AWX via `scripts/awx-run.py` (CODE-170)
+
+Live playbook runs **default to AWX**, not local `ansible-playbook`: run the `-check` template first, review the diff, then run `-apply` with `--check-job <check-job-id> --confirm-apply`. Local `ansible-playbook` via `ansible-agent` is only for Molecule testing (mandatory), `ansible-lint`, `--syntax-check`, and the documented exceptions in `ansible/CLAUDE.md` (bootstrap before AWX access, unreachable/Teleport-only hosts, break-glass recovery, and unmigrated roles). Never dump decrypted inventory to disk, and always set `no_log: true` and `diff: false` on secret-bearing tasks.
+
+```bash
+export AWX_URL="$(op read 'op://<vault>/<awx-item>/url')"
+export AWX_TOKEN="$(op read 'op://<vault>/<awx-item>/token')"
+scripts/awx-run.py launch <template>-check [--limit <host>] [--survey key=value]
+scripts/awx-run.py launch <template>-apply --check-job <check-job-id> --confirm-apply [--limit <host>] [--survey key=value]
+```
+
 ## Hard rule: Molecule is mandatory
 
-**Every** playbook or role directory under `ansible/` MUST ship a Molecule scenario before merging. No exceptions.
+**Every** host-configuring playbook or role directory under `ansible/` MUST ship a Molecule scenario before merging. **Narrow documented exception:** AWX controller-only playbooks that make only REST or network-probe calls against a live AWX controller (`ansible/awx-zabbix-bootstrap`, `ansible/awx-probe`) are validated instead with `ansible-lint --profile production`, `--syntax-check`, and mocked-controller tests (`ansible/awx-zabbix-bootstrap/test_ops_bootstrap.py`). See `ansible/CLAUDE.md`.
 
 Required structure for each playbook directory:
 

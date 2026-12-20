@@ -62,6 +62,8 @@
     group: root
     mode: "0600"
     backup: true
+  no_log: true
+  diff: false
   notify: Restart teleport
 
 - name: Enable Teleport service
