@@ -82,7 +82,7 @@ Reusable modules published as standalone repositories:
 
 ## Claude Code MCP Setup
 
-This repo ships a project-scoped `.mcp.json` (Graylog, Grafana, NetBox, Proxmox) with env-var references only — no tokens are committed. Export the required variables before starting Claude Code, e.g. from 1Password:
+This repo ships a project-scoped `.mcp.json` (Graylog, Grafana, NetBox, Proxmox, Pangolin) with env-var references only — no tokens are committed. Export the required variables before starting Claude Code, e.g. from 1Password:
 
 ```sh
 export GRAYLOG_MCP_TOKEN="$(op read op://<vault>/<graylog-item>/token)"
@@ -91,6 +91,13 @@ export GRAFANA_API_KEY="$(op read op://<vault>/<grafana-item>/api-key)"
 export NETBOX_URL="$(op read op://<vault>/<netbox-item>/url)"
 export NETBOX_TOKEN="$(op read op://<vault>/<netbox-item>/token)"
 export PROXMOX_MCP_CONFIG_DIR="/path/to/your/proxmox-mcp-config"
+export PANGOLIN_CLOUD_BASE_URL="$(op read op://<vault>/<pangolin-cloud-item>/url)"
+export PANGOLIN_CLOUD_API_KEY="$(op read op://<vault>/<pangolin-cloud-item>/api-key)"
+export PANGOLIN_SELFHOSTED_BASE_URL="$(op read op://<vault>/<pangolin-selfhosted-item>/url)"
+export PANGOLIN_SELFHOSTED_API_KEY="$(op read op://<vault>/<pangolin-selfhosted-item>/api-key)"
+export PANGOLIN_OPENAPI_FILE="/path/to/pangolin-integration-api.json"
 ```
 
 Replace the placeholder `op://` paths above with your actual 1Password vault/item names — real paths aren't committed here since internal identifiers are treated as sensitive per this repo's conventions. `mcp-grafana` must be installed and on `PATH`; the NetBox MCP server runs via `uvx netbox-mcp-server` (no separate install needed beyond `uv`). The `proxmox-gozzi`/`proxmox-hpelvisor`/`proxmox-rabbit` servers run via `docker compose -f "$PROXMOX_MCP_CONFIG_DIR/docker-compose.yml"` — set `PROXMOX_MCP_CONFIG_DIR` to wherever you keep that compose file and its Proxmox API credentials locally (not committed here, machine-specific).
+
+The two `pangolin-*` servers (Pangolin Cloud and the self-hosted instance) run [`mcp-pangolin`](https://github.com/FGRibreau/mcp-pangolin) in **read-only mode** (`PANGOLIN_READ_ONLY=true`; only GET calls are exposed, enforced both when listing tools and at call time) and give state only (sites, resources, targets, Newt/site status), not proxy or request logs. There is no release binary, so build it once from the pinned, reviewed commit and put it on `PATH`: `cargo install --git https://github.com/FGRibreau/mcp-pangolin --rev b7aa4adedb0602f556ee985c24d302e923701571 mcp-pangolin`. It needs the Integration API's OpenAPI JSON (`PANGOLIN_OPENAPI_FILE`, kept outside the repo; the spec version should match the instance) and one API key per instance: create them read-only where Pangolin allows scoping, store them in 1Password, never commit them. Bump the pinned commit only after re-reading the diff (the server holds an API key).
