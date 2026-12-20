@@ -59,12 +59,10 @@ spec:
       # ZBX_TIMEOUT: 4 # The variable is used to specify timeout for processing checks. By default, value is 4.
       # ZBX_JAVAGATEWAY_ENABLE: false # The variable enable communication with Zabbix Java Gateway to collect Java related checks. By default, value is false.
       ZBX_VMWARECACHESIZE: 128M
-      extraVolumes:
-      - name: zabbix-agent-psk-key
-        configMap:
-          name: zabbix-agent-psk-key
+      # Chart default is 4 (debug); 3 logs warnings and above
+      ZBX_DEBUGLEVEL: 3
       service:
-        type: NodePort
+        type: ClusterIP
         port: 10051
 
     zabbixAgent:
@@ -75,6 +73,3 @@ spec:
 
     ingress:
       enabled: false
-
-    nodeSelector:
-      kubernetes.io/hostname: "kubenuc-w1"
