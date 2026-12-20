@@ -43,6 +43,7 @@
     group: "{{ llm_spam_milter_user }}"
     mode: "0640"
   no_log: true
+  diff: false
   notify: Restart llm-spam-milter
 
 - name: Install the systemd unit
