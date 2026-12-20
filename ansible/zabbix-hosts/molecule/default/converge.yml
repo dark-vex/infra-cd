@@ -23,6 +23,12 @@
       ansible.builtin.set_fact:
         zabbix_hosts_templates: [Linux by Zabbix agent]
 
+    # CODE-124 Track B1: the hosts created at the ddlns_lgu site are monitored by test-proxy
+    # (seeded by prepare.yml); ddlns_bgy has no mapping and stays on the server.
+    - name: Map the lgu site to the test proxy
+      ansible.builtin.set_fact:
+        zabbix_hosts_site_proxies: {ddlns_lgu: test-proxy}
+
     # The baseline scenario creates plain records (the master is not part of it); the
     # born-with-PSK default is exercised in verify.yml. vars_files outranks play vars, so
     # this is a fact.

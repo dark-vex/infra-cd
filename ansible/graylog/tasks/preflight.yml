@@ -23,10 +23,12 @@
   ansible.builtin.assert:
     that: >-
       (graylog_log_sources | default([]) | length)
-      + (graylog_journal_sources | default([]) | length) > 0
+      + (graylog_journal_sources | default([]) | length)
+      + (graylog_docker_sources | default([]) | length) > 0
     fail_msg: >-
-      {{ inventory_hostname }} has no graylog_log_sources and no
-      graylog_journal_sources; Alloy would run with nothing to ship.
+      {{ inventory_hostname }} has no graylog_log_sources, no
+      graylog_journal_sources, and no graylog_docker_sources; Alloy would run
+      with nothing to ship.
 
 - name: Assert the 1Password-sourced values are present
   ansible.builtin.assert:

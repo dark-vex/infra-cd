@@ -81,6 +81,7 @@
     mode: "0600"
     backup: true
   no_log: true
+  diff: false
   notify: "{{ 'Restart k3s' if 'k3s_server' in group_names else 'Restart k3s-agent' }}"
 
 - name: Cordon node before restart (real nodes only)

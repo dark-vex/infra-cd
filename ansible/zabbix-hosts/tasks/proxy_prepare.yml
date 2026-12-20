@@ -1,0 +1,87 @@
+---
+# Proxy assignment (CODE-124 step 2, Track B): checks the site-to-proxy mapping and that
+# every proxy the desired hosts' sites map to exists in Zabbix. Included from main.yml only
+# when zabbix_hosts_site_proxies is not empty, and before the first write of the run, so a
+# typo or a proxy that was never created refuses the whole run instead of failing halfway
+# through the creation loop. Read-only: the lookups run in check mode too.
+- name: Refuse a malformed site-to-proxy mapping
+  ansible.builtin.assert:
+    that:
+      - zabbix_hosts_site_proxies is mapping
+      - zabbix_hosts_site_proxies.values() | select('string') | list | length == zabbix_hosts_site_proxies | length
+      - zabbix_hosts_site_proxies.values() | select('match', '^[0-9A-Za-z_.-]+$') | list | length == zabbix_hosts_site_proxies | length
+    fail_msg: >-
+      zabbix_hosts_site_proxies must map a NetBox site slug to the name of a Zabbix proxy
+      record (letters, digits, underscore, dot and hyphen only). Nothing was changed.
+    quiet: true
+
+# Only the sites that hold at least one desired host matter: a mapping entry for a site with
+# no host is not looked up, so it cannot block a run that has nothing to do with it.
+- name: Work out the proxies the desired hosts' sites map to
+  ansible.builtin.set_fact:
+    zabbix_hosts_proxies_needed: >-
+      {{ zabbix_hosts_desired
+         | map(attribute='site') | select | unique
+         | select('in', zabbix_hosts_site_proxies.keys() | list)
+         | map('extract', zabbix_hosts_site_proxies)
+         | unique | list }}
+
+- name: Log in to the Zabbix API to look the proxies up (no token set)
+  ansible.builtin.uri:
+    url: "{{ zabbix_hosts_api_url }}"
+    method: POST
+    body_format: json
+    body:
+      jsonrpc: "2.0"
+      id: 1
+      method: user.login
+      params:
+        username: "{{ ansible_user }}"
+        password: "{{ ansible_httpapi_pass }}"
+    validate_certs: "{{ ansible_httpapi_validate_certs | default(true) }}"
+  delegate_to: localhost
+  register: zabbix_hosts_login
+  changed_when: false
+  check_mode: false
+  no_log: true
+  failed_when: zabbix_hosts_login.json.error is defined
+  when:
+    - zabbix_hosts_proxies_needed | length > 0
+    - ansible_zabbix_auth_key is not defined
+
+- name: Read the proxy records the desired hosts' sites map to
+  ansible.builtin.uri:
+    url: "{{ zabbix_hosts_api_url }}"
+    method: POST
+    headers:
+      Authorization: "Bearer {{ ansible_zabbix_auth_key | default(zabbix_hosts_login.json.result) }}"
+    body_format: json
+    body:
+      jsonrpc: "2.0"
+      id: 1
+      method: proxy.get
+      params:
+        output: [proxyid, name, operating_mode]
+        filter:
+          name: "{{ zabbix_hosts_proxies_needed }}"
+    validate_certs: "{{ ansible_httpapi_validate_certs | default(true) }}"
+    follow_redirects: none
+  delegate_to: localhost
+  register: zabbix_hosts_proxy_records
+  changed_when: false
+  check_mode: false
+  failed_when: zabbix_hosts_proxy_records.json.error is defined
+  no_log: true
+  when: zabbix_hosts_proxies_needed | length > 0
+
+- name: Refuse a mapped proxy that does not exist in Zabbix
+  ansible.builtin.assert:
+    that: >-
+      zabbix_hosts_proxies_needed
+      | difference(zabbix_hosts_proxy_records.json.result | map(attribute='name') | list)
+      | length == 0
+    fail_msg: >-
+      A proxy named in zabbix_hosts_site_proxies is not in Zabbix (check the spelling, or
+      create the proxy record first). Nothing was changed.
+    quiet: true
+  when: zabbix_hosts_proxies_needed | length > 0
