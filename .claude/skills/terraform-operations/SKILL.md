@@ -23,7 +23,7 @@ Each environment follows this layout:
 
 ```
 terraform/{environment}/
-  terraform.tf      # Cloud backend + required_providers (always split from provider.tf)
+  terraform.tf      # S3 backend + required_providers (always split from provider.tf)
   provider.tf       # Provider configs (sourced from 1Password data sources)
   variables.tf      # onepassword_token, onepassword_endpoint, plus env-specific vars
   data.tf           # 1Password data sources for credentials
@@ -35,11 +35,12 @@ terraform/{environment}/
 
 ```hcl
 terraform {
-  cloud {
-    organization = "Fastnetserv"
-    workspaces {
-      name = "{workspace-name}"
-    }
+  backend "s3" {
+    key                  = "stacks/{stack}/terraform.tfstate"
+    workspace_key_prefix = "stacks/{stack}/workspaces"
+    region               = "eu-south-1"
+    encrypt              = true
+    use_lockfile         = true
   }
   required_providers {
     {provider} = {
@@ -51,7 +52,7 @@ terraform {
       version = "~> 3.0"
     }
   }
-  required_version = ">= 1.5.0"
+  required_version = ">= 1.11"
 }
 ```
 
@@ -153,14 +154,14 @@ docker compose exec terraform-agent sh -c \
 docker compose exec terraform-agent checkov -d /workspace/terraform/{env} --quiet
 
 # Generate HCL via Ollama (for boilerplate)
-# Provide environment variables: TF_API_TOKEN, OP_TOKEN, OP_ENDPOINT
+# Provide environment variables: AWS credentials (for S3 backend), OP_TOKEN, OP_ENDPOINT
 ```
 
 ## Verification checklist
 
 - [ ] `terraform fmt -check` passes
 - [ ] `terraform init && terraform validate` succeeds
-- [ ] Terraform Cloud workspace created in Fastnetserv org
+- [ ] S3 backend block in `terraform.tf`, stack OIDC role in `terraform/state-bootstrap/` with `TF_STATE_ROLE_<STACK>` in `terraform-prod`, and `scripts/sops-rekey-stacks.sh` row set to `s3` (if the stack uses SOPS)
 - [ ] No raw secrets in `.tf` files — all sourced from 1Password
 - [ ] `renovate.json` updated if directory needs separate tracking
 - [ ] CI workflow file created and triggers on the correct path

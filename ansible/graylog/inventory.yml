@@ -43,3 +43,41 @@ all:
             - name: mail
               path: /var/log/mail.log
               service: mail
+        rmon-vpn:
+          # Hostbrr VPS hosting self-hosted Pangolin (Docker containers:
+          # pangolin, gerbil, pangolin-traefik). ansible_host is in
+          # host_vars/rmon-vpn.sops.yaml; reaches Graylog's public OTLP
+          # endpoint directly (no override needed).
+          graylog_expected_hostname: rmon
+          graylog_docker_sources:
+            - name: pangolin
+              container: pangolin
+              service: pangolin
+            - name: gerbil
+              container: gerbil
+              service: gerbil
+            - name: traefik
+              container: pangolin-traefik
+              service: pangolin-traefik
+          graylog_log_sources:
+            # Traefik JSON access log (bind-mounted at /var/log/traefik inside
+            # pangolin-traefik). Harmless while empty/absent until accessLog is
+            # enabled in traefik_config.yml.
+            - name: traefik_access
+              path: /opt/pangolin/config/traefik/logs/access.log
+              service: pangolin-traefik-access
+          graylog_traefik_access_drop:
+            # Scoped strictly to the Traefik JSON access-log service; drops
+            # confirmed 2xx probes on ping@internal and Pangolin's own file
+            # routers only, keeping all non-2xx probes and all proxied apps.
+            service: pangolin-traefik-access
+            ping_routers:
+              - ping@internal
+            health_routers:
+              - api-router@file
+              - next-router@file
+            health_paths:
+              - /ping
+              - /health
+              - /healthz
+              - /api/v1/health

@@ -45,15 +45,42 @@
     state: present
     update_cache: true
 
-- name: Let the alloy user read root:adm log files
+- name: Let the alloy user read configured log sources
   ansible.builtin.user:
     name: alloy
-    # systemd-journal is only needed (and only added) for hosts with journal
-    # sources; adm lets Alloy read root:adm log files.
+    # systemd-journal is only added for hosts with journal sources; docker is
+    # only added for hosts with Docker container sources (grants access to
+    # /var/run/docker.sock, which is root-equivalent on the host, so keep it
+    # scoped strictly to Docker hosts); adm lets Alloy read root:adm log files.
     groups: >-
       {{ graylog_alloy_extra_groups
-         + (['systemd-journal'] if graylog_journal_sources | default([]) | length > 0 else []) }}
+         + (['systemd-journal'] if graylog_journal_sources | default([]) | length > 0 else [])
+         + (['docker'] if graylog_docker_sources | default([]) | length > 0 else []) }}
     append: true
+  notify: Restart alloy
+
+# append: true above never drops a supplementary group when a host stops using
+# Docker sources (e.g. after migrating containers to the journald driver).
+# Revocation is an explicit per-host opt-in (graylog_revoke_docker_group: true,
+# default false) and only runs when graylog_docker_sources is empty, so an
+# externally granted docker membership on another host is never removed.
+- name: Check alloy user's current supplementary groups
+  ansible.builtin.command: id -nG alloy
+  register: graylog_alloy_current_groups
+  changed_when: false
+  check_mode: false
+  when:
+    - graylog_revoke_docker_group | default(false) | bool
+    - graylog_docker_sources | default([]) | length == 0
+
+- name: Revoke docker group from alloy when opted in and host has no Docker log sources
+  ansible.builtin.command: gpasswd -d alloy docker
+  register: graylog_docker_group_revoke_result
+  when:
+    - graylog_revoke_docker_group | default(false) | bool
+    - graylog_docker_sources | default([]) | length == 0
+    - "'docker' in (graylog_alloy_current_groups.stdout | default('')).split()"
+  changed_when: true
   notify: Restart alloy
 
 - name: Create Alloy config directory
@@ -75,6 +102,8 @@
     mode: "0640"
   notify: Restart alloy
 
+# diff: false on every task touching /etc/default/alloy so --diff context lines
+# around CONFIG_FILE / CUSTOM_ARGS can never print GRAYLOG_OTLP_TOKEN.
 - name: Point Alloy at the custom config path
   ansible.builtin.lineinfile:
     path: /etc/default/alloy
@@ -84,6 +113,7 @@
     owner: root
     group: alloy
     mode: "0640"
+  diff: false
   notify: Restart alloy
 
 - name: Reset Alloy CUSTOM_ARGS to package default
@@ -95,6 +125,7 @@
     owner: root
     group: alloy
     mode: "0640"
+  diff: false
   notify: Restart alloy
 
 # /etc/default/alloy is the unit's EnvironmentFile, so this is the least-exposed
@@ -108,6 +139,7 @@
     owner: root
     group: alloy
     mode: "0640"
+  diff: false
   no_log: true
   notify: Restart alloy
 
@@ -123,6 +155,7 @@
     owner: root
     group: alloy
     mode: "0640"
+  diff: false
   no_log: true
   notify: Restart alloy
 
@@ -135,6 +168,7 @@
     owner: root
     group: alloy
     mode: "0640"
+  diff: false
   no_log: true
   notify: Restart alloy
 

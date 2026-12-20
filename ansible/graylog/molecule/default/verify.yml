@@ -35,24 +35,38 @@
       register: alloy_groups
       changed_when: false
 
-    - name: Assert alloy can read root:adm log files and the journal
+    - name: Assert alloy can read root:adm log files, the journal, and the docker socket
       ansible.builtin.assert:
         that:
           - "'adm' in alloy_groups.stdout.split()"
           - "'systemd-journal' in alloy_groups.stdout.split()"
+          - "'docker' in alloy_groups.stdout.split()"
 
     - name: Read rendered config
       ansible.builtin.slurp:
         src: /etc/alloy/config.alloy
       register: alloy_cfg
 
-    - name: Assert config ships both sources and uses env for endpoint/token
+    - name: Assert config ships file, journal, docker sources, scoped drop filter and uses env for endpoint/token
       ansible.builtin.assert:
         that:
           - "'/var/log/mail.log' in (alloy_cfg.content | b64decode)"
           - "'/var/log/dovecot/*.log' in (alloy_cfg.content | b64decode)"
           - "'loki.source.journal \"haproxy\"' in (alloy_cfg.content | b64decode)"
           - "'matches    = \"_SYSTEMD_UNIT=haproxy.service\"' in (alloy_cfg.content | b64decode)"
+          - "'discovery.docker \"containers\"' in (alloy_cfg.content | b64decode)"
+          - "'discovery.relabel \"docker_logs\"' in (alloy_cfg.content | b64decode)"
+          - "'loki.source.docker \"containers\"' in (alloy_cfg.content | b64decode)"
+          - "'^/pangolin$' in (alloy_cfg.content | b64decode)"
+          - "'^/gerbil$' in (alloy_cfg.content | b64decode)"
+          - "'^/pangolin-traefik$' in (alloy_cfg.content | b64decode)"
+          - "'loki.process \"drop_noise\"' in (alloy_cfg.content | b64decode)"
+          - "'stage.match' in (alloy_cfg.content | b64decode)"
+          - "'stage.json' in (alloy_cfg.content | b64decode)"
+          - "'stage.template' in (alloy_cfg.content | b64decode)"
+          - "'stage.drop' in (alloy_cfg.content | b64decode)"
+          - "'stage.labels' not in (alloy_cfg.content | b64decode)"
+          - "'forward_to    = [otelcol.receiver.loki.graylog.receiver]' in (alloy_cfg.content | b64decode)"
           - "'sys.env(\"GRAYLOG_OTLP_TOKEN\")' in (alloy_cfg.content | b64decode)"
           - "'sys.env(\"GRAYLOG_OTLP_ENDPOINT\")' in (alloy_cfg.content | b64decode)"
           - "'sys.env(\"GRAYLOG_OTLP_SERVER_NAME\")' in (alloy_cfg.content | b64decode)"
@@ -95,8 +109,16 @@
       ansible.builtin.command: alloy fmt /etc/alloy/config.alloy
       changed_when: false
 
-    # haproxy1's real shape: a journal source and no file sources. The template
-    # must drop the file blocks cleanly, and the result must still be valid Alloy.
+    - name: Validate the Alloy config component schema and references
+      ansible.builtin.command: alloy validate /etc/alloy/config.alloy
+      environment:
+        GRAYLOG_OTLP_ENDPOINT: "192.0.2.10:4317"
+        GRAYLOG_OTLP_SERVER_NAME: "graylog.example.test"
+        GRAYLOG_OTLP_TOKEN: "test-stub-token-value"
+      changed_when: false
+
+    # haproxy1's real shape: a journal source and no file/docker/drop blocks.
+    # The template must drop the unused blocks cleanly and remain valid Alloy.
     - name: Render a journal-only config
       ansible.builtin.template:
         src: "{{ graylog_templates_dir }}/config.alloy.j2"
@@ -104,6 +126,8 @@
         mode: "0644"
       vars:
         graylog_log_sources: []
+        graylog_docker_sources: []
+        graylog_traefik_access_drop: {}
         graylog_journal_sources:
           - name: haproxy
             unit: haproxy.service
@@ -114,12 +138,195 @@
       changed_when: false
       register: journal_only_fmt
 
-    - name: Assert the journal-only config has the journal block and no file blocks
+    - name: Assert the journal-only config has the journal block and no file/docker/drop blocks
       ansible.builtin.assert:
         that:
           - "'loki.source.journal \"haproxy\"' in journal_only_fmt.stdout"
           - "'loki.source.file' not in journal_only_fmt.stdout"
           - "'local.file_match' not in journal_only_fmt.stdout"
+          - "'discovery.docker' not in journal_only_fmt.stdout"
+          - "'loki.source.docker' not in journal_only_fmt.stdout"
+          - "'loki.process' not in journal_only_fmt.stdout"
+          - "'forward_to = [otelcol.receiver.loki.graylog.receiver]' in journal_only_fmt.stdout"
+
+    # rmon-vpn's real shape: Docker container sources + Traefik access log file
+    # + drop filter, with no journal sources.
+    - name: Render a docker-and-file config with drop filters
+      ansible.builtin.template:
+        src: "{{ graylog_templates_dir }}/config.alloy.j2"
+        dest: /tmp/config-docker-only.alloy
+        mode: "0644"
+      vars:
+        graylog_journal_sources: []
+        graylog_log_sources:
+          - name: traefik_access
+            path: /opt/pangolin/config/traefik/logs/access.log
+            service: pangolin-traefik-access
+        graylog_docker_sources:
+          - name: pangolin
+            container: pangolin
+            service: pangolin
+          - name: gerbil
+            container: gerbil
+            service: gerbil
+          - name: traefik
+            container: pangolin-traefik
+            service: pangolin-traefik
+        graylog_traefik_access_drop:
+          service: pangolin-traefik-access
+          ping_routers:
+            - ping@internal
+          health_routers:
+            - api-router@file
+            - next-router@file
+          health_paths:
+            - /ping
+            - /health
+            - /healthz
+            - /api/v1/health
+
+    - name: Validate the docker-and-file config syntax
+      ansible.builtin.command: alloy fmt /tmp/config-docker-only.alloy
+      changed_when: false
+      register: docker_cfg_fmt
+
+    - name: Validate the docker-and-file config component schema and references
+      ansible.builtin.command: alloy validate /tmp/config-docker-only.alloy
+      environment:
+        GRAYLOG_OTLP_ENDPOINT: "192.0.2.10:4317"
+        GRAYLOG_OTLP_SERVER_NAME: "graylog.example.test"
+        GRAYLOG_OTLP_TOKEN: "test-stub-token-value"
+      changed_when: false
+
+    - name: Assert the docker-and-file config renders expected blocks and no journal block
+      ansible.builtin.assert:
+        that:
+          - "'discovery.docker \"containers\"' in docker_cfg_fmt.stdout"
+          - "'loki.source.docker \"containers\"' in docker_cfg_fmt.stdout"
+          - "'loki.source.file \"logs\"' in docker_cfg_fmt.stdout"
+          - "'loki.process \"drop_noise\"' in docker_cfg_fmt.stdout"
+          - "'stage.match' in docker_cfg_fmt.stdout"
+          - "'stage.json' in docker_cfg_fmt.stdout"
+          - "'stage.template' in docker_cfg_fmt.stdout"
+          - "'stage.drop' in docker_cfg_fmt.stdout"
+          - "'stage.labels' not in docker_cfg_fmt.stdout"
+          - "'loki.source.journal' not in docker_cfg_fmt.stdout"
+          - "'forward_to = [loki.process.drop_noise.receiver]' in docker_cfg_fmt.stdout"
+          - "'otelcol.receiver.loki.graylog.receiver' in (docker_cfg_fmt.stdout.split('loki.source.docker \"containers\"')[1].split('loki.process')[0])"
+          - "'loki.process.drop_noise' not in (docker_cfg_fmt.stdout.split('loki.source.docker \"containers\"')[1].split('loki.process')[0])"
+
+    # Exercise the exact rendered loki.process "drop_noise" block via loki.echo
+    # against synthetic JSON/text records across two services.
+    - name: Render config for live synthetic drop-filter test
+      ansible.builtin.template:
+        src: "{{ graylog_templates_dir }}/config.alloy.j2"
+        dest: /tmp/config-drop-test-raw.alloy
+        mode: "0644"
+      vars:
+        graylog_journal_sources: []
+        graylog_docker_sources: []
+        graylog_log_sources:
+          - name: traefik_access
+            path: /tmp/synth-access.log
+            service: pangolin-traefik-access
+          - name: pangolin_app
+            path: /tmp/synth-app.log
+            service: pangolin
+        graylog_traefik_access_drop:
+          service: pangolin-traefik-access
+          ping_routers:
+            - ping@internal
+          health_routers:
+            - api-router@file
+            - next-router@file
+          health_paths:
+            - /ping
+            - /health
+            - /healthz
+            - /api/v1/health
+
+    - name: Rewrite OTLP sink to loki.echo for synthetic drop-filter test
+      ansible.builtin.shell: |
+        set -euo pipefail
+        python3 - <<'PY'
+        with open("/tmp/config-drop-test-raw.alloy") as f:
+            src = f.read()
+        marker = 'otelcol.receiver.loki "graylog"'
+        idx = src.index(marker)
+        out = src[:idx].replace("otelcol.receiver.loki.graylog.receiver", "loki.echo.out.receiver")
+        out += 'loki.echo "out" {}\n'
+        with open("/tmp/config-drop-test.alloy", "w") as f:
+            f.write(out)
+        PY
+      args:
+        executable: /bin/bash
+      changed_when: false
+
+    - name: Validate the synthetic drop-test config
+      ansible.builtin.command: alloy validate /tmp/config-drop-test.alloy
+      changed_when: false
+
+    - name: Run Alloy loki.echo against synthetic access-log and app-log records
+      ansible.builtin.shell: |
+        set -euo pipefail
+        rm -rf /tmp/alloy-drop-test /tmp/alloy-drop-test.log /tmp/synth-access.log /tmp/synth-app.log
+        : > /tmp/synth-access.log
+        : > /tmp/synth-app.log
+        alloy run --storage.path=/tmp/alloy-drop-test --server.http.listen-addr=127.0.0.1:12349 /tmp/config-drop-test.alloy > /tmp/alloy-drop-test.log 2>&1 &
+        pid=$!
+        trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+        for _ in $(seq 1 40); do
+          if curl -fsS http://127.0.0.1:12349/-/ready >/dev/null 2>&1; then
+            break
+          fi
+          sleep 0.25
+        done
+        sleep 1
+        cat <<'EOF' >> /tmp/synth-access.log
+        {"RequestPath":"/ping","RouterName":"ping@internal","DownstreamStatus":200,"ClientHost":"192.0.2.1","msg":"DROP_200_PING"}
+        { "RequestPath": "/api/v1/health", "DownstreamStatus": 204, "RouterName": "api-router@file", "msg": "DROP_204_HEALTH" }
+        {"DownstreamStatus":500,"RequestPath":"/api/v1/health","RouterName":"api-router@file","msg":"KEEP_500_HEALTH"}
+        {"DownstreamStatus":503,"RequestPath":"/ping","RouterName":"ping@internal","msg":"KEEP_503_PING"}
+        {"DownstreamStatus":200,"RequestPath":"/health","RouterName":"proxied-app@http","msg":"KEEP_200_PROXIED_HEALTH"}
+        {"DownstreamStatus":200,"RequestPath":"/api/v1/sites","RouterName":"api-router@file","msg":"KEEP_200_NON_HEALTH"}
+        plain non-json line KEEP_NON_JSON_ACCESS
+        EOF
+        cat <<'EOF' >> /tmp/synth-app.log
+        {"DownstreamStatus":200,"RequestPath":"/ping","RouterName":"ping@internal","msg":"KEEP_OTHER_SERVICE_PING"}
+        EOF
+        for _ in $(seq 1 32); do
+          ok=1
+          for m in KEEP_500_HEALTH KEEP_503_PING KEEP_200_PROXIED_HEALTH KEEP_200_NON_HEALTH KEEP_NON_JSON_ACCESS KEEP_OTHER_SERVICE_PING; do
+            grep -q "$m" /tmp/alloy-drop-test.log || ok=0
+          done
+          if [ "$ok" -eq 1 ]; then
+            break
+          fi
+          sleep 0.25
+        done
+        sleep 1
+        grep -E 'component_id=loki\.echo\.out|DROP_|KEEP_' /tmp/alloy-drop-test.log || true
+      args:
+        executable: /bin/bash
+      register: drop_test_out
+      changed_when: false
+
+    - name: Assert synthetic drop-filter behavior and zero label promotion
+      ansible.builtin.assert:
+        that:
+          - "'DROP_200_PING' not in drop_test_out.stdout"
+          - "'DROP_204_HEALTH' not in drop_test_out.stdout"
+          - "'KEEP_500_HEALTH' in drop_test_out.stdout"
+          - "'KEEP_503_PING' in drop_test_out.stdout"
+          - "'KEEP_200_PROXIED_HEALTH' in drop_test_out.stdout"
+          - "'KEEP_200_NON_HEALTH' in drop_test_out.stdout"
+          - "'KEEP_NON_JSON_ACCESS' in drop_test_out.stdout"
+          - "'KEEP_OTHER_SERVICE_PING' in drop_test_out.stdout"
+          - "'downstream_status=' not in drop_test_out.stdout"
+          - "'request_path=' not in drop_test_out.stdout"
+          - "'router_name=' not in drop_test_out.stdout"
+          - "'ClientHost=' not in drop_test_out.stdout"
+          - "'health_drop_key=' not in drop_test_out.stdout"
 
     - name: Check alloy service state
       ansible.builtin.systemd:
@@ -158,3 +365,170 @@
         - name: Assert preflight failed on the hostname check specifically
           ansible.builtin.assert:
             that: "'expected to run on' in ansible_failed_result.msg"
+
+# Prove externally granted docker membership is preserved when the per-host
+# revocation opt-in (graylog_revoke_docker_group) stays false (the default).
+- name: Verify externally granted docker group is preserved when revocation opt-in is false
+  hosts: all
+  become: true
+  gather_facts: true
+
+  vars:
+    graylog_templates_dir: "{{ playbook_dir }}/../../templates"
+    graylog_otlp_endpoint: "graylog.example.test:4317"
+    graylog_otlp_server_name: "graylog.example.test"
+    graylog_otlp_endpoint_override: "192.0.2.10:4317"
+    graylog_otlp_token: "test-stub-token-value"
+    graylog_log_sources:
+      - name: postfix
+        path: /var/log/mail.log
+        service: postfix
+    graylog_journal_sources: []
+    graylog_docker_sources: []
+    graylog_traefik_access_drop: {}
+
+  vars_files:
+    - ../../group_vars/graylog_clients.yml
+
+  pre_tasks:
+    - name: Self-match expected hostname for Molecule
+      ansible.builtin.set_fact:
+        graylog_expected_hostname: "{{ ansible_facts['hostname'] }}"
+
+  tasks:
+    - name: Run graylog tasks without opting into docker group revocation
+      ansible.builtin.import_tasks: ../../tasks/main.yml
+
+    - name: Assert revocation task was skipped and did not change state
+      ansible.builtin.assert:
+        that:
+          - graylog_docker_group_revoke_result is skipped
+          - not (graylog_docker_group_revoke_result.changed | default(false))
+
+    - name: Read alloy user's groups without revocation opt-in
+      ansible.builtin.command: id -nG alloy
+      register: alloy_groups_preserved
+      changed_when: false
+
+    - name: Assert docker group membership was preserved alongside adm
+      ansible.builtin.assert:
+        that:
+          - "'docker' in alloy_groups_preserved.stdout.split()"
+          - "'adm' in alloy_groups_preserved.stdout.split()"
+
+  handlers:
+    - name: Import handlers
+      ansible.builtin.import_tasks: ../../handlers/main.yml
+
+# Prove opting into graylog_revoke_docker_group revokes docker when
+# graylog_docker_sources is empty while keeping adm intact.
+- name: Verify docker group is revoked when opted in and Docker log sources are removed
+  hosts: all
+  become: true
+  gather_facts: true
+
+  vars:
+    graylog_templates_dir: "{{ playbook_dir }}/../../templates"
+    graylog_otlp_endpoint: "graylog.example.test:4317"
+    graylog_otlp_server_name: "graylog.example.test"
+    graylog_otlp_endpoint_override: "192.0.2.10:4317"
+    graylog_otlp_token: "test-stub-token-value"
+    graylog_log_sources:
+      - name: postfix
+        path: /var/log/mail.log
+        service: postfix
+    graylog_journal_sources: []
+    graylog_docker_sources: []
+    graylog_traefik_access_drop: {}
+
+  vars_files:
+    - ../../group_vars/graylog_clients.yml
+
+  pre_tasks:
+    # set_fact outranks vars_files (group_vars/graylog_clients.yml sets false).
+    - name: Self-match expected hostname and opt into docker group revocation
+      ansible.builtin.set_fact:
+        graylog_expected_hostname: "{{ ansible_facts['hostname'] }}"
+        graylog_revoke_docker_group: true
+
+  tasks:
+    - name: Run graylog tasks with docker group revocation opted in
+      ansible.builtin.import_tasks: ../../tasks/main.yml
+
+    - name: Flush handlers after group revocation
+      ansible.builtin.meta: flush_handlers
+
+    - name: Assert revocation task removed docker group membership
+      ansible.builtin.assert:
+        that:
+          - graylog_docker_group_revoke_result is changed
+
+    - name: Read alloy user's groups after revocation
+      ansible.builtin.command: id -nG alloy
+      register: alloy_groups_after_revoke
+      changed_when: false
+
+    - name: Assert docker was revoked while adm was kept
+      ansible.builtin.assert:
+        that:
+          - "'docker' not in alloy_groups_after_revoke.stdout.split()"
+          - "'adm' in alloy_groups_after_revoke.stdout.split()"
+
+  handlers:
+    - name: Import handlers
+      ansible.builtin.import_tasks: ../../handlers/main.yml
+
+# Prove re-running the revocation tasks with graylog_revoke_docker_group=true
+# is idempotent (skipped / changed=0) once docker is already removed.
+- name: Verify docker group revocation is idempotent (changed=0) on re-run
+  hosts: all
+  become: true
+  gather_facts: true
+
+  vars:
+    graylog_templates_dir: "{{ playbook_dir }}/../../templates"
+    graylog_otlp_endpoint: "graylog.example.test:4317"
+    graylog_otlp_server_name: "graylog.example.test"
+    graylog_otlp_endpoint_override: "192.0.2.10:4317"
+    graylog_otlp_token: "test-stub-token-value"
+    graylog_log_sources:
+      - name: postfix
+        path: /var/log/mail.log
+        service: postfix
+    graylog_journal_sources: []
+    graylog_docker_sources: []
+    graylog_traefik_access_drop: {}
+
+  vars_files:
+    - ../../group_vars/graylog_clients.yml
+
+  pre_tasks:
+    - name: Self-match expected hostname and keep docker group revocation opted in
+      ansible.builtin.set_fact:
+        graylog_expected_hostname: "{{ ansible_facts['hostname'] }}"
+        graylog_revoke_docker_group: true
+
+  tasks:
+    - name: Re-run graylog tasks with docker group revocation opted in
+      ansible.builtin.import_tasks: ../../tasks/main.yml
+
+    - name: Assert revocation task was skipped (changed=0) on re-run
+      ansible.builtin.assert:
+        that:
+          - graylog_docker_group_revoke_result is skipped
+          - not (graylog_docker_group_revoke_result.changed | default(false))
+
+    - name: Read alloy user's groups after idempotent re-run
+      ansible.builtin.command: id -nG alloy
+      register: alloy_groups_recheck
+      changed_when: false
+
+    - name: Assert docker stays absent and adm remains on re-run
+      ansible.builtin.assert:
+        that:
+          - "'docker' not in alloy_groups_recheck.stdout.split()"
+          - "'adm' in alloy_groups_recheck.stdout.split()"
+
+  handlers:
+    - name: Import handlers
+      ansible.builtin.import_tasks: ../../handlers/main.yml
