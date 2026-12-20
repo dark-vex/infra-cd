@@ -1,0 +1,170 @@
+---
+# Provisions the AWX objects that run the remaining operational Ansible roles
+# from AWX (CODE-170), complementing ansible/awx-zabbix-bootstrap/playbook.yml
+# (which stays untouched so Zabbix-only bootstrap and CODE-139 re-key runs are
+# unaffected):
+#   - credential type & credential `infra-cd-op-connect` (dedicated
+#     `op-token-awx` Connect token per CODE-22, injecting OP_CONNECT_HOST and
+#     OP_CONNECT_TOKEN);
+#   - credential `infra-cd-sops-ops` (separate AWX ops SOPS age key so Zabbix's
+#     TLS-PSK master and Super Admin API token stay isolated);
+#   - ten static-inventory inventories with SCM inventory sources reading
+#     `ansible/<role>/inventory.yml` (NO SOPS credential and NO `infra-cd-ee` on
+#     sync, so SOPS files are never decrypted into AWX's database);
+#   - twenty job templates (`<role>-check` and `<role>-apply` for each role);
+#   - the `Infrastructure operators` team with Execute on the 16 non-admin-only
+#     templates (`k3s-embedded-registry-*` and `teleport-server-*` receive no
+#     operators Execute grant).
+#
+# Prerequisite (run first):
+#   ansible/awx-zabbix-bootstrap/playbook.yml must already have created the
+#   organization `Monitoring`, project `infra-cd`, EE `infra-cd-ee`, credential
+#   type `infra-cd-sops`, Machine credential `awx-guest-ssh`, and notification
+#   template `Slack-Notifications`.
+#
+# Usage (from this directory, cwd matters for ansible.cfg):
+#   export SOPS_AGE_KEY_FILE=...   OP_CONNECT_HOST=...   OP_CONNECT_TOKEN=...
+#   ansible-playbook ops-playbook.yml -e @~/.sops-rekey/awx-ops-extra-vars.yml
+#
+# Required extra vars (no defaults, fail closed — pass via a mode-600 file,
+# matching playbook.yml's CODE-139 pattern):
+#   awx_ops_sops_age_key      Dedicated AWX ops age secret key
+#   awx_ops_op_connect_host   1Password Connect base URL (https:// or http://)
+#   awx_ops_op_connect_token  Dedicated op-token-awx Connect token
+#
+# Prerequisites BEFORE the first live run of each ops template:
+#   1. Create the dedicated `op-token-awx` Connect token (CODE-22) and verify
+#      AWX pods can reach OP_CONNECT_HOST.
+#   2. Generate the dedicated AWX ops age key, add its recipient to a new rule
+#      in `.sops.yaml`, and re-key the ops `host_vars/*.sops.yaml` files
+#      (keeping Zabbix's `tls-psk.sops.yaml` and `zabbix_server.sops.yaml`
+#      isolated under the existing Zabbix rule).
+#   3. Onboard `awx-ansible` onto each target host with
+#      `ansible/awx-guest-access` (workstation bootstrap, once per host).
+#   4. Migrate `ansible/graylog-cert-renewal/host_vars/graylog.sops.yaml` off
+#      its workstation Teleport SSH alias before running
+#      `graylog-cert-renewal-*` or `graylog-alerting-*` from AWX.
+#   5. Rotate stored credentials with `-e awx_ops_update_secrets=true`.
+#
+# No molecule/ scenario, deliberately: every task is a REST call against a live
+# AWX controller, so there is nothing a container can stand in for (same
+# justification as playbook.yml and ansible/awx-probe). Mocked-controller unit
+# tests in test_ops_bootstrap.py verify creation, idempotency, rendered
+# injectors, limit sentinels, and RBAC revocation/checks; also validated with
+# ansible-lint (production profile) and --syntax-check.
+- name: Provision AWX objects for operational Ansible roles
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  module_defaults:
+    group/awx.awx.controller:
+      controller_host: "{{ awx_controller_host }}"
+      controller_username: "{{ awx_controller_username }}"
+      controller_password: "{{ awx_controller_password }}"
+      validate_certs: "{{ awx_controller_validate_certs }}"
+
+  vars:
+    awx_ops_org: Monitoring
+    awx_ops_project: infra-cd
+    awx_ops_ee_name: infra-cd-ee
+    awx_ops_guest_user: awx-ansible
+    awx_ops_team: Infrastructure operators
+    awx_ops_revoked_teams:
+      - "{{ awx_ops_team }}"
+      - Monitoring operators
+    awx_controller_validate_certs: true
+    awx_ops_error_notification: Slack-Notifications
+    awx_ops_sops_credential: infra-cd-sops-ops
+    awx_ops_op_connect_credential: infra-cd-op-connect
+
+    # Existing AWX users only; empty by default so a first run grants no access
+    # by accident. RBAC is additive (see tasks/ops.yml).
+    awx_ops_operator_users: []
+    awx_ops_auditor_users: []
+    # Non-superuser usernames allowed effective Execute/Admin on admin-only
+    # templates (checked via /api/v2/job_templates/<id>/access_list/).
+    awx_ops_allowed_admin_users: []
+
+    # awx_controller_host comes from host_vars/localhost.sops.yaml (SOPS vars
+    # plugin), not looked up here.
+    awx_controller_username: admin
+    awx_controller_password: >-
+      {{ lookup('community.general.onepassword',
+                 'awx_admin',
+                 vault='k8s_secrets',
+                 field='admin_password_secret',
+                 connect_host=lookup('env', 'OP_CONNECT_HOST'),
+                 connect_token=lookup('env', 'OP_CONNECT_TOKEN')) | trim }}
+
+    # awx_ops_sops_age_key, awx_ops_op_connect_host and awx_ops_op_connect_token
+    # have NO defaults (fail-closed): supply them via a mode-600 extra-vars file.
+
+    # Operational roles managed by this playbook (20 templates: check + apply).
+    # `operators_execute: false` keeps break-glass/cluster-wide roles admin-only
+    # (no Execute grant created for `Infrastructure operators`).
+    awx_ops_playbooks:
+      - name: graylog
+        become: true
+        ask_limit: true
+        op_connect: true
+        operators_execute: true
+        timeout: 1800
+      - name: haproxy
+        become: true
+        ask_limit: false
+        op_connect: false
+        operators_execute: true
+        timeout: 1800
+      - name: llm-spam-milter
+        become: true
+        ask_limit: true
+        op_connect: true
+        operators_execute: true
+        timeout: 1800
+      - name: seaweedfs
+        become: true
+        ask_limit: true
+        op_connect: false
+        operators_execute: true
+        timeout: 1800
+      - name: netbird-peer
+        become: true
+        ask_limit: false
+        op_connect: true
+        operators_execute: true
+        timeout: 1800
+      - name: k3s-embedded-registry
+        become: true
+        ask_limit: true
+        op_connect: false
+        operators_execute: false
+        timeout: 3600
+      - name: teleport-client
+        become: true
+        ask_limit: true
+        op_connect: true
+        operators_execute: true
+        timeout: 1800
+      - name: graylog-cert-renewal
+        become: true
+        ask_limit: false
+        op_connect: true
+        operators_execute: true
+        timeout: 1800
+      - name: graylog-alerting
+        become: false
+        ask_limit: false
+        op_connect: true
+        operators_execute: true
+        timeout: 1800
+      - name: teleport-server
+        become: true
+        ask_limit: false
+        op_connect: true
+        operators_execute: false
+        timeout: 1800
+
+  tasks:
+    - name: Run awx-ops-bootstrap tasks
+      ansible.builtin.import_tasks: tasks/ops.yml
