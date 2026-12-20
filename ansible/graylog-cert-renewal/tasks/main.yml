@@ -112,6 +112,8 @@
     owner: root
     group: root
     mode: "0600"
+  no_log: true
+  diff: false
 
 - name: Deploy the post-renewal Graylog OTel-input REST push hook
   ansible.builtin.template:

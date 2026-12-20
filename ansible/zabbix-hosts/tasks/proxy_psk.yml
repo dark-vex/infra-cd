@@ -1,0 +1,120 @@
+---
+# Sets tls_accept (and, for mixed/psk, the PSK identity and key) on ONE active proxy record
+# through the JSON-RPC API. tls_psk and tls_psk_identity are write-only, so the decision to
+# write is tls_accept (or zabbix_hosts_proxy_psk_force). Every task that touches the key has
+# no_log and no diff; check mode prints the plan and writes nothing.
+- name: Log in to the Zabbix API for the proxy PSK (no token set)
+  ansible.builtin.uri:
+    url: "{{ zabbix_hosts_api_url }}"
+    method: POST
+    body_format: json
+    body:
+      jsonrpc: "2.0"
+      id: 1
+      method: user.login
+      params:
+        username: "{{ ansible_user }}"
+        password: "{{ ansible_httpapi_pass }}"
+    validate_certs: "{{ ansible_httpapi_validate_certs | default(true) }}"
+  delegate_to: localhost
+  register: zabbix_hosts_login
+  changed_when: false
+  check_mode: false
+  no_log: true
+  failed_when: zabbix_hosts_login.json.error is defined
+  when: ansible_zabbix_auth_key is not defined
+
+- name: Read the proxy record
+  ansible.builtin.uri:
+    url: "{{ zabbix_hosts_api_url }}"
+    method: POST
+    headers:
+      Authorization: "Bearer {{ ansible_zabbix_auth_key | default(zabbix_hosts_login.json.result) }}"
+    body_format: json
+    body:
+      jsonrpc: "2.0"
+      id: 1
+      method: proxy.get
+      params:
+        output: [proxyid, name, operating_mode, tls_accept]
+        filter:
+          name: ["{{ zabbix_hosts_proxy_psk_name }}"]
+    validate_certs: "{{ ansible_httpapi_validate_certs | default(true) }}"
+    follow_redirects: none
+  delegate_to: localhost
+  register: zabbix_hosts_proxy_psk_record
+  changed_when: false
+  check_mode: false
+  failed_when: zabbix_hosts_proxy_psk_record.json.error is defined
+  no_log: true
+
+- name: Refuse a proxy that is missing or not an active proxy
+  ansible.builtin.assert:
+    that:
+      - zabbix_hosts_proxy_psk_record.json.result | length == 1
+      - (zabbix_hosts_proxy_psk_record.json.result | first).operating_mode | string == '0'
+    fail_msg: >-
+      The proxy record is not in Zabbix, or is not an active proxy (a passive proxy takes its
+      PSK through tls_connect, which this task does not touch). Nothing was changed.
+    quiet: true
+
+- name: Work out what the record needs
+  ansible.builtin.set_fact:
+    zabbix_hosts_proxy_psk_id: "{{ (zabbix_hosts_proxy_psk_record.json.result | first).proxyid }}"
+    zabbix_hosts_proxy_psk_target: "{{ {'unencrypted': 1, 'psk': 2, 'mixed': 3}[zabbix_hosts_proxy_psk_mode] }}"
+    zabbix_hosts_proxy_psk_now: "{{ (zabbix_hosts_proxy_psk_record.json.result | first).tls_accept | string }}"
+    zabbix_hosts_proxy_psk_needs: >-
+      {{ ((zabbix_hosts_proxy_psk_record.json.result | first).tls_accept | string)
+         != ({'unencrypted': 1, 'psk': 2, 'mixed': 3}[zabbix_hosts_proxy_psk_mode] | string)
+         or (zabbix_hosts_proxy_psk_mode != 'unencrypted' and (zabbix_hosts_proxy_psk_force | string | lower) == 'true') }}
+  no_log: true
+
+- name: Say what happens to the proxy record
+  ansible.builtin.debug:
+    msg: >-
+      {{ zabbix_hosts_proxy_psk_name }}: tls_accept={{ zabbix_hosts_proxy_psk_now }} ->
+      {{ 'left alone' if not (zabbix_hosts_proxy_psk_needs | bool)
+         else (('would set' if ansible_check_mode else 'setting') ~ ' tls_accept=' ~ zabbix_hosts_proxy_psk_target
+               ~ (' and push the PSK identity and key' if zabbix_hosts_proxy_psk_mode != 'unencrypted' else '')) }}
+
+- name: Change the proxy record
+  ansible.builtin.uri:
+    url: "{{ zabbix_hosts_api_url }}"
+    method: POST
+    headers:
+      Authorization: "Bearer {{ ansible_zabbix_auth_key | default(zabbix_hosts_login.json.result) }}"
+    body_format: json
+    body:
+      jsonrpc: "2.0"
+      id: 1
+      method: proxy.update
+      params: >-
+        {{ {'proxyid': zabbix_hosts_proxy_psk_id, 'tls_accept': 1}
+           if zabbix_hosts_proxy_psk_mode == 'unencrypted'
+           else {'proxyid': zabbix_hosts_proxy_psk_id,
+                 'tls_accept': zabbix_hosts_proxy_psk_target | int,
+                 'tls_psk_identity': zabbix_hosts_proxy_psk_identity,
+                 'tls_psk': zabbix_hosts_proxy_psk_key} }}
+    validate_certs: "{{ ansible_httpapi_validate_certs | default(true) }}"
+    follow_redirects: none
+  delegate_to: localhost
+  register: zabbix_hosts_proxy_psk_update
+  changed_when: zabbix_hosts_proxy_psk_update.json.error is not defined
+  failed_when: zabbix_hosts_proxy_psk_update.json.error is defined
+  no_log: true
+  diff: false
+  when:
+    - zabbix_hosts_proxy_psk_needs | bool
+    - not ansible_check_mode
+
+- name: Remember whether the record changed
+  ansible.builtin.set_fact:
+    zabbix_hosts_proxy_psk_changed: "{{ zabbix_hosts_proxy_psk_needs | bool }}"
+
+- name: Say what to check before judging health
+  ansible.builtin.debug:
+    msg: >-
+      The server applies a proxy record change at its next configuration cache sync. Judge the
+      link only after it: the proxy's last access moves again and its log has no
+      `message is missing header`. Rollback: zabbix_hosts_proxy_psk_mode=unencrypted.
+  when: zabbix_hosts_proxy_psk_changed | bool

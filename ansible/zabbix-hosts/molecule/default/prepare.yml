@@ -40,3 +40,36 @@
           - {type: 2, main: 1, useip: 1, ip: 10.99.0.60, dns: "", port: "161",
              details: {version: 2, community: public}}
         state: present
+
+# The proxy the site-to-proxy mapping of converge.yml points at (CODE-124 Track B1): an
+# active proxy record, created through JSON-RPC like the role's own proxy lookups.
+- name: Seed a proxy record
+  hosts: zabbix_server
+  gather_facts: false
+  tasks:
+    - name: Log in to the throwaway Zabbix API
+      ansible.builtin.uri:
+        url: http://127.0.0.1:18080/api_jsonrpc.php
+        method: POST
+        body_format: json
+        body: {jsonrpc: "2.0", id: 1, method: user.login, params: {username: Admin, password: zabbix}}
+      delegate_to: localhost
+      register: seed_login
+      no_log: true
+
+    - name: Create the proxy record
+      ansible.builtin.uri:
+        url: http://127.0.0.1:18080/api_jsonrpc.php
+        method: POST
+        headers:
+          Authorization: "Bearer {{ seed_login.json.result }}"
+        body_format: json
+        body:
+          jsonrpc: "2.0"
+          id: 1
+          method: proxy.create
+          params: {name: test-proxy, operating_mode: 0}
+      delegate_to: localhost
+      register: seed_proxy
+      failed_when: seed_proxy.json.error is defined and 'already exists' not in (seed_proxy.json.error.data | default(''))
+      no_log: true

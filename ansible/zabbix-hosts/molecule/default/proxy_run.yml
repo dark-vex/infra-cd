@@ -1,0 +1,75 @@
+---
+# One run of the real tasks with the proxy-move variables of `run` (a dict, see verify.yml),
+# then the state of every host in run.watch read back from the API into px_by_host. With
+# run.refuse set the run must fail with that text in the message instead.
+- name: "Forget what an earlier run changed ({{ run.name }})"
+  ansible.builtin.set_fact:
+    zabbix_hosts_proxy_changed: []
+    zabbix_hosts_proxy_plan: []
+    zabbix_hosts_to_create: []
+
+- name: "Run the tasks ({{ run.name }})"
+  block:
+    - name: "Run the tasks (check mode when asked) ({{ run.name }})"
+      check_mode: "{{ run.check | default(false) }}"
+      block:
+        - name: "Run the Zabbix host tasks ({{ run.name }})"
+          ansible.builtin.include_tasks: ../../tasks/main.yml
+          vars:
+            zabbix_hosts_desired_override: "{{ run.desired | default(px_base_desired) }}"
+            zabbix_hosts_site_proxies: "{{ run.mapping | default({'ddlns_lgu': 'test-proxy'}) }}"
+            zabbix_hosts_proxy_enable: "{{ run.enable | default(true) }}"
+            zabbix_hosts_proxy_hosts: "{{ run.hosts | default([]) }}"
+            zabbix_hosts_proxy_target: "{{ run.target | default('proxy') }}"
+            zabbix_hosts_proxy_allow_offline: "{{ run.offline | default(false) }}"
+            zabbix_hosts_proxy_max_hosts: "{{ run.max | default(5) }}"
+            zabbix_hosts_proxy_cache_wait_seconds: 0
+            zabbix_hosts_new_psk: false
+            zabbix_hosts_renames: {}
+            zabbix_hosts_templates: [Linux by Zabbix agent]
+    - name: "Not reached when a refusal is expected ({{ run.name }})"
+      ansible.builtin.fail:
+        msg: "{{ run.name }}: the role did not refuse"
+      when: run.refuse is defined
+  rescue:
+    - name: "The run was meant to be refused, with a clean message ({{ run.name }})"
+      ansible.builtin.assert:
+        that:
+          - run.refuse is defined
+          - run.refuse in (ansible_failed_result | to_json)
+        quiet: true
+
+- name: "Log in to read the state back ({{ run.name }})"
+  ansible.builtin.uri:
+    url: "{{ zabbix_hosts_api_url }}"
+    method: POST
+    body_format: json
+    body: {jsonrpc: "2.0", id: 1, method: user.login, params: {username: "{{ ansible_user }}", password: "{{ ansible_httpapi_pass }}"}}
+  register: px_login
+  no_log: true
+  changed_when: false
+
+- name: "Read the watched hosts ({{ run.name }})"
+  ansible.builtin.uri:
+    url: "{{ zabbix_hosts_api_url }}"
+    method: POST
+    headers:
+      Authorization: "Bearer {{ px_login.json.result }}"
+    body_format: json
+    body:
+      jsonrpc: "2.0"
+      id: 1
+      method: host.get
+      params:
+        output: [host, monitored_by, proxyid, status, tls_connect]
+        selectTags: [tag, value]
+        selectParentTemplates: [host]
+        filter: {host: "{{ run.watch | default([]) }}"}
+  register: px_state
+  no_log: true
+  changed_when: false
+
+- name: "Index the state by host ({{ run.name }})"
+  ansible.builtin.set_fact:
+    px_by_host: >-
+      {{ dict(px_state.json.result | map(attribute='host') | zip(px_state.json.result)) }}

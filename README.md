@@ -101,3 +101,21 @@ export PANGOLIN_OPENAPI_FILE="/path/to/pangolin-integration-api.json"
 Replace the placeholder `op://` paths above with your actual 1Password vault/item names — real paths aren't committed here since internal identifiers are treated as sensitive per this repo's conventions. `mcp-grafana` must be installed and on `PATH`; the NetBox MCP server runs via `uvx netbox-mcp-server` (no separate install needed beyond `uv`). The `proxmox-gozzi`/`proxmox-hpelvisor`/`proxmox-rabbit` servers run via `docker compose -f "$PROXMOX_MCP_CONFIG_DIR/docker-compose.yml"` — set `PROXMOX_MCP_CONFIG_DIR` to wherever you keep that compose file and its Proxmox API credentials locally (not committed here, machine-specific).
 
 The two `pangolin-*` servers (Pangolin Cloud and the self-hosted instance) run [`mcp-pangolin`](https://github.com/FGRibreau/mcp-pangolin) in **read-only mode** (`PANGOLIN_READ_ONLY=true`; only GET calls are exposed, enforced both when listing tools and at call time) and give state only (sites, resources, targets, Newt/site status), not proxy or request logs. There is no release binary, so build it once from the pinned, reviewed commit and put it on `PATH`: `cargo install --git https://github.com/FGRibreau/mcp-pangolin --rev b7aa4adedb0602f556ee985c24d302e923701571 mcp-pangolin`. It needs the Integration API's OpenAPI JSON (`PANGOLIN_OPENAPI_FILE`, kept outside the repo; the spec version should match the instance) and one API key per instance: create them read-only where Pangolin allows scoping, store them in 1Password, never commit them. Bump the pinned commit only after re-reading the diff (the server holds an API key).
+
+## AWX Playbook Execution Setup
+
+Live Ansible playbook runs default to **AWX** via `scripts/awx-run.py` (REST API launch with a scoped OAuth2 Personal Access Token — check mode first, then apply with `--check-job <check-job-id> --confirm-apply`). Local `ansible-playbook` is only for Molecule testing (mandatory), linting, syntax checks, and the documented exceptions in `ansible/CLAUDE.md`. Export the controller URL and token from 1Password before launching jobs (replace placeholders with your actual vault/item names):
+
+```sh
+export AWX_URL="$(op read 'op://<vault>/<awx-item>/url')"
+export AWX_TOKEN="$(op read 'op://<vault>/<awx-item>/token')"
+
+scripts/awx-run.py list
+scripts/awx-run.py inspect <template>-check
+scripts/awx-run.py launch <template>-check [--limit <host>] [--survey key=value]
+scripts/awx-run.py launch <template>-apply --check-job <check-job-id> --confirm-apply [--limit <host>] [--survey key=value]
+```
+
+Optional environment variables: `AWX_ORG` (organization filter/disambiguator), `AWX_CA_BUNDLE` (custom CA bundle; TLS verification is always enabled), `AWX_POLL_INTERVAL` (default `3.0` seconds), and `AWX_TIMEOUT` (default `1800` seconds). `scripts/awx-run.py` validates template pairing and historical check-job fields (including normalized optional-null survey values) before apply, always requires an explicit `--limit` when `ask_limit_on_launch` is true, refuses password-type survey values on CLI arguments, and sanitizes `AWX_URL`/`AWX_TOKEN` before truncating errors as well as from output and tracebacks (playbooks must still set `no_log: true` and `diff: false` on secret-bearing tasks). Never commit URLs, tokens, or decrypted inventory.
+
+Known limitations (check-to-apply revision race and direct AWX launch bypass, effective/inherited RBAC and additive membership reconciliation, and playbook-side `--limit` validation for ops roles) are documented in `ansible/CLAUDE.md` and tracked in follow-up ticket `CODE-171`.
