@@ -89,3 +89,13 @@ zabbix_hosts_tls_cache_wait_seconds: 60
 # Where the shared secret and derivation live (the zabbix-agent role owns them).
 zabbix_hosts_tls_master_file: "{{ playbook_dir }}/../zabbix-agent/secrets/tls-psk.sops.yaml"
 zabbix_hosts_tls_derivation_file: "{{ playbook_dir }}/../zabbix-agent/vars/tls_derivation.yml"
+
+# --- Proxy assignment for NEW hosts (CODE-124 step 2, Track B1) ------------------------
+# NetBox site slug (the part after "sites_") -> NAME of the Zabbix proxy record that
+# monitors the hosts the run creates at that site, e.g. {site-slug: proxy-record-name}.
+# Empty (the default) means every new host is monitored by the server, exactly as before:
+# the create task then passes neither monitored_by nor proxy. Every proxy that a host to be
+# created needs must already exist in Zabbix; the run checks that before it writes anything
+# and refuses otherwise. This only decides where a NEW record is monitored from: an existing
+# host is never moved by a routine run.
+zabbix_hosts_site_proxies: {}
