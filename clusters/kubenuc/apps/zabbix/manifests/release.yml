@@ -61,6 +61,33 @@ spec:
       ZBX_VMWARECACHESIZE: 128M
       # Chart default is 4 (debug); 3 logs warnings and above
       ZBX_DEBUGLEVEL: 3
+      # Proxy -> server link uses TLS-PSK. The identity/key come from the
+      # zabbix-proxy-psk Secret (OnePasswordItem, secrets/); the proxy record on
+      # the server holds the same pair. 0444 because the chart exposes no
+      # fsGroup and the image runs as a non-root uid; the volume is a pod-local
+      # tmpfs.
+      extraEnv:
+        - name: ZBX_TLSCONNECT
+          value: psk
+        - name: ZBX_TLSPSKIDENTITY
+          valueFrom:
+            secretKeyRef:
+              name: zabbix-proxy-psk
+              key: identity
+        - name: ZBX_TLSPSKFILE
+          value: key
+      extraVolumes:
+        - name: psk
+          secret:
+            secretName: zabbix-proxy-psk
+            defaultMode: 0444
+            items:
+              - key: key
+                path: key
+      extraVolumeMounts:
+        - name: psk
+          mountPath: /var/lib/zabbix/enc
+          readOnly: true
       service:
         type: ClusterIP
         port: 10051
