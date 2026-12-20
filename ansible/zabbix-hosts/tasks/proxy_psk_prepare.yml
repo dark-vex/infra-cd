@@ -1,0 +1,28 @@
+---
+# PSK of a proxy record (CODE-124 step 2, Track B2). Included from main.yml only when
+# zabbix_hosts_proxy_psk_enable is true, before the first write. The asserts read booleans
+# computed under no_log, so a refusal explains itself without printing the identity or the key.
+- name: Check the shape of the proxy PSK inputs
+  ansible.builtin.set_fact:
+    zabbix_hosts_proxy_psk_name_ok: "{{ zabbix_hosts_proxy_psk_name is string and zabbix_hosts_proxy_psk_name is match('^[0-9A-Za-z_.-]+\\Z') }}"
+    zabbix_hosts_proxy_psk_mode_ok: "{{ zabbix_hosts_proxy_psk_mode in ['mixed', 'psk', 'unencrypted'] }}"
+    zabbix_hosts_proxy_psk_force_ok: "{{ (zabbix_hosts_proxy_psk_force | string | lower) in ['true', 'false'] }}"
+    zabbix_hosts_proxy_psk_identity_ok: "{{ zabbix_hosts_proxy_psk_mode == 'unencrypted' or (zabbix_hosts_proxy_psk_identity is string and zabbix_hosts_proxy_psk_identity is match('^[0-9A-Za-z_.:-]{1,128}\\Z')) }}"
+    zabbix_hosts_proxy_psk_key_ok: "{{ zabbix_hosts_proxy_psk_mode == 'unencrypted' or (zabbix_hosts_proxy_psk_key is string and zabbix_hosts_proxy_psk_key is match('^[0-9A-Fa-f]{32,512}\\Z')) }}"
+  no_log: true
+
+- name: Refuse unsafe proxy PSK inputs
+  ansible.builtin.assert:
+    that:
+      - zabbix_hosts_proxy_psk_name_ok | bool
+      - zabbix_hosts_proxy_psk_mode_ok | bool
+      - zabbix_hosts_proxy_psk_force_ok | bool
+      - zabbix_hosts_proxy_psk_identity_ok | bool
+      - zabbix_hosts_proxy_psk_key_ok | bool
+    fail_msg: >-
+      zabbix_hosts_proxy_psk_name must be one proxy record name (letters, digits, underscore,
+      dot, hyphen), zabbix_hosts_proxy_psk_mode mixed, psk or unencrypted,
+      zabbix_hosts_proxy_psk_force true or false, and for mixed/psk the environment must carry
+      ZBX_PROXY_PSK_IDENTITY (1-128 of letters, digits, underscore, dot, colon, hyphen) and
+      ZBX_PROXY_PSK_KEY (32-512 hex characters). Nothing was changed.
+    quiet: true

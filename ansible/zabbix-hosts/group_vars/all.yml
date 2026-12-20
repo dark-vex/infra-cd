@@ -118,3 +118,24 @@ zabbix_hosts_proxy_allow_offline: false
 # The server applies a host change at its next configuration cache sync: judge health only
 # after this pause (rolling back takes one as well).
 zabbix_hosts_proxy_cache_wait_seconds: 60
+
+# --- PSK of a proxy RECORD (CODE-124 step 2, Track B2) ----------------------------------
+# Off by default and workstation-only. Sets tls_accept and the PSK identity/key on ONE proxy
+# record per run, the server side of the proxy-to-server link (the proxy side is its own
+# deployment, e.g. the OnePasswordItem Secret of the kubenuc proxy). Both values are read from the
+# controller's environment, so they never go into argv, git or SOPS:
+#   op run --env-file=... -- ansible-playbook playbook.yml \
+#     -e zabbix_hosts_proxy_psk_enable=true -e zabbix_hosts_proxy_psk_name=<proxy record name>
+# with ZBX_PROXY_PSK_IDENTITY and ZBX_PROXY_PSK_KEY (hex, 32-512 characters) exported.
+# mode: mixed (tls_accept=3, plaintext and PSK, the staging step), psk (2, PSK only) or
+# unencrypted (1, rollback; the key is not touched). tls_psk and tls_psk_identity are WRITE-ONLY
+# in the API, so "already done" is only tls_accept; zabbix_hosts_proxy_psk_force re-pushes the
+# key (a rotation or a repair). ORDER MATTERS: change the proxy side first or in the same step
+# as the record, or the link drops (the proxy then logs `message is missing header`).
+# An active proxy only; a --check run prints the plan and writes nothing.
+zabbix_hosts_proxy_psk_enable: false
+zabbix_hosts_proxy_psk_name: ""
+zabbix_hosts_proxy_psk_mode: mixed
+zabbix_hosts_proxy_psk_force: false
+zabbix_hosts_proxy_psk_identity: "{{ lookup('env', 'ZBX_PROXY_PSK_IDENTITY') }}"
+zabbix_hosts_proxy_psk_key: "{{ lookup('env', 'ZBX_PROXY_PSK_KEY') }}"

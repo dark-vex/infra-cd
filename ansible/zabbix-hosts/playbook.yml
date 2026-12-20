@@ -32,6 +32,9 @@
 # NEW hosts at a mapped site monitored by that site's proxy. Moving EXISTING hosts is a separate,
 # workstation-only step: -e zabbix_hosts_proxy_enable=true -e '{"zabbix_hosts_proxy_hosts": [...]}'
 # (see tasks/proxy.yml; run --check first; rollback with -e zabbix_hosts_proxy_target=server).
+# The PSK of one proxy record is another workstation-only step (tasks/proxy_psk.yml): -e
+# zabbix_hosts_proxy_psk_enable=true -e zabbix_hosts_proxy_psk_name=<record> with
+# ZBX_PROXY_PSK_IDENTITY and ZBX_PROXY_PSK_KEY in the environment; mode mixed, then psk.
 - name: Manage the Zabbix hosts from NetBox
   hosts: zabbix_server
   gather_facts: false
