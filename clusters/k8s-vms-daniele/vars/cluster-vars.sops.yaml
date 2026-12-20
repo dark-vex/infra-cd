@@ -30,6 +30,7 @@ stringData:
     SELFHOSTED_PROM_URL: ENC[AES256_GCM,data:feu2GfgH3tkulpjRaxli714ug/CQymhl9aXqFXbLvIkIftXfajxKjE61Tw==,iv:5ELG65hsXvMxg4Po+cVdFpMeelsEBo8qwlf216fb51E=,tag:tvlV5SPrWgH0Cp/7RLpGEw==,type:str]
     SELFHOSTED_LOKI_URL: ENC[AES256_GCM,data:J7aVzDoASzOLS+77VxLsbcjFlJX0xs3Wm3SxzYHybxc2veshfV6AJqUL9daZfrI=,iv:Af7ULKoRq2g/7nqpEEyaFrXnR6lfBDEoW4g/BNsq0p0=,tag:SwY1BTbHgsA6kf0IU/+25Q==,type:str]
     GRAYLOG_OTLP_HOST: ENC[AES256_GCM,data:UzJLXe2AzCV99klb2gyDvns=,iv:0F7uzhj3vZ642xJ2J7sejYslrYN+9/1h4V/UUxBMWGA=,tag:3YcKyPDxbBpwhGRnJvI1ww==,type:str]
+    HARBOR_HOST: ENC[AES256_GCM,data:M5DYrVuOzbvZtUDCUoVTcQ==,iv:e90fOF8I7nf6SgUvapkgwOD5shW5AJYBrWFJR0oy/DE=,tag:VN+UdxLSVDaiuYmHIS8cmw==,type:str]
 sops:
     age:
         - enc: |
@@ -42,6 +43,6 @@ sops:
             -----END AGE ENCRYPTED FILE-----
           recipient: age1tr9d2uad8s3dfk06mvjjk7k8ed5er7mf6xg6w2mc8344y7nyld5s8tary2
     encrypted_regex: ^(data|stringData)$
-    lastmodified: "2026-12-19T22:13:05Z"
-    mac: ENC[AES256_GCM,data:ZZNmlwhfqdqzG3bTcj9VR6yGRTDBNum/ODrbQ8by9fSaHXipUB+0XeJ9ZH4lqVQnUoBZdtBNSkhyASMy3zktCHpd53gHH9J/mYyokC6IGzweAmInBUSynRKuxWdPMuuXnTLs4OPgpZhEZEG/30cibLHbw1ulbFG3J+Vog0fZNcQ=,iv:kPeeQxPgYc/f3zF/24lS+Als/9fujvK0t8/1FYaPPC0=,tag:ZvcER1sVK7PD7v4hrr4/YA==,type:str]
+    lastmodified: "2026-12-20T18:20:45Z"
+    mac: ENC[AES256_GCM,data:gpmLgWIi9hpybokbkj0hIYE4GU8YKh+XhLS0m4PbDpWQqklUW2NEap5LlDWu3muLZvQt4z80xdm4CEKXG4EfQH+oT4F3Vk6zpO7ddeBZrOMnH1J8vQRPtT5ezwgNxX7RKWPIs9nBZlc3Ps5KH+619qcjMhIzAHlX41LJ8e/sdqY=,iv:TyyaWaC9hpK2gLLmv2YXTdGW6VN1+vzll805vs410KA=,tag:7dSW14goquPM8l7Lq1fZyg==,type:str]
     version: 3.13.3
