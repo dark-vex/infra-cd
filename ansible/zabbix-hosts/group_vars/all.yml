@@ -99,3 +99,22 @@ zabbix_hosts_tls_derivation_file: "{{ playbook_dir }}/../zabbix-agent/vars/tls_d
 # and refuses otherwise. This only decides where a NEW record is monitored from: an existing
 # host is never moved by a routine run.
 zabbix_hosts_site_proxies: {}
+
+# --- Moving EXISTING hosts to or from a proxy (CODE-124 step 2, Track B3) ---------------
+# Off by default and workstation-only (no AWX template sets it): a routine or unattended run
+# never moves an existing host. Needs an EXACT list of host names, at most
+# zabbix_hosts_proxy_max_hosts of them, every one a NetBox-derived host:
+#   -e zabbix_hosts_proxy_enable=true -e '{"zabbix_hosts_proxy_hosts": ["vm-a", "vm-b"]}'
+# Where a host goes is zabbix_hosts_site_proxies (above): target `proxy` (default) sets
+# monitored_by=proxy with the proxy mapped to the host's site, refusing a site with no mapping
+# and, unless zabbix_hosts_proxy_allow_offline is true, a proxy that is not online. Target
+# `server` is the rollback: monitored_by=server. Only monitored_by and proxyid are written,
+# nothing else of the record. A --check run prints the plan and writes nothing.
+zabbix_hosts_proxy_enable: false
+zabbix_hosts_proxy_hosts: []
+zabbix_hosts_proxy_max_hosts: 5
+zabbix_hosts_proxy_target: proxy
+zabbix_hosts_proxy_allow_offline: false
+# The server applies a host change at its next configuration cache sync: judge health only
+# after this pause (rolling back takes one as well).
+zabbix_hosts_proxy_cache_wait_seconds: 60

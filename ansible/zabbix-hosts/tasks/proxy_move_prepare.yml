@@ -1,0 +1,40 @@
+---
+# Moving existing hosts to or from a proxy (CODE-124 step 2, Track B3). Included from
+# main.yml only when zabbix_hosts_proxy_enable is true, before the first write of the run:
+# refuses an unsafe selection so a typo or an oversized list changes nothing.
+- name: Refuse an unsafe proxy-move selection
+  ansible.builtin.assert:
+    that:
+      - zabbix_hosts_proxy_hosts is sequence
+      - zabbix_hosts_proxy_hosts is not string
+      - zabbix_hosts_proxy_hosts | length > 0
+      - zabbix_hosts_proxy_hosts | length <= (zabbix_hosts_proxy_max_hosts | int)
+      - zabbix_hosts_proxy_hosts | unique | length == zabbix_hosts_proxy_hosts | length
+      - zabbix_hosts_proxy_hosts | difference(zabbix_hosts_desired | map(attribute='name') | list) | length == 0
+      - zabbix_hosts_proxy_target in ['proxy', 'server']
+      - (zabbix_hosts_proxy_allow_offline | string | lower) in ['true', 'false']
+    fail_msg: >-
+      zabbix_hosts_proxy_enable needs zabbix_hosts_proxy_hosts: an exact, duplicate-free list
+      of 1 to {{ zabbix_hosts_proxy_max_hosts }} host names, every one a NetBox-derived
+      monitored host (unmatched here: {{ zabbix_hosts_proxy_hosts | default([]) | difference(zabbix_hosts_desired | map(attribute='name') | list) }}),
+      zabbix_hosts_proxy_target must be proxy or server, and
+      zabbix_hosts_proxy_allow_offline must be true or false. Nothing was changed.
+    quiet: true
+
+# Moving TO a proxy needs the proxy of the host's site: a site with no entry in
+# zabbix_hosts_site_proxies is refused (an unnamed site is never mapped).
+- name: Refuse a selected host whose site has no proxy mapping
+  ansible.builtin.assert:
+    that: >-
+      zabbix_hosts_desired
+      | selectattr('name', 'in', zabbix_hosts_proxy_hosts)
+      | map(attribute='site') | unique | list
+      | difference(zabbix_hosts_site_proxies.keys() | list)
+      | length == 0
+    fail_msg: >-
+      A selected host is at a site with no entry in zabbix_hosts_site_proxies (sites without
+      a mapping: {{ zabbix_hosts_desired | selectattr('name', 'in', zabbix_hosts_proxy_hosts)
+      | map(attribute='site') | unique | list | difference(zabbix_hosts_site_proxies.keys() | list) }}).
+      Nothing was changed.
+    quiet: true
+  when: zabbix_hosts_proxy_target == 'proxy'

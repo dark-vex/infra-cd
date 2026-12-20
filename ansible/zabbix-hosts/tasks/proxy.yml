@@ -1,0 +1,214 @@
+---
+# Moves the selected EXISTING host records to the proxy mapped to their site
+# (zabbix_hosts_proxy_target: proxy), or back to the server (server), through the JSON-RPC
+# API: community.zabbix's zabbix_host with force:false skips an existing host and with
+# force:true replaces more than this role means to touch. host.update here carries only
+# hostid, monitored_by and (for a proxy) proxyid. "Already there" is read from the record
+# (monitored_by, proxyid), so a second run changes nothing. The whole plan is worked out and
+# checked (proxy known, online) before the first host.update; check mode prints it and
+# writes nothing.
+- name: Forget what an earlier run planned
+  ansible.builtin.set_fact:
+    zabbix_hosts_proxy_plan: []
+    zabbix_hosts_proxy_changed: []
+
+- name: Log in to the Zabbix API for the proxy move (no token set)
+  ansible.builtin.uri:
+    url: "{{ zabbix_hosts_api_url }}"
+    method: POST
+    body_format: json
+    body:
+      jsonrpc: "2.0"
+      id: 1
+      method: user.login
+      params:
+        username: "{{ ansible_user }}"
+        password: "{{ ansible_httpapi_pass }}"
+    validate_certs: "{{ ansible_httpapi_validate_certs | default(true) }}"
+  delegate_to: localhost
+  register: zabbix_hosts_login
+  changed_when: false
+  check_mode: false
+  no_log: true
+  failed_when: zabbix_hosts_login.json.error is defined
+  when: ansible_zabbix_auth_key is not defined
+
+- name: Read the selected host records
+  ansible.builtin.uri:
+    url: "{{ zabbix_hosts_api_url }}"
+    method: POST
+    headers:
+      Authorization: "Bearer {{ ansible_zabbix_auth_key | default(zabbix_hosts_login.json.result) }}"
+    body_format: json
+    body:
+      jsonrpc: "2.0"
+      id: 1
+      method: host.get
+      params:
+        output: [hostid, host, monitored_by, proxyid]
+        filter:
+          host: "{{ zabbix_hosts_proxy_hosts }}"
+    validate_certs: "{{ ansible_httpapi_validate_certs | default(true) }}"
+    follow_redirects: none
+  delegate_to: localhost
+  register: zabbix_hosts_proxy_host_records
+  changed_when: false
+  check_mode: false
+  failed_when: zabbix_hosts_proxy_host_records.json.error is defined
+  no_log: true
+
+# A selected host is either in Zabbix already or created by this very run (in check mode it
+# is only planned): anything else matches nothing and is refused.
+- name: Refuse a selected host that is neither in Zabbix nor being created
+  ansible.builtin.assert:
+    that: >-
+      zabbix_hosts_proxy_hosts
+      | difference(zabbix_hosts_proxy_host_records.json.result | map(attribute='host') | list)
+      | difference(zabbix_hosts_to_create | default([]) | map(attribute='name') | list)
+      | length == 0
+    fail_msg: >-
+      Selected host(s) with no Zabbix record and not being created by this run: nothing was
+      changed (check the exact names in zabbix_hosts_proxy_hosts).
+    quiet: true
+
+- name: Read the proxy records of the selected hosts' sites
+  ansible.builtin.uri:
+    url: "{{ zabbix_hosts_api_url }}"
+    method: POST
+    headers:
+      Authorization: "Bearer {{ ansible_zabbix_auth_key | default(zabbix_hosts_login.json.result) }}"
+    body_format: json
+    body:
+      jsonrpc: "2.0"
+      id: 1
+      method: proxy.get
+      params:
+        output: extend
+        filter:
+          name: "{{ zabbix_hosts_proxy_names }}"
+    validate_certs: "{{ ansible_httpapi_validate_certs | default(true) }}"
+    follow_redirects: none
+  delegate_to: localhost
+  register: zabbix_hosts_proxy_records_target
+  changed_when: false
+  check_mode: false
+  failed_when: zabbix_hosts_proxy_records_target.json.error is defined
+  no_log: true
+  vars:
+    zabbix_hosts_proxy_names: >-
+      {{ zabbix_hosts_desired
+         | selectattr('name', 'in', zabbix_hosts_proxy_hosts)
+         | map(attribute='site') | unique
+         | map('extract', zabbix_hosts_site_proxies) | unique | list }}
+  when: zabbix_hosts_proxy_target == 'proxy'
+
+- name: Work out what each selected host needs
+  ansible.builtin.set_fact:
+    zabbix_hosts_proxy_plan: >-
+      {{ zabbix_hosts_proxy_plan + [{
+           'hostid': zabbix_proxy_rec.hostid,
+           'host': zabbix_proxy_rec.host,
+           'now': ('proxy ' ~ zabbix_proxy_rec.proxyid) if (zabbix_proxy_rec.monitored_by | string) == '1'
+                  else ('proxy group' if (zabbix_proxy_rec.monitored_by | string) == '2' else 'server'),
+           'target_proxy': zabbix_proxy_target.name | default(''),
+           'proxyid': zabbix_proxy_target.proxyid | default(''),
+           'needs': ((zabbix_proxy_rec.monitored_by | string) != '1'
+                     or (zabbix_proxy_rec.proxyid | string) != (zabbix_proxy_target.proxyid | string))
+                    if zabbix_hosts_proxy_target == 'proxy'
+                    else ((zabbix_proxy_rec.monitored_by | string) != '0'),
+           'online': (zabbix_proxy_target.state | default('') | string) == '2'
+                     if zabbix_hosts_proxy_target == 'proxy' else true
+         }] }}
+  loop: "{{ zabbix_hosts_proxy_host_records.json.result }}"
+  loop_control:
+    loop_var: zabbix_proxy_rec
+    label: "{{ zabbix_proxy_rec.host }}"
+  vars:
+    zabbix_proxy_site: "{{ (zabbix_hosts_desired | selectattr('name', 'equalto', zabbix_proxy_rec.host) | first).site }}"
+    zabbix_proxy_target: >-
+      {{ (zabbix_hosts_proxy_records_target.json.result
+          | selectattr('name', 'equalto', zabbix_hosts_site_proxies.get(zabbix_proxy_site, ''))
+          | list | first | default({}))
+         if zabbix_hosts_proxy_target == 'proxy' else {} }}
+
+- name: Refuse a host whose proxy is not in Zabbix
+  ansible.builtin.assert:
+    that: >-
+      zabbix_hosts_proxy_target != 'proxy'
+      or (zabbix_hosts_proxy_plan | selectattr('proxyid', 'equalto', '') | list | length == 0)
+    fail_msg: >-
+      A proxy mapped in zabbix_hosts_site_proxies is not in Zabbix (check the spelling, or
+      create the proxy record first). Nothing was changed.
+    quiet: true
+
+- name: Say what happens to each host
+  ansible.builtin.debug:
+    msg: >-
+      {{ item.host }}: monitored by {{ item.now }} ->
+      {{ ('left alone' if not item.needs
+          else (('would move' if ansible_check_mode else 'moving') ~ ' to '
+                ~ (('proxy ' ~ item.target_proxy) if zabbix_hosts_proxy_target == 'proxy' else 'the server'))) }}
+  loop: "{{ zabbix_hosts_proxy_plan }}"
+  loop_control:
+    label: "{{ item.host }}"
+
+# A proxy that is not online would leave the moved host without data until it comes back.
+- name: Refuse to move a host to a proxy that is not online
+  ansible.builtin.assert:
+    that: >-
+      (zabbix_hosts_proxy_allow_offline | string | lower) == 'true'
+      or (zabbix_hosts_proxy_plan | selectattr('needs') | rejectattr('online') | list | length == 0)
+    fail_msg: >-
+      The proxy of {{ zabbix_hosts_proxy_plan | selectattr('needs') | rejectattr('online') | map(attribute='host') | list }}
+      is not online, so those hosts would get no data. Bring the proxy up, or set
+      zabbix_hosts_proxy_allow_offline=true to move anyway. Nothing was changed.
+    quiet: true
+
+- name: Move the host records
+  ansible.builtin.uri:
+    url: "{{ zabbix_hosts_api_url }}"
+    method: POST
+    headers:
+      Authorization: "Bearer {{ ansible_zabbix_auth_key | default(zabbix_hosts_login.json.result) }}"
+    body_format: json
+    body:
+      jsonrpc: "2.0"
+      id: 1
+      method: host.update
+      params: >-
+        {{ {'hostid': item.hostid, 'monitored_by': 1, 'proxyid': item.proxyid}
+           if zabbix_hosts_proxy_target == 'proxy'
+           else {'hostid': item.hostid, 'monitored_by': 0} }}
+    validate_certs: "{{ ansible_httpapi_validate_certs | default(true) }}"
+    follow_redirects: none
+  delegate_to: localhost
+  register: zabbix_hosts_proxy_update
+  changed_when: zabbix_hosts_proxy_update.json.error is not defined
+  failed_when: zabbix_hosts_proxy_update.json.error is defined
+  loop: "{{ zabbix_hosts_proxy_plan | selectattr('needs') | list }}"
+  loop_control:
+    label: "{{ item.host }}"
+  no_log: true
+  when: not ansible_check_mode
+
+- name: Remember which hosts changed
+  ansible.builtin.set_fact:
+    zabbix_hosts_proxy_changed: "{{ zabbix_hosts_proxy_plan | selectattr('needs') | map(attribute='host') | list }}"
+
+- name: Wait for the server's configuration cache to pick the change up
+  ansible.builtin.pause:
+    seconds: "{{ zabbix_hosts_proxy_cache_wait_seconds | int }}"
+    prompt: ""
+  when:
+    - not ansible_check_mode
+    - zabbix_hosts_proxy_changed | length > 0
+    - zabbix_hosts_proxy_cache_wait_seconds | int > 0
+
+- name: Say what to check before judging health
+  ansible.builtin.debug:
+    msg: >-
+      {{ zabbix_hosts_proxy_changed | length }} host record(s)
+      {{ 'would be ' if ansible_check_mode else '' }}moved. The server applies a change at its next
+      configuration cache sync (rolling back takes one as well): judge health only after it, with
+      fresh latest data from the new source and no unreachable-agent problem. Rollback:
+      zabbix_hosts_proxy_target=server for the same exact list.

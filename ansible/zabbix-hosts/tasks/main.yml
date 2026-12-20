@@ -108,6 +108,12 @@
   ansible.builtin.include_tasks: proxy_prepare.yml
   when: zabbix_hosts_site_proxies | length > 0
 
+# Moving EXISTING hosts (Track B3): off unless zabbix_hosts_proxy_enable is set; the selection is
+# checked here, before the first write. The move itself is tasks/proxy.yml, at the end.
+- name: Check the proxy-move selection
+  ansible.builtin.include_tasks: proxy_move_prepare.yml
+  when: zabbix_hosts_proxy_enable | bool
+
 - name: Create the per-site host groups
   community.zabbix.zabbix_group:
     host_groups: >-
@@ -250,3 +256,7 @@
 - name: Move the selected existing hosts to TLS-PSK
   ansible.builtin.include_tasks: tls.yml
   when: zabbix_hosts_tls_enable | bool
+
+- name: Move the selected existing hosts to or from their proxy
+  ansible.builtin.include_tasks: proxy.yml
+  when: zabbix_hosts_proxy_enable | bool

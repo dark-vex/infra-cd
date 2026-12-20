@@ -204,6 +204,120 @@
         zabbix_hosts_renames: {}
         zabbix_hosts_new_psk: false
 
+# --- Moving EXISTING hosts to or from a proxy (CODE-124 step 2, Track B3) ---------------
+# The real proxy tasks against the throwaway server. test-proxy (seeded by prepare.yml) never
+# connects, so its state is not "online": the default run refuses it, allow_offline moves
+# anyway. test-c is an existing host at the mapped ddlns_lgu site; test-a was already created
+# on the proxy (B1); test-b sits at ddlns_bgy, which has no mapping.
+- name: Verify moving existing hosts to or from a proxy
+  hosts: zabbix_server
+  gather_facts: false
+
+  vars_files:
+    - ../../group_vars/all.yml
+
+  vars:
+    px_base_desired:
+      - {name: test-a, ip: 10.99.0.1, site: ddlns_lgu}
+      - {name: test-b, ip: 10.99.0.2, site: ddlns_bgy}
+      - {name: test-c, ip: 10.99.0.3, site: ddlns_lgu}
+
+  tasks:
+    - name: Selection and mapping refusals (nothing is written)
+      ansible.builtin.include_tasks: proxy_run.yml
+      loop:
+        - {name: empty selector, hosts: [], refuse: "exact, duplicate-free list"}
+        - {name: selector is a string, hosts: "test-c", refuse: "exact, duplicate-free list"}
+        - {name: unmatched name, hosts: [test-c, no-such-host], refuse: "no-such-host"}
+        - {name: duplicate name, hosts: [test-c, test-c], refuse: "exact, duplicate-free list"}
+        - {name: too many hosts, hosts: [test-a, test-c], max: 1, refuse: "1 to 1 host names"}
+        - {name: bad target, hosts: [test-c], target: both, refuse: "proxy or server"}
+        - {name: bad allow offline, hosts: [test-c], offline: "yes", refuse: "zabbix_hosts_proxy_allow_offline"}
+        - {name: site without mapping, hosts: [test-b], refuse: "no entry in zabbix_hosts_site_proxies"}
+        - {name: no mapping at all, hosts: [test-c], mapping: {}, refuse: "no entry in zabbix_hosts_site_proxies"}
+        - {name: mapped proxy missing, hosts: [test-c], mapping: {ddlns_lgu: no-such-proxy}, refuse: "is not in Zabbix"}
+        - {name: host not in zabbix, hosts: [test-b], target: server, refuse: "no Zabbix record"}
+      loop_control:
+        loop_var: run
+        label: "{{ run.name }}"
+
+    - name: Flag off leaves an existing host untouched
+      ansible.builtin.include_tasks: proxy_run.yml
+      vars:
+        run: {name: flag off, enable: false, hosts: [test-c], offline: true, watch: [test-c]}
+
+    - name: Test-c is still monitored by the server
+      ansible.builtin.assert:
+        that: px_by_host['test-c'].monitored_by == '0'
+        quiet: true
+
+    - name: A proxy that is not online is refused
+      ansible.builtin.include_tasks: proxy_run.yml
+      vars:
+        run: {name: proxy offline, hosts: [test-c], refuse: "is not online", watch: [test-c]}
+
+    - name: Test-c was not moved
+      ansible.builtin.assert:
+        that: px_by_host['test-c'].monitored_by == '0'
+        quiet: true
+
+    - name: Check mode plans the move and writes nothing
+      ansible.builtin.include_tasks: proxy_run.yml
+      vars:
+        run: {name: check mode, hosts: [test-c], offline: true, check: true, watch: [test-c]}
+
+    - name: Test-c is still on the server after a check run
+      ansible.builtin.assert:
+        that: px_by_host['test-c'].monitored_by == '0'
+        quiet: true
+
+    - name: Remember the record before the move
+      ansible.builtin.set_fact:
+        px_before: "{{ px_by_host }}"
+      no_log: true
+
+    - name: Move an existing host to its site's proxy
+      ansible.builtin.include_tasks: proxy_run.yml
+      vars:
+        run: {name: move, hosts: [test-c], offline: true, watch: [test-c, test-a]}
+
+    - name: Test-c is on the proxy and nothing else of the record changed
+      ansible.builtin.assert:
+        that:
+          - px_by_host['test-c'].monitored_by == '1'
+          - px_by_host['test-c'].proxyid == px_proxyid
+          - px_by_host['test-c'].status == px_before['test-c'].status
+          - px_by_host['test-c'].tls_connect == px_before['test-c'].tls_connect
+          - px_by_host['test-c'].tags == px_before['test-c'].tags
+          - px_by_host['test-c'].parentTemplates == px_before['test-c'].parentTemplates
+          - zabbix_hosts_proxy_changed == ['test-c']
+        quiet: true
+      vars:
+        px_proxyid: "{{ px_by_host['test-a'].proxyid }}"
+
+    - name: Run it again
+      ansible.builtin.include_tasks: proxy_run.yml
+      vars:
+        run: {name: move again, hosts: [test-c, test-a], offline: true, watch: [test-c]}
+
+    - name: Nothing changed the second time (test-a was born on the proxy)
+      ansible.builtin.assert:
+        that: zabbix_hosts_proxy_changed | length == 0
+        quiet: true
+
+    - name: Roll back to the server
+      ansible.builtin.include_tasks: proxy_run.yml
+      vars:
+        run: {name: rollback, hosts: [test-c], target: server, watch: [test-c]}
+
+    - name: Test-c is on the server again, with no proxy
+      ansible.builtin.assert:
+        that:
+          - px_by_host['test-c'].monitored_by == '0'
+          - px_by_host['test-c'].proxyid in ['0', '']
+          - zabbix_hosts_proxy_changed == ['test-c']
+        quiet: true
+
 # --- TLS-PSK for the host records (CODE-124) --------------------------------------------
 # The real tls tasks against the throwaway server. The master is the fake one of
 # ../../../zabbix-agent/vars/tls_test_vector.yml, shared with the agent scenario.
