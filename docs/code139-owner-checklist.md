@@ -37,8 +37,8 @@ ticket comments, which are the log.
 - [ ] **Follow-up (CODE-139):** the two e2e workflows expand `${{ secrets.SOPS_AGE_KEY_* }}` into the shell text of
       a step; pass it through `env:` and `--from-file=age.agekey=/dev/stdin` instead.
 - [ ] **Before the first e2e image bump:** read a real `terraform plan` of the runners stack. *(CODE-153)*
-- [ ] **Not confirmed in this file, check once:** the idle AWS access keys are deactivated or deleted (CODE-137),
-      and the evidence copies of the Proxmox and GitHub logs were taken before they rotated (CODE-141).
+- [x] Confirmed by the owner 2026-12-20: the idle AWS access keys are deactivated (CODE-137), and the Proxmox and
+      GitHub log copies were taken before they rotated (CODE-141).
 
 ## 3. Already decided (do not reopen without a reason)
 
