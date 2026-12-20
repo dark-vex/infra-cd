@@ -9,18 +9,8 @@ spec:
   policyTypes:
     - Ingress
   ingress:
-    # zabbix-proxy (10051, NodePort) receives passive-check pushes from
-    # devices/agents on the physical LAN, not from another cluster namespace
-    - from:
-        - ipBlock:
-            cidr: 10.10.40.0/24
-        - ipBlock:
-            cidr: 10.20.0.0/24
-        - ipBlock:
-            cidr: 10.10.8.0/24
-      ports:
-        - protocol: TCP
-          port: 10051
-    # Intra-namespace traffic
+    # The proxy is active (it connects out to the server) and no active-check
+    # host or sender is assigned to it, so nothing needs to reach 10051 from
+    # outside the namespace. Intra-namespace traffic only.
     - from:
         - podSelector: {}
