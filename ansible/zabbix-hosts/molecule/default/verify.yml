@@ -318,6 +318,135 @@
           - zabbix_hosts_proxy_changed == ['test-c']
         quiet: true
 
+# --- PSK of a proxy record (CODE-124 step 2, Track B2) ----------------------------------------
+# The real proxy PSK tasks against test-proxy (an active proxy record, seeded by prepare.yml).
+# tls_psk and tls_psk_identity are write-only, so the state read back is tls_accept; the key
+# and the identity must never appear in a refusal.
+- name: Verify the PSK of a proxy record
+  hosts: zabbix_server
+  gather_facts: false
+
+  vars_files:
+    - ../../group_vars/all.yml
+
+  vars:
+    pp_identity: zbx-test-identity-SENTINEL
+    # 64 hex characters, built so the fake key is not a literal that secret scanners flag.
+    pp_key: "{{ '0123456789abcdef' * 4 }}"
+
+  tasks:
+    - name: Seed a passive proxy record
+      ansible.builtin.uri:
+        url: "{{ zabbix_hosts_api_url }}"
+        method: POST
+        body_format: json
+        body: {jsonrpc: "2.0", id: 1, method: user.login, params: {username: "{{ ansible_user }}", password: "{{ ansible_httpapi_pass }}"}}
+      register: pp_seed_login
+      no_log: true
+
+    - name: Create the passive proxy
+      ansible.builtin.uri:
+        url: "{{ zabbix_hosts_api_url }}"
+        method: POST
+        headers:
+          Authorization: "Bearer {{ pp_seed_login.json.result }}"
+        body_format: json
+        body: {jsonrpc: "2.0", id: 1, method: proxy.create, params: {name: test-passive, operating_mode: 1, address: 127.0.0.1}}
+      register: pp_seed
+      no_log: true
+      failed_when: pp_seed.json.error is defined and 'already exists' not in (pp_seed.json.error.data | default(''))
+
+    - name: Input and target refusals (nothing is written)
+      ansible.builtin.include_tasks: proxy_psk_run.yml
+      loop:
+        - {name: empty name, proxy: "", refuse: "one proxy record name"}
+        - {name: bad name, proxy: "bad name", refuse: "one proxy record name"}
+        - {name: bad mode, mode: both, refuse: "mixed, psk or unencrypted"}
+        - {name: bad force, force: "yes", refuse: "zabbix_hosts_proxy_psk_force"}
+        - {name: empty identity, identity: "", refuse: "ZBX_PROXY_PSK_IDENTITY"}
+        - {name: key not hex, key: "SENTINEL-NOT-HEX", refuse: "ZBX_PROXY_PSK_KEY"}
+        - {name: key too short, key: "abcdef", refuse: "ZBX_PROXY_PSK_KEY"}
+        - {name: unknown proxy, proxy: no-such-proxy, watch: test-proxy, refuse: "not in Zabbix"}
+        - {name: passive proxy, proxy: test-passive, watch: test-passive, refuse: "not an active proxy"}
+      loop_control:
+        loop_var: run
+        label: "{{ run.name }}"
+
+    - name: Flag off leaves the record untouched
+      ansible.builtin.include_tasks: proxy_psk_run.yml
+      vars:
+        run: {name: flag off, enable: false}
+
+    - name: The proxy accepts plaintext only
+      ansible.builtin.assert:
+        that: pp_state.tls_accept == '1'
+        quiet: true
+
+    - name: Check mode plans the change and writes nothing
+      ansible.builtin.include_tasks: proxy_psk_run.yml
+      vars:
+        run: {name: check mode, check: true}
+
+    - name: Still plaintext after a check run
+      ansible.builtin.assert:
+        that:
+          - pp_state.tls_accept == '1'
+        quiet: true
+
+    - name: Stage the link as plaintext + PSK
+      ansible.builtin.include_tasks: proxy_psk_run.yml
+      vars:
+        run: {name: mixed}
+
+    - name: The record accepts both
+      ansible.builtin.assert:
+        that:
+          - pp_state.tls_accept == '3'
+          - zabbix_hosts_proxy_psk_changed | bool
+        quiet: true
+
+    - name: Run it again
+      ansible.builtin.include_tasks: proxy_psk_run.yml
+      vars:
+        run: {name: mixed again}
+
+    - name: Nothing changed the second time
+      ansible.builtin.assert:
+        that:
+          - pp_state.tls_accept == '3'
+          - not (zabbix_hosts_proxy_psk_changed | bool)
+        quiet: true
+
+    - name: Force a re-push of the key
+      ansible.builtin.include_tasks: proxy_psk_run.yml
+      vars:
+        run: {name: force, force: true}
+
+    - name: It was pushed again
+      ansible.builtin.assert:
+        that: zabbix_hosts_proxy_psk_changed | bool
+        quiet: true
+
+    - name: Switch to PSK only
+      ansible.builtin.include_tasks: proxy_psk_run.yml
+      vars:
+        run: {name: psk only, mode: psk}
+
+    - name: The record accepts PSK only
+      ansible.builtin.assert:
+        that: pp_state.tls_accept == '2'
+        quiet: true
+
+    - name: Roll back without any key in the environment
+      ansible.builtin.include_tasks: proxy_psk_run.yml
+      vars:
+        run: {name: rollback, mode: unencrypted, identity: "", key: ""}
+
+    - name: The record is plaintext again
+      ansible.builtin.assert:
+        that: pp_state.tls_accept == '1'
+        quiet: true
+
 # --- TLS-PSK for the host records (CODE-124) --------------------------------------------
 # The real tls tasks against the throwaway server. The master is the fake one of
 # ../../../zabbix-agent/vars/tls_test_vector.yml, shared with the agent scenario.

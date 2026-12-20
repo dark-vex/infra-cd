@@ -114,6 +114,12 @@
   ansible.builtin.include_tasks: proxy_move_prepare.yml
   when: zabbix_hosts_proxy_enable | bool
 
+# PSK of one proxy record (Track B2): off unless zabbix_hosts_proxy_psk_enable is set; the inputs
+# are checked here, before the first write. The change itself is tasks/proxy_psk.yml, at the end.
+- name: Check the proxy PSK inputs
+  ansible.builtin.include_tasks: proxy_psk_prepare.yml
+  when: zabbix_hosts_proxy_psk_enable | bool
+
 - name: Create the per-site host groups
   community.zabbix.zabbix_group:
     host_groups: >-
@@ -260,3 +266,7 @@
 - name: Move the selected existing hosts to or from their proxy
   ansible.builtin.include_tasks: proxy.yml
   when: zabbix_hosts_proxy_enable | bool
+
+- name: Set the PSK of the selected proxy record
+  ansible.builtin.include_tasks: proxy_psk.yml
+  when: zabbix_hosts_proxy_psk_enable | bool
