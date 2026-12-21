@@ -1,0 +1,124 @@
+name: build-arc-runner
+
+# Builds the hardened ARC runner image (docker/arc-runner/), smoke-tests it,
+# and on main pushes it to GHCR for kubenuc's ARC scale sets.
+#
+# The GHCR package is created PRIVATE on first push. Make it public once
+# (Package settings -> Change visibility; nothing secret is in the image) - the
+# "Anonymous pull" step below fails until you do, on purpose, so kubenuc is
+# never pointed at an image it cannot pull without imagePullSecrets.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'docker/arc-runner/**'
+      - '.github/workflows/build-arc-runner.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'docker/arc-runner/**'
+      - '.github/workflows/build-arc-runner.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/dark-vex/infra-cd-arc-runner
+
+jobs:
+  # Read-only: runs for pull requests (whose code must never get a token that
+  # can push) and for pushes.
+  test:
+    name: build and smoke-test infra-cd-arc-runner
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Build the image
+        run: docker build --platform linux/amd64 -t infra-cd-arc-runner:ci docker/arc-runner
+
+      - name: Smoke test
+        run: |
+          docker run --rm \
+            -v "$PWD/docker/arc-runner/smoke-test.sh:/smoke/smoke-test.sh:ro" \
+            --entrypoint sh infra-cd-arc-runner:ci /smoke/smoke-test.sh
+
+  # The only job with a token that can push, and it never runs for a pull request.
+  # It builds and smoke-tests again before pushing, so the image it pushes is the
+  # one it tested (not the one the read-only job built).
+  publish:
+    name: push infra-cd-arc-runner to GHCR
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Extract runner version from Dockerfile
+        id: version
+        run: |
+          set -euo pipefail
+          from_line=$(grep -E '^FROM ghcr\.io/actions/actions-runner:' docker/arc-runner/Dockerfile || true)
+          version=$(printf '%s\n' "$from_line" | sed -nE 's|^FROM ghcr\.io/actions/actions-runner:([^@[:space:]]+).*|\1|p')
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Could not extract valid semver runner version from Dockerfile FROM line: '$from_line'"
+            exit 1
+          fi
+          echo "runner_version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Build the image
+        run: docker build --platform linux/amd64 -t infra-cd-arc-runner:ci docker/arc-runner
+
+      - name: Smoke test
+        run: |
+          docker run --rm \
+            -v "$PWD/docker/arc-runner/smoke-test.sh:/smoke/smoke-test.sh:ro" \
+            --entrypoint sh infra-cd-arc-runner:ci /smoke/smoke-test.sh
+
+      - name: Log in to GHCR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Push
+        id: push
+        env:
+          RUNNER_VERSION: ${{ steps.version.outputs.runner_version }}
+        run: |
+          set -euo pipefail
+          sha_tag="$IMAGE:sha-${GITHUB_SHA::12}"
+          ver_tag="$IMAGE:${RUNNER_VERSION}"
+          docker tag infra-cd-arc-runner:ci "$ver_tag"
+          docker tag infra-cd-arc-runner:ci "$sha_tag"
+          docker push "$ver_tag"
+          docker push "$sha_tag"
+          digest=$(docker inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$ver_tag" | grep -F "$IMAGE@" | head -n 1 || true)
+          test -n "$digest" || { echo "::error::no RepoDigest for $IMAGE after the push"; exit 1; }
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          {
+            echo "Pushed \`$ver_tag\` and \`$sha_tag\`"
+            echo "Digest: \`$digest\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Anonymous pull (the package must be public)
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+          RUNNER_VERSION: ${{ steps.version.outputs.runner_version }}
+        run: |
+          set -euo pipefail
+          docker logout ghcr.io
+          docker image rm -f "$DIGEST" "$IMAGE:${RUNNER_VERSION}" "$IMAGE:sha-${GITHUB_SHA::12}" >/dev/null 2>&1 || true
+          docker pull "$DIGEST" || { echo "::error::anonymous pull failed - make the GHCR package public, then re-run this job"; exit 1; }

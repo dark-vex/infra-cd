@@ -19,7 +19,7 @@ spec:
   chart:
     spec:
       chart: prometheus-node-exporter
-      version: 6.0.0
+      version: 6.0.1
       interval: 15m
       sourceRef:
         kind: HelmRepository
