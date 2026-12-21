@@ -81,7 +81,7 @@
     },
     {
       "description": "Terraform CLI pin across GitHub Actions workflows (CODE-134)",
-      "matchManagers": ["custom.regex"],
+      "matchManagers": ["github-actions"],
       "matchDatasources": ["github-releases"],
       "matchPackageNames": ["hashicorp/terraform"],
       "groupName": "terraform-cli",
