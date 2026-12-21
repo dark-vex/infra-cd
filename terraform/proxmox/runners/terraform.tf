@@ -17,7 +17,7 @@ terraform {
     # gen8-runner now runs 3.5.0 cleanly (CODE-151), so this can be relaxed on the next lockfile bump.
     onepassword = {
       source  = "1Password/onepassword"
-      version = "~> 3.3.0"
+      version = "~> 3.5.0"
     }
 
     external = {
