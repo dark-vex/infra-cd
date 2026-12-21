@@ -78,6 +78,16 @@
       "groupName": "terraform-modules-local",
       "semanticCommitType": "chore",
       "semanticCommitScope": "terraform-modules"
+    },
+    {
+      "description": "Terraform CLI pin across GitHub Actions workflows (CODE-134)",
+      "matchManagers": ["github-actions"],
+      "matchDatasources": ["github-releases"],
+      "matchPackageNames": ["hashicorp/terraform"],
+      "groupName": "terraform-cli",
+      "semanticCommitType": "chore",
+      "semanticCommitScope": "terraform",
+      "minimumReleaseAge": "3 days"
     }
   ]
 }

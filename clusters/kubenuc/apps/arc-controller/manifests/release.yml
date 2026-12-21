@@ -1,0 +1,60 @@
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: arc-controller
+  namespace: arc-systems
+spec:
+  interval: 15m
+  maxHistory: 20
+  releaseName: arc-controller
+  chart:
+    spec:
+      chart: gha-runner-scale-set-controller
+      version: "0.15.1"
+      sourceRef:
+        kind: HelmRepository
+        name: actions-runner-controller
+        namespace: flux-system
+      interval: 15m
+  install:
+    createNamespace: true
+    crds: CreateReplace
+    remediation:
+      retries: 5
+  upgrade:
+    crds: CreateReplace
+    remediation:
+      retries: 5
+  driftDetection:
+    mode: warn
+  values:
+    replicaCount: 1
+    serviceAccount:
+      create: true
+      name: arc-controller
+    podSecurityContext:
+      runAsNonRoot: true
+      runAsUser: 65532
+      runAsGroup: 65532
+      fsGroup: 65532
+      seccompProfile:
+        type: RuntimeDefault
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      runAsNonRoot: true
+      capabilities:
+        drop:
+          - ALL
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        memory: 256Mi
+    flags:
+      logLevel: "info"
+      logFormat: "json"
+      healthProbeBindAddress: ":8081"
+      terminatedRunnerPodGracePeriodSeconds: 30
