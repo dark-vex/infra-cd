@@ -56,6 +56,28 @@
         "/prometheus/",
         "/grafana/"
       ]
+    },
+    {
+      "description": "Actions Runner Controller (controller + runner scale sets upgrade in lockstep; OCI charts resolve through Flux manager + docker datasource, kept after generic rules so this groupName wins)",
+      "matchManagers": [
+        "flux"
+      ],
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set-controller",
+        "ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set"
+      ],
+      "groupName": "Actions Runner Controller",
+      "semanticCommitType": "chore",
+      "semanticCommitScope": "charts",
+      "labels": [
+        "helm",
+        "arc"
+      ],
+      "prPriority": 4,
+      "automerge": false
     }
   ]
 }
