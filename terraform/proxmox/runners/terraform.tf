@@ -13,12 +13,11 @@ terraform {
       version = "~> 0.127"
     }
 
-    # Same exception as terraform/proxmox/gozzi-hpelvisor: 3.4.0 is built for x86-64-v3 and
-    # fails on the older Xeon the gen8 runner uses. The new gen8 runner VM uses cpu_type = host
-    # on the same hardware, so keep the pin until upstream ships a fixed build.
+    # Legacy pin from the x86-64-v3 issue in 3.4.0 (1Password/terraform-provider-onepassword#412);
+    # gen8-runner now runs 3.5.0 cleanly (CODE-151), so this can be relaxed on the next lockfile bump.
     onepassword = {
       source  = "1Password/onepassword"
-      version = "~> 3.3.0"
+      version = "~> 3.5.0"
     }
 
     external = {

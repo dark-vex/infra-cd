@@ -116,12 +116,18 @@ spec:
       # behaviour elsewhere still alerts.
       jenkins-exceptions.yaml: |-
         # docker-cli (ubuntu) installs git/curl/docker/scanner binaries at
-        # runtime and then execs them, in every wiz-scan* pipeline.
+        # runtime and then execs them, in every wiz-scan* pipeline; ARC
+        # Terraform runner pods (ns arc-runners) download and exec terraform
+        # and provider binaries at runtime. Both share this single replace
+        # override so neither clobbers the other.
         - macro: known_drop_and_execute_activities
           condition: >-
-            (k8s.ns.name = "jenkins"
+            ((k8s.ns.name = "jenkins"
             and container.name = "docker-cli"
             and container.image.repository = "docker.io/library/ubuntu")
+            or (k8s.ns.name = "arc-runners"
+            and container.name = "runner"
+            and container.image.repository = "ghcr.io/dark-vex/infra-cd-arc-runner"))
           override:
             condition: replace
 
