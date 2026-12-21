@@ -10,7 +10,7 @@ terraform {
   required_providers {
     proxmox = {
       source  = "bpg/proxmox"
-      version = "~> 0.125"
+      version = "~> 0.127"
     }
 
     # Same exception as terraform/proxmox/gozzi-hpelvisor: 3.4.0 is built for x86-64-v3 and
