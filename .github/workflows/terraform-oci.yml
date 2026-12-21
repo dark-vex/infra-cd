@@ -41,7 +41,7 @@ jobs:
           terraform_version: 1.17.3
 
       - name: Assume the state role (OIDC)
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ secrets.TF_STATE_ROLE_OCI_K8S_ARMCHAIR }}
           aws-region: eu-south-1
@@ -164,7 +164,7 @@ jobs:
           terraform_version: 1.17.3
 
       - name: Assume the state role (OIDC)
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ secrets.TF_STATE_ROLE_OCI_TELEPORT }}
           aws-region: eu-south-1
@@ -293,7 +293,7 @@ jobs:
           terraform_version: 1.17.3
 
       - name: Assume the state role (OIDC)
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ secrets.TF_STATE_ROLE_OCI_TEST_VPN }}
           aws-region: eu-south-1
@@ -420,7 +420,7 @@ jobs:
           terraform_version: 1.17.3
 
       - name: Assume the state role (OIDC)
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ secrets.TF_STATE_ROLE_OCI_AMS_VPN }}
           aws-region: eu-south-1
