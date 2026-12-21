@@ -125,7 +125,7 @@
         "/.github/workflows/.+\\.ya?ml$/"
       ],
       "matchStrings": [
-        "version:\\s+(?<currentValue>[0-9][0-9.]+)"
+        "uses:\\s+fluxcd/flux2/action@[^\\n]+\\n\\s+with:\\s*\\n\\s+version:\\s+[\"']?(?<currentValue>[0-9][0-9.]+)[\"']?"
       ],
       "depNameTemplate": "fluxcd/flux2",
       "datasourceTemplate": "github-releases"

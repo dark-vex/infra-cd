@@ -11,6 +11,10 @@ kind: Kustomization
 resources:
   - 1password/deploy.yaml
   - 1password/namespace.yaml
+  - arc-controller/deploy.yaml
+  - arc-controller/namespace.yml
+  - arc-runners/deploy.yaml
+  - arc-runners/namespace.yml
   - cert-manager/deploy.yaml
   - cloudflare/deploy.yml
   - coredns/deploy.yaml
