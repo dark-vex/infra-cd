@@ -125,10 +125,24 @@
         "/.github/workflows/.+\\.ya?ml$/"
       ],
       "matchStrings": [
-        "version:\\s+(?<currentValue>[0-9][0-9.]+)"
+        "uses:\\s+fluxcd/flux2/action@[^\\n]+\\n\\s+with:\\s*\\n\\s+version:\\s+[\"']?(?<currentValue>[0-9][0-9.]+)[\"']?"
       ],
       "depNameTemplate": "fluxcd/flux2",
       "datasourceTemplate": "github-releases"
+    },
+    {
+      "customType": "regex",
+      "description": "GitHub Actions Terraform CLI version (hashicorp/setup-terraform)",
+      "managerFilePatterns": [
+        "/.github/workflows/.+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "(?m)^\\s+terraform_version:\\s+[\"']?(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)[\"']?(?:\\s+#.*)?$"
+      ],
+      "depNameTemplate": "hashicorp/terraform",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.+)$",
+      "versioningTemplate": "hashicorp"
     },
     {
       "customType": "regex",
