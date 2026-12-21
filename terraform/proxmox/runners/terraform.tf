@@ -18,7 +18,7 @@ terraform {
     # on the same hardware, so keep the pin until upstream ships a fixed build.
     onepassword = {
       source  = "1Password/onepassword"
-      version = "~> 3.3.0"
+      version = "~> 3.5.0"
     }
 
     external = {
