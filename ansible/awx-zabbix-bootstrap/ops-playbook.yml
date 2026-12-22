@@ -20,7 +20,9 @@
 #   ansible/awx-zabbix-bootstrap/playbook.yml must already have created the
 #   organization `Monitoring`, project `infra-cd`, EE `infra-cd-ee`, credential
 #   type `infra-cd-sops`, Machine credential `awx-guest-ssh`, and notification
-#   template `Slack-Notifications`.
+#   template `Slack-Notifications`. After merging a new role, sync the
+#   `infra-cd` project in AWX before running this playbook so AWX sees the new
+#   playbook path.
 #
 # Usage (from this directory, cwd matters for ansible.cfg):
 #   export SOPS_AGE_KEY_FILE=...   OP_CONNECT_HOST=...   OP_CONNECT_TOKEN=...
