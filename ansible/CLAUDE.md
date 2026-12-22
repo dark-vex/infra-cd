@@ -53,6 +53,7 @@ Env vars (never committed, never passed as CLI flags):
 | `AWX_CA_BUNDLE` | No | Path to a CA bundle file (TLS verification is always enabled). |
 | `AWX_POLL_INTERVAL` | No | Seconds between job status/event polls (default `3.0`). |
 | `AWX_TIMEOUT` | No | Max seconds to wait for job completion (default `1800`). |
+| `AWX_USER_AGENT` | No | Overrides the HTTP `User-Agent` header sent to the AWX API (default `infra-cd-awx-run/1.0`). |
 
 ### Call Mechanism Decision: REST API Launch vs Webhooks
 
