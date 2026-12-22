@@ -53,5 +53,5 @@ sogo_backup_cron_hour: "3"
 sogo_backup_cron_minute: "15"
 
 # 1Password Connect item coordinates (fetched in playbook.yml only, never in Molecule).
-sogo_1password_vault: "Homelab"
+sogo_1password_vault: "k8s_secrets"
 sogo_1password_item: "SOGo_web1_bio"
