@@ -33,8 +33,8 @@ docker compose -f docker/agents/docker-compose.yml exec -w /workspace/ansible/so
 Live runs default to **AWX** via `scripts/awx-run.py` (check job first, then apply with check-job pairing and confirmation — per `ansible/CLAUDE.md`):
 
 ```sh
-scripts/awx-run.py launch sogo-check --limit web1-bio
-scripts/awx-run.py launch sogo-apply --check-job <check-job-id> --confirm-apply --limit web1-bio
+scripts/awx-run.py launch sogo-check
+scripts/awx-run.py launch sogo-apply --check-job <check-job-id> --confirm-apply
 ```
 
-Before production cutover, onboard the `sogo-check` / `sogo-apply` job templates via `ansible/awx-zabbix-bootstrap/ops-playbook.yml`. Local `ansible-playbook` is reserved for Molecule testing, linting, syntax checks, staging rehearsals, and documented exceptions in `ansible/CLAUDE.md`.
+`sogo-check` / `sogo-apply` are single-host templates (`ask_limit: false`, so omit `--limit`) defined in `ansible/awx-zabbix-bootstrap/ops-playbook.yml`. Before production cutover: run `ops-playbook.yml` against AWX, provision the `SOGo_web1_bio` 1Password item and `host_vars/web1-bio.sops.yaml`, and onboard `awx-ansible` onto `web1`. Local `ansible-playbook` is reserved for Molecule testing, linting, syntax checks, staging rehearsals, and documented exceptions in `ansible/CLAUDE.md`.
