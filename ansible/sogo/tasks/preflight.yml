@@ -1,0 +1,77 @@
+---
+- name: Assert target OS is Debian
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['os_family'] == "Debian"
+    fail_msg: "ansible/sogo supports Debian-family hosts only (got {{ ansible_facts['os_family'] }})."
+
+- name: Assert hostname matches expected host
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['hostname'] == sogo_expected_hostname
+    fail_msg: >-
+      Refusing to run on {{ ansible_facts['hostname'] }};
+      expected {{ sogo_expected_hostname }}.
+
+- name: Assert non-secret SOGo host, port, and ISPConfig variables are valid
+  ansible.builtin.assert:
+    that:
+      - sogo_public_hostname | default('', true) | length > 0
+      - "sogo_public_hostname is match('^[A-Za-z0-9.-]+$')"
+      - sogo_mail_imap_host | default('', true) | length > 0
+      - "sogo_mail_imap_host is match('^[A-Za-z0-9.-]+$')"
+      - sogo_mail_smtp_host | default('', true) | length > 0
+      - "sogo_mail_smtp_host is match('^[A-Za-z0-9.-]+$')"
+      - sogo_mail_domain | default('', true) | length > 0
+      - "sogo_mail_domain is match('^[A-Za-z0-9.-]+$')"
+      - sogo_listen_host | default('', true) | length > 0
+      - "sogo_listen_host is match('^[A-Za-z0-9.:\\[\\]-]+$')"
+      - (sogo_listen_port | int) >= 1 and (sogo_listen_port | int) <= 65535
+      - (sogo_db_port | int) >= 1 and (sogo_db_port | int) <= 65535
+      - sogo_prefork | int > 0
+      - sogo_ispconfig_mail_server_id | int > 0
+      - sogo_ispconfig_web_server_id | int > 0
+      - sogo_ispconfig_client_id | int > 0
+      - sogo_ispconfig_ssl in ['y', 'n']
+      - sogo_ispconfig_ssl_letsencrypt in ['y', 'n']
+      - sogo_ispconfig_rewrite_to_https in ['y', 'n']
+    fail_msg: "One or more non-secret SOGo variables are missing or invalid."
+
+- name: Assert sogo_db_password is set and matches safe character set
+  ansible.builtin.assert:
+    that:
+      - sogo_db_password | default('', true) | length > 0
+      - "sogo_db_password is match('^[A-Za-z0-9._~+=!-]+$')"
+    fail_msg: >-
+      sogo_db_password is missing or invalid (must use only [A-Za-z0-9._~+=!-]
+      so it renders safely in GNUstep URLs, double-quoted strings, MariaDB
+      defaults files, and SQL literals).
+  no_log: true
+
+- name: Assert ISPConfig Remote API URL is loopback when validate_certs is false
+  ansible.builtin.assert:
+    that:
+      - "sogo_ispconfig_api_url | default('', true) is match('^https?://(127\\.0\\.0\\.1|localhost|\\[::1\\])(:[0-9]+)?/')"
+    fail_msg: >-
+      sogo_ispconfig_api_validate_certs may only be false when sogo_ispconfig_api_url
+      targets loopback (127.0.0.1, localhost, or [::1]).
+  when:
+    - sogo_ispconfig_manage_vhost | bool
+    - not (sogo_ispconfig_api_validate_certs | bool)
+
+- name: Assert ISPConfig Remote API credentials are set when managing vhost
+  ansible.builtin.assert:
+    that:
+      - sogo_ispconfig_api_url | default('', true) | length > 0
+      - sogo_ispconfig_api_user | default('', true) | length > 0
+      - sogo_ispconfig_api_password | default('', true) | length > 0
+    fail_msg: "ISPConfig API URL/user/password are required when sogo_ispconfig_manage_vhost is true."
+  when: sogo_ispconfig_manage_vhost | bool
+  no_log: true
+
+- name: Check MariaDB/MySQL client binary is available
+  ansible.builtin.shell: command -v mariadb || command -v mysql
+  register: sogo_mysql_bin_check
+  changed_when: false
+  check_mode: false
+  failed_when: sogo_mysql_bin_check.rc != 0

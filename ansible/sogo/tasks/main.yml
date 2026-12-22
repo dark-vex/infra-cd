@@ -1,0 +1,218 @@
+---
+- name: Run preflight checks
+  ansible.builtin.import_tasks: preflight.yml
+
+- name: Install SOGo and Memcached packages from Debian repository
+  ansible.builtin.apt:
+    name:
+      - sogo
+      - memcached
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Check whether systemd unit files exist (for fresh-host check mode)
+  ansible.builtin.stat:
+    path: /lib/systemd/system/sogo.service
+  register: sogo_unit_stat
+  check_mode: false
+
+- name: Check whether memcached systemd unit exists (for fresh-host check mode)
+  ansible.builtin.stat:
+    path: /lib/systemd/system/memcached.service
+  register: sogo_memcached_unit_stat
+  check_mode: false
+
+- name: Check whether apache2 systemd unit exists (for fresh-host check mode)
+  ansible.builtin.stat:
+    path: /lib/systemd/system/apache2.service
+  register: sogo_apache_unit_stat
+  check_mode: false
+
+- name: Enable and start Memcached service
+  ansible.builtin.systemd:
+    name: memcached
+    enabled: true
+    state: started
+  when: not ansible_check_mode or sogo_memcached_unit_stat.stat.exists
+
+- name: Enable required Apache modules for SOGo vhost
+  ansible.builtin.command:
+    cmd: "a2enmod {{ item }}"
+    creates: "/etc/apache2/mods-enabled/{{ item }}.load"
+  loop: >-
+    {{ ['proxy', 'proxy_http', 'headers', 'rewrite', 'setenvif']
+       + (['ssl'] if (sogo_ispconfig_ssl == 'y') else []) }}
+  when: sogo_apache_unit_stat.stat.exists
+  notify: Reload apache2
+
+- name: Check whether /etc/sogo exists (for fresh-host check mode)
+  ansible.builtin.stat:
+    path: /etc/sogo
+  register: sogo_etc_dir_stat
+  check_mode: false
+
+- name: Check whether sogo group exists (for fresh-host check mode)
+  ansible.builtin.command: getent group sogo
+  register: sogo_group_check
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Disable global Debian SOGo Apache configuration
+  ansible.builtin.file:
+    path: /etc/apache2/conf-enabled/SOGo.conf
+    state: absent
+  when: sogo_disable_global_apache_conf | bool
+  notify: Reload apache2
+
+- name: Ensure /usr/local/libexec directory exists
+  ansible.builtin.file:
+    path: /usr/local/libexec
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install SOGo MariaDB reconciler script
+  ansible.builtin.copy:
+    src: "{{ sogo_files_dir }}/reconcile_sogo_db.py"
+    dest: /usr/local/libexec/sogo-reconcile-db.py
+    owner: root
+    group: root
+    mode: "0750"
+
+- name: Check SOGo MariaDB database, user, and view using controller script (--check)
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - "-"
+      - "--check"
+      - "--config-env"
+    stdin: "{{ lookup('ansible.builtin.file', sogo_files_dir + '/reconcile_sogo_db.py') }}"
+  environment:
+    SOGO_RECONCILE_CONFIG: >-
+      {{
+        {
+          'db_name': sogo_db_name,
+          'db_user': sogo_db_user,
+          'db_password': sogo_db_password,
+          'db_host': sogo_db_host,
+          'db_port': sogo_db_port | int,
+          'ispconfig_db_name': sogo_ispconfig_db_name,
+          'mail_server_id': sogo_ispconfig_mail_server_id | int,
+          'admin_user': sogo_db_admin_user,
+          'admin_password': sogo_db_admin_password,
+          'ispconfig_mysql_conf': sogo_ispconfig_mysql_conf
+        } | to_json
+      }}
+  register: sogo_db_reconcile_check
+  changed_when: (sogo_db_reconcile_check.stdout | from_json).changed | bool
+  failed_when: sogo_db_reconcile_check.rc != 0
+  check_mode: false
+  no_log: true
+  when: ansible_check_mode
+
+- name: Reconcile SOGo MariaDB database, least-privilege user, and sogo_users view
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - /usr/local/libexec/sogo-reconcile-db.py
+    stdin: >-
+      {{
+        {
+          'db_name': sogo_db_name,
+          'db_user': sogo_db_user,
+          'db_password': sogo_db_password,
+          'db_host': sogo_db_host,
+          'db_port': sogo_db_port | int,
+          'ispconfig_db_name': sogo_ispconfig_db_name,
+          'mail_server_id': sogo_ispconfig_mail_server_id | int,
+          'admin_user': sogo_db_admin_user,
+          'admin_password': sogo_db_admin_password,
+          'ispconfig_mysql_conf': sogo_ispconfig_mysql_conf
+        } | to_json
+      }}
+  register: sogo_db_reconcile
+  changed_when: (sogo_db_reconcile.stdout | from_json).changed | bool
+  failed_when: sogo_db_reconcile.rc != 0
+  check_mode: false
+  no_log: true
+  when: not ansible_check_mode
+
+- name: Configure /etc/default/sogo
+  ansible.builtin.template:
+    src: "{{ sogo_templates_dir }}/sogo-default.j2"
+    dest: /etc/default/sogo
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart sogo
+
+- name: Configure /etc/sogo/sogo.conf
+  ansible.builtin.template:
+    src: "{{ sogo_templates_dir }}/sogo.conf.j2"
+    dest: /etc/sogo/sogo.conf
+    owner: root
+    group: "{{ 'sogo' if sogo_group_check.rc == 0 else 'root' }}"
+    mode: "0640"
+  no_log: true
+  diff: false
+  when: not ansible_check_mode or sogo_etc_dir_stat.stat.exists
+  notify: Restart sogo
+
+# SOGo starts independently of remote IMAP/SMTP connectivity, so enable+start is safe.
+- name: Enable and start SOGo service
+  ansible.builtin.systemd:
+    name: sogo
+    enabled: true
+    state: started
+  when: not ansible_check_mode or sogo_unit_stat.stat.exists
+
+- name: Configure SOGo backup directory
+  ansible.builtin.file:
+    path: "{{ sogo_backup_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
+  when: sogo_backup_enabled | bool
+
+- name: Configure MariaDB credentials file for SOGo backups
+  ansible.builtin.template:
+    src: "{{ sogo_templates_dir }}/backup-my.cnf.j2"
+    dest: /etc/sogo/backup.my.cnf
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  diff: false
+  when:
+    - sogo_backup_enabled | bool
+    - not ansible_check_mode or sogo_etc_dir_stat.stat.exists
+
+- name: Install SOGo backup script
+  ansible.builtin.template:
+    src: "{{ sogo_templates_dir }}/sogo-backup.sh.j2"
+    dest: /usr/local/sbin/sogo-backup.sh
+    owner: root
+    group: root
+    mode: "0750"
+  when: sogo_backup_enabled | bool
+
+- name: Schedule daily SOGo backup cron job
+  ansible.builtin.cron:
+    name: "SOGo daily backup"
+    cron_file: sogo-backup
+    user: root
+    hour: "{{ sogo_backup_cron_hour }}"
+    minute: "{{ sogo_backup_cron_minute }}"
+    job: "/usr/local/sbin/sogo-backup.sh >>/var/log/sogo-backup.log 2>&1"
+    state: "{{ 'present' if (sogo_backup_enabled | bool) else 'absent' }}"
+
+- name: Flush pending service handlers before ISPConfig API reconciliation
+  ansible.builtin.meta: flush_handlers
+
+- name: Reconcile ISPConfig Apache vhost via Remote JSON API
+  ansible.builtin.import_tasks: ispconfig_vhost.yml
+  when: sogo_ispconfig_manage_vhost | bool

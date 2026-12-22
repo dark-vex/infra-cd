@@ -1,0 +1,39 @@
+# Managed by ansible/sogo — injected via ISPConfig Options -> Apache Directives.
+# Scoped exclusively to the SOGo vhost; global /etc/apache2/conf-enabled/SOGo.conf stays disabled.
+Alias /SOGo.woa/WebServerResources/ /usr/lib/GNUstep/SOGo/WebServerResources/
+Alias /SOGo/WebServerResources/ /usr/lib/GNUstep/SOGo/WebServerResources/
+
+<Directory /usr/lib/GNUstep/SOGo/WebServerResources/>
+    Require all granted
+    AllowOverride None
+</Directory>
+
+ProxyRequests Off
+SetEnv proxy-nokeepalive 1
+ProxyPreserveHost On
+
+ProxyPass /.well-known/acme-challenge !
+ProxyPass /SOGo/WebServerResources !
+ProxyPass /SOGo.woa/WebServerResources !
+
+RewriteEngine On
+RewriteCond %{REQUEST_URI} ^/\.well-known/acme-challenge/
+RewriteRule ^ - [END]
+RewriteRule ^/$ /SOGo [R=301,L]
+RewriteRule ^/\.well-known/caldav/?$ /SOGo/dav/ [R=301,L]
+RewriteRule ^/\.well-known/carddav/?$ /SOGo/dav/ [R=301,L]
+
+ProxyPass /SOGo http://{{ sogo_listen_host }}:{{ sogo_listen_port }}/SOGo retry=0
+ProxyPassReverse /SOGo http://{{ sogo_listen_host }}:{{ sogo_listen_port }}/SOGo
+
+<Location /SOGo>
+    RequestHeader unset "x-webobjects-remote-user"
+    RequestHeader unset "x-webobjects-server-port"
+    RequestHeader unset "x-webobjects-server-name"
+    RequestHeader unset "x-webobjects-server-url"
+    RequestHeader unset "x-webobjects-server-protocol"
+    RequestHeader set "x-webobjects-server-port" "443"
+    RequestHeader set "x-webobjects-server-name" "{{ sogo_public_hostname }}"
+    RequestHeader set "x-webobjects-server-url" "https://{{ sogo_public_hostname }}"
+    RequestHeader set "x-webobjects-server-protocol" "HTTP/1.0"
+</Location>
