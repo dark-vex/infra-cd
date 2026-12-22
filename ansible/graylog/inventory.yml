@@ -43,6 +43,24 @@ all:
             - name: mail
               path: /var/log/mail.log
               service: mail
+        web1-bio:
+          # Bioadventures web/ISPConfig master host running SOGo webmail (CODE-172).
+          # ansible_host and graylog_otlp_endpoint_override (same BIO site route
+          # to Graylog's internal address as mail1-bio) live in
+          # host_vars/web1-bio.sops.yaml.
+          graylog_expected_hostname: web1
+          # /var/log/sogo is owned by sogo:adm or sogo:sogo (0750), so include
+          # sogo alongside adm so Alloy can tail sogo.log without root.
+          graylog_alloy_extra_groups:
+            - adm
+            - sogo
+          graylog_log_sources:
+            - name: sogo
+              path: /var/log/sogo/sogo.log
+              service: sogo
+            - name: sogo_backup
+              path: /var/log/sogo-backup.log
+              service: sogo-backup
         rmon-vpn:
           # Hostbrr VPS hosting self-hosted Pangolin (Docker containers:
           # pangolin, gerbil, pangolin-traefik). ansible_host is in
