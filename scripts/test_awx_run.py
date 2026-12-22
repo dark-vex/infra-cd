@@ -84,7 +84,8 @@ def _job(
     start_at_task: str = "",
     scm_branch: str = "",
     ee: int = 5,
-    become_enabled: bool = False,
+    become_enabled: bool | None = False,
+    omit_become_enabled: bool = False,
     transitions: list[str] | None = None,
     elapsed: float = 1.5,
     job_explanation: str = "",
@@ -107,13 +108,14 @@ def _job(
         "start_at_task": start_at_task,
         "scm_branch": scm_branch,
         "execution_environment": ee,
-        "become_enabled": become_enabled,
         "status": status,
         "failed": failed,
         "elapsed": elapsed,
         "job_explanation": job_explanation,
         "result_traceback": result_traceback,
     }
+    if not omit_become_enabled:
+        obj["become_enabled"] = become_enabled
     if transitions is not None:
         obj["transitions"] = transitions
     return obj
@@ -405,6 +407,9 @@ class AwxRunTests(unittest.TestCase):
                 survey_enabled=True,
                 become_enabled=True,
             ),
+            # Paired templates with mismatched become_enabled
+            _tpl(19, "become-mismatch-check", "check", become_enabled=False),
+            _tpl(20, "become-mismatch-apply", "run", become_enabled=True),
         ]
         agent_survey = {
             "spec": [
@@ -513,6 +518,36 @@ class AwxRunTests(unittest.TestCase):
                     {"ansible_user": "automation", "awx_target_address": "203.0.113.10"}
                 ),
                 become_enabled=True,
+            ),
+            # Real AWX /api/v2/jobs/<id>/ omits become_enabled (or returns null)
+            119: _job(
+                119,
+                "agent-check-omit-become",
+                "check",
+                15,
+                inventory=24,
+                playbook="ansible/agent/playbook.yml",
+                limit="node-a",
+                extra_vars=json.dumps({"ansible_user": "automation", "awx_target_address": None}),
+                omit_become_enabled=True,
+            ),
+            120: _job(
+                120,
+                "agent-check-null-become",
+                "check",
+                15,
+                inventory=24,
+                playbook="ansible/agent/playbook.yml",
+                limit="node-a",
+                extra_vars=json.dumps({"ansible_user": "automation", "awx_target_address": None}),
+                become_enabled=None,
+            ),
+            121: _job(
+                121,
+                "become-mismatch-check",
+                "check",
+                19,
+                omit_become_enabled=True,
             ),
             # Malformed YAML containing a secret sentinel (d)
             117: _job(
@@ -751,6 +786,42 @@ class AwxRunTests(unittest.TestCase):
         self.assertEqual(added_override.returncode, 2)
         self.assertIn("extra_vars/survey", added_override.stderr)
         self.assertEqual(len(self.state.launch_posts), 1)
+
+    def test_become_enabled_validation_when_omitted_on_job(self) -> None:
+        omitted_ok = self._run(
+            "launch",
+            "agent-apply",
+            "--limit",
+            "node-a",
+            "--check-job",
+            "119",
+            "--confirm-apply",
+        )
+        self.assertEqual(omitted_ok.returncode, 0, omitted_ok.stderr)
+        self.assertEqual(len(self.state.launch_posts), 1)
+
+        null_ok = self._run(
+            "launch",
+            "agent-apply",
+            "--limit",
+            "node-a",
+            "--check-job",
+            "120",
+            "--confirm-apply",
+        )
+        self.assertEqual(null_ok.returncode, 0, null_ok.stderr)
+        self.assertEqual(len(self.state.launch_posts), 2)
+
+        mismatch = self._run(
+            "launch",
+            "become-mismatch-apply",
+            "--check-job",
+            "121",
+            "--confirm-apply",
+        )
+        self.assertEqual(mismatch.returncode, 2, mismatch.stderr)
+        self.assertIn("become_enabled does not match apply template", mismatch.stderr)
+        self.assertEqual(len(self.state.launch_posts), 2)
 
     def test_launch_failed_job_falls_back_and_redacts(self) -> None:
         res = self._run("launch", "fail-check")

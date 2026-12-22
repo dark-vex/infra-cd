@@ -622,10 +622,18 @@ def _validate_check_job(
             f"Check job #{check_job_id} historical execution_environment does not match apply template."
         )
 
-    if bool(check_job.get("become_enabled", False)) != bool(apply_tpl.get("become_enabled", False)):
+    apply_become = bool(apply_tpl.get("become_enabled", False))
+    if bool(check_tpl.get("become_enabled", False)) != apply_become:
         raise AwxError(
-            f"Check job #{check_job_id} historical become_enabled does not match apply template."
+            f"Check template #{check_tpl_id} become_enabled does not match apply template."
         )
+    # AWX's /api/v2/jobs/<id>/ serializer omits become_enabled (it is a JobTemplate
+    # setting and cannot be prompted on launch); still verify it when a server includes it.
+    if "become_enabled" in check_job and check_job.get("become_enabled") is not None:
+        if bool(check_job["become_enabled"]) != apply_become:
+            raise AwxError(
+                f"Check job #{check_job_id} historical become_enabled does not match apply template."
+            )
 
     apply_tpl_vars = _parse_extra_vars(apply_tpl.get("extra_vars"), "apply template")
     check_tpl_vars = _parse_extra_vars(check_tpl.get("extra_vars"), "check template")
