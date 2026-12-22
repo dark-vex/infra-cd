@@ -1,0 +1,326 @@
+---
+- name: Verify SOGo deployment and ISPConfig isolation
+  hosts: all
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: Gather package facts
+      ansible.builtin.package_facts:
+        manager: apt
+
+    - name: Assert sogo package is installed
+      ansible.builtin.assert:
+        that: "'sogo' in ansible_facts.packages"
+
+    - name: Check sogo systemd service state
+      ansible.builtin.systemd:
+        name: sogo
+      register: sogo_svc
+
+    - name: Assert sogo service is enabled and active
+      ansible.builtin.assert:
+        that:
+          - sogo_svc.status.UnitFileState == "enabled"
+          - sogo_svc.status.ActiveState == "active"
+
+    - name: Check /etc/sogo/sogo.conf stats
+      ansible.builtin.stat:
+        path: /etc/sogo/sogo.conf
+      register: sogo_conf_stat
+
+    - name: Assert /etc/sogo/sogo.conf permissions and ownership
+      ansible.builtin.assert:
+        that:
+          - sogo_conf_stat.stat.exists
+          - sogo_conf_stat.stat.mode == "0640"
+          - sogo_conf_stat.stat.pw_name == "root"
+          - sogo_conf_stat.stat.gr_name == "sogo"
+
+    - name: Read /etc/sogo/sogo.conf content
+      ansible.builtin.slurp:
+        src: /etc/sogo/sogo.conf
+      register: sogo_conf_raw
+
+    - name: Check memcached systemd service state
+      ansible.builtin.systemd:
+        name: memcached
+      register: sogo_memcached_svc
+
+    - name: Assert memcached service is enabled and active
+      ansible.builtin.assert:
+        that:
+          - sogo_memcached_svc.status.UnitFileState == "enabled"
+          - sogo_memcached_svc.status.ActiveState == "active"
+
+    - name: Assert key SOGo security and ISPConfig settings
+      ansible.builtin.assert:
+        that:
+          - "'userPasswordAlgorithm = crypt;' in (sogo_conf_raw.content | b64decode)"
+          - "'SOGoPasswordChangeEnabled = NO;' in (sogo_conf_raw.content | b64decode)"
+          - "'SOGoSieveScriptsEnabled = NO;' in (sogo_conf_raw.content | b64decode)"
+          - "'SOGoTrustProxyAuthentication = NO;' in (sogo_conf_raw.content | b64decode)"
+          - "'isAddressBook = NO;' in (sogo_conf_raw.content | b64decode)"
+          - "'SOGoMemcachedHost = \"127.0.0.1\";' in (sogo_conf_raw.content | b64decode)"
+          - "'imaps://mail1.example.invalid:993/' in (sogo_conf_raw.content | b64decode)"
+          - "'smtp://mail1.example.invalid:587/?tls=YES' in (sogo_conf_raw.content | b64decode)"
+
+    - name: Check permissions on backup config, script, /etc/default/sogo, and cron
+      ansible.builtin.stat:
+        path: "{{ item.path }}"
+      loop:
+        - { path: /etc/sogo/backup.my.cnf, mode: "0600" }
+        - { path: /usr/local/sbin/sogo-backup.sh, mode: "0750" }
+        - { path: /etc/default/sogo, mode: "0644" }
+        - { path: /etc/cron.d/sogo-backup, mode: "0644" }
+      register: sogo_file_stats
+
+    - name: Assert file permissions match security baseline
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.mode == item.item.mode
+      loop: "{{ sogo_file_stats.results }}"
+
+    - name: Read /etc/cron.d/sogo-backup content
+      ansible.builtin.slurp:
+        src: /etc/cron.d/sogo-backup
+      register: sogo_cron_raw
+
+    - name: Assert backup cron appends logs instead of truncating
+      ansible.builtin.assert:
+        that:
+          - "'>>/var/log/sogo-backup.log 2>&1' in (sogo_cron_raw.content | b64decode)"
+
+    - name: Check global Debian SOGo Apache conf is disabled
+      ansible.builtin.stat:
+        path: /etc/apache2/conf-enabled/SOGo.conf
+      register: sogo_global_apache
+
+    - name: Assert global SOGo Apache conf is absent
+      ansible.builtin.assert:
+        that: not sogo_global_apache.stat.exists
+
+    - name: Query sogo.sogo_users as least-privilege sogo user
+      ansible.builtin.command:
+        cmd: mariadb --defaults-file=/etc/sogo/backup.my.cnf --batch --raw -N sogo
+        stdin: "SELECT c_uid FROM sogo_users ORDER BY c_uid;"
+      register: sogo_view_rows
+      changed_when: false
+
+    - name: Assert sogo_users view returns only active IMAP-enabled server_id=2 users
+      ansible.builtin.assert:
+        that:
+          - sogo_view_rows.stdout_lines == ['alice@example.invalid', 'bob@example.invalid']
+
+    - name: Verify sogo user cannot read dbispconfig.mail_user directly
+      ansible.builtin.command:
+        cmd: mariadb --defaults-file=/etc/sogo/backup.my.cnf --batch --raw -N dbispconfig
+        stdin: "SELECT COUNT(*) FROM mail_user;"
+      register: sogo_dbisp_direct
+      changed_when: false
+      failed_when: false
+
+    - name: Assert direct dbispconfig access is denied
+      ansible.builtin.assert:
+        that: sogo_dbisp_direct.rc != 0
+
+    - name: Verify sogo user cannot update mailbox password through sogo_users view
+      ansible.builtin.command:
+        cmd: mariadb --defaults-file=/etc/sogo/backup.my.cnf --batch --raw -N sogo
+        stdin: "UPDATE sogo_users SET c_password = 'tampered' WHERE c_uid = 'alice@example.invalid';"
+      register: sogo_view_update
+      changed_when: false
+      failed_when: false
+
+    - name: Assert sogo_users view is non-updatable
+      ansible.builtin.assert:
+        that: sogo_view_update.rc != 0
+        fail_msg: "sogo_users view must be non-updatable (ALGORITHM=TEMPTABLE)"
+
+    - name: Verify sogo_users view metadata reports non-updatable DEFINER TEMPTABLE
+      ansible.builtin.command:
+        cmd: mariadb --defaults-file=/etc/sogo/backup.my.cnf --batch --raw -N information_schema
+        stdin: "SELECT SECURITY_TYPE, IS_UPDATABLE FROM VIEWS WHERE TABLE_SCHEMA='sogo' AND TABLE_NAME='sogo_users';"
+      register: sogo_view_meta
+      changed_when: false
+
+    - name: Assert sogo_users SECURITY_TYPE is DEFINER and IS_UPDATABLE is NO
+      ansible.builtin.assert:
+        that:
+          - sogo_view_meta.stdout.strip() == "DEFINER\tNO"
+        fail_msg: "Expected DEFINER\\tNO, got: {{ sogo_view_meta.stdout }}"
+
+    - name: Check SHOW GRANTS for sogo user
+      ansible.builtin.command:
+        cmd: mariadb --defaults-file=/etc/sogo/backup.my.cnf --batch --raw -N
+        stdin: "SHOW GRANTS;"
+      register: sogo_grants
+      changed_when: false
+
+    - name: Assert sogo user has no global or dbispconfig privileges
+      ansible.builtin.assert:
+        that:
+          - "'WITH GRANT OPTION' not in (sogo_grants.stdout | upper)"
+          - "'DBISPCONFIG' not in (sogo_grants.stdout | upper)"
+          - "'PROCESS' not in (sogo_grants.stdout | upper)"
+          - "sogo_grants.stdout_lines | length == 2"
+        fail_msg: "Unexpected grants: {{ sogo_grants.stdout }}"
+
+    - name: Read ISPConfig stub state
+      ansible.builtin.slurp:
+        src: /tmp/ispconfig-stub-state.json
+      register: sogo_stub_state_raw
+
+    - name: Assert ISPConfig vhost created, updated by side_effect, and logout called
+      vars:
+        stub: "{{ sogo_stub_state_raw.content | b64decode | from_json }}"
+        rec: "{{ (sogo_stub_state_raw.content | b64decode | from_json).domains['1'] }}"
+      ansible.builtin.assert:
+        that:
+          - stub.logout_count | int >= 2
+          - stub.update_count | int >= 1
+          - rec.domain == "mail.example.invalid"
+          - rec.allow_override == "All"
+          - rec.ssl == "y"
+          - rec.ssl_letsencrypt == "y"
+          - rec.rewrite_to_https == "y"
+          - rec.php == "no"
+          - "'ProxyPass /.well-known/acme-challenge !' in rec.apache_directives"
+
+    - name: Validate Apache2 configuration syntax
+      ansible.builtin.command: apache2ctl configtest
+      changed_when: false
+
+    - name: Test root redirect on mail.example.invalid
+      ansible.builtin.command:
+        cmd: "curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' -H 'Host: mail.example.invalid' http://127.0.0.1/"
+      register: sogo_root_resp
+      changed_when: false
+
+    - name: Assert root redirects to /SOGo
+      ansible.builtin.assert:
+        that:
+          - sogo_root_resp.stdout is match('^301 .*/SOGo$')
+        fail_msg: "Expected 301 redirect to /SOGo, got: {{ sogo_root_resp.stdout }}"
+
+    - name: Test SOGo UI through Apache on mail.example.invalid
+      ansible.builtin.command:
+        cmd: "curl -sS -L -w '\\n%{http_code}' -H 'Host: mail.example.invalid' http://127.0.0.1/SOGo/"
+      register: sogo_ui_resp
+      changed_when: false
+      retries: 10
+      delay: 1
+      until: sogo_ui_resp.stdout_lines[-1] == "200"
+
+    - name: Assert SOGo login page rendered
+      ansible.builtin.assert:
+        that:
+          - sogo_ui_resp.stdout_lines[-1] == "200"
+          - "'SOGo' in sogo_ui_resp.stdout"
+
+    - name: Test .well-known/caldav redirect on mail.example.invalid
+      ansible.builtin.command:
+        cmd: "curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' -H 'Host: mail.example.invalid' http://127.0.0.1/.well-known/caldav"
+      register: sogo_caldav_resp
+      changed_when: false
+
+    - name: Test .well-known/carddav redirect on mail.example.invalid
+      ansible.builtin.command:
+        cmd: "curl -sS -o /dev/null -w '%{http_code} %{redirect_url}' -H 'Host: mail.example.invalid' http://127.0.0.1/.well-known/carddav"
+      register: sogo_carddav_resp
+      changed_when: false
+
+    - name: Assert CalDAV and CardDAV redirect to /SOGo/dav/
+      ansible.builtin.assert:
+        that:
+          - sogo_caldav_resp.stdout is match('^301 .*/SOGo/dav/$')
+          - sogo_carddav_resp.stdout is match('^301 .*/SOGo/dav/$')
+        fail_msg: "Expected 301 to /SOGo/dav/, got caldav={{ sogo_caldav_resp.stdout }} carddav={{ sogo_carddav_resp.stdout }}"
+
+    - name: Test ACME challenge path is preserved on mail.example.invalid
+      ansible.builtin.command:
+        cmd: "curl -sS -w '\\n%{http_code}' -H 'Host: mail.example.invalid' http://127.0.0.1/.well-known/acme-challenge/test-token"
+      register: sogo_acme_resp
+      changed_when: false
+
+    - name: Assert ACME challenge returns acme-ok
+      ansible.builtin.assert:
+        that:
+          - sogo_acme_resp.stdout_lines[-1] == "200"
+          - "'acme-ok' in sogo_acme_resp.stdout"
+        fail_msg: "Expected 200 acme-ok, got: {{ sogo_acme_resp.stdout }}"
+
+    - name: Find a static file under SOGo WebServerResources (following symlink)
+      ansible.builtin.command:
+        cmd: find -L /usr/lib/GNUstep/SOGo/WebServerResources -maxdepth 3 -type f ( -name '*.svg' -o -name '*.png' -o -name '*.css' )
+      register: sogo_static_files
+      changed_when: false
+
+    - name: Test /SOGo/WebServerResources Alias serves HTTP 200 (not intercepted by ProxyPass)
+      vars:
+        rel_asset: "{{ sogo_static_files.stdout_lines[0] | regex_replace('^/usr/lib/GNUstep/SOGo/WebServerResources/', '') }}"
+      ansible.builtin.command:
+        cmd: "curl -sS -o /dev/null -w '%{http_code}' -H 'Host: mail.example.invalid' http://127.0.0.1/SOGo/WebServerResources/{{ rel_asset }}"
+      register: sogo_static_resp
+      changed_when: false
+      when: sogo_static_files.stdout_lines | length > 0
+
+    - name: Test /SOGo.woa/WebServerResources Alias serves HTTP 200
+      vars:
+        rel_asset: "{{ sogo_static_files.stdout_lines[0] | regex_replace('^/usr/lib/GNUstep/SOGo/WebServerResources/', '') }}"
+      ansible.builtin.command:
+        cmd: "curl -sS -o /dev/null -w '%{http_code}' -H 'Host: mail.example.invalid' http://127.0.0.1/SOGo.woa/WebServerResources/{{ rel_asset }}"
+      register: sogo_static_woa_resp
+      changed_when: false
+      when: sogo_static_files.stdout_lines | length > 0
+
+    - name: Assert both static resource Aliases returned 200
+      ansible.builtin.assert:
+        that:
+          - sogo_static_files.stdout_lines | length > 0
+          - sogo_static_resp.stdout == "200"
+          - sogo_static_woa_resp.stdout == "200"
+
+    - name: Test /SOGo does NOT leak onto other.example.invalid
+      ansible.builtin.command:
+        cmd: "curl -sS -o /dev/null -w '%{http_code}' -H 'Host: other.example.invalid' http://127.0.0.1/SOGo"
+      register: sogo_other_resp
+      changed_when: false
+
+    - name: Assert /SOGo returns 404 on other hosted site
+      ansible.builtin.assert:
+        that:
+          - sogo_other_resp.stdout == "404"
+        fail_msg: "Expected 404 on other.example.invalid, got: {{ sogo_other_resp.stdout }}"
+
+    - name: Run SOGo backup script (fresh install, 0 user profiles)
+      ansible.builtin.command: /usr/local/sbin/sogo-backup.sh
+      register: sogo_backup_run
+      changed_when: true
+
+    - name: Find backup archives created in /var/backups/sogo
+      ansible.builtin.find:
+        paths: /var/backups/sogo
+        patterns:
+          - "sogo-db-*.sql.gz"
+      register: sogo_backups
+
+    - name: Assert MariaDB backup archive exists and is non-empty
+      ansible.builtin.assert:
+        that:
+          - (sogo_backups.files | length) >= 1
+          - (sogo_backups.files | map(attribute='size') | max) > 20
+
+    - name: Verify MariaDB backup archive integrity and contents
+      ansible.builtin.command:
+        cmd: "gzip -dc {{ sogo_backups.files[0].path }}"
+      register: sogo_dump_content
+      changed_when: false
+
+    - name: Assert dump contains SOGo schema tables
+      ansible.builtin.assert:
+        that:
+          - "'sogo_user_profile' in sogo_dump_content.stdout"
+          - "'sogo_folder_info' in sogo_dump_content.stdout"
+          - "'_sogo_view_meta' in sogo_dump_content.stdout"
