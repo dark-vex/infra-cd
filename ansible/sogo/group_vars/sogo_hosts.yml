@@ -1,0 +1,57 @@
+---
+# Non-secret defaults for SOGo on Debian 12 with ISPConfig 3 (Apache + MariaDB + Memcached).
+sogo_prefork: 3
+sogo_listen_host: "127.0.0.1"
+sogo_listen_port: 20000
+sogo_timezone: "Europe/Zurich"
+sogo_language: "English"
+sogo_memcached_host: "127.0.0.1"
+
+sogo_db_host: "127.0.0.1"
+sogo_db_port: 3306
+sogo_db_name: "sogo"
+sogo_db_user: "sogo"
+
+sogo_ispconfig_db_name: "dbispconfig"
+sogo_ispconfig_mail_server_id: 2
+sogo_ispconfig_web_server_id: 1
+sogo_ispconfig_client_id: 1
+# Optional guard: when set, refuse updating an existing ISPConfig record whose sys_groupid differs.
+sogo_ispconfig_expected_sys_groupid: ""
+sogo_ispconfig_mysql_conf: "/usr/local/ispconfig/server/lib/mysql_clientdb.conf"
+# Leave empty to read $clientdb_* credentials from sogo_ispconfig_mysql_conf on the host.
+sogo_db_admin_user: ""
+sogo_db_admin_password: ""
+
+sogo_imap_scheme: "imaps"
+sogo_imap_port: 993
+sogo_smtp_port: 587
+sogo_smtp_tls: true
+# Keep disabled so password changes stay in ISPConfig (sys_datalog replication).
+sogo_password_change_enabled: false
+# Keep disabled unless Dovecot ManageSieve is enabled and separated from ISPConfig .sieve files.
+sogo_sieve_scripts_enabled: false
+# Keep disabled on multi-tenant mail servers so users cannot enumerate other customers' mailboxes.
+sogo_address_book_enabled: false
+
+# Disable Debian's global /etc/apache2/conf-enabled/SOGo.conf so /SOGo only serves
+# on the dedicated ISPConfig vhost.
+sogo_disable_global_apache_conf: true
+
+sogo_ispconfig_manage_vhost: true
+sogo_ispconfig_api_url: "https://127.0.0.1:8080/remote/json.php"
+# ISPConfig panel on 127.0.0.1:8080 typically presents a self-signed or public-hostname cert.
+sogo_ispconfig_api_validate_certs: false
+sogo_ispconfig_ssl: "y"
+sogo_ispconfig_ssl_letsencrypt: "y"
+sogo_ispconfig_rewrite_to_https: "y"
+
+sogo_backup_enabled: true
+sogo_backup_dir: "/var/backups/sogo"
+sogo_backup_retention_days: 14
+sogo_backup_cron_hour: "3"
+sogo_backup_cron_minute: "15"
+
+# 1Password Connect item coordinates (fetched in playbook.yml only, never in Molecule).
+sogo_1password_vault: "Homelab"
+sogo_1password_item: "SOGo_web1_bio"

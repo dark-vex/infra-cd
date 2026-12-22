@@ -1,0 +1,16 @@
+---
+- name: Restart sogo
+  ansible.builtin.systemd:
+    name: sogo
+    state: restarted
+  # In --check mode on a fresh host, the sogo package is not installed yet so
+  # the systemd unit file does not exist.
+  when:
+    - not ansible_check_mode or (sogo_unit_stat.stat.exists | default(false))
+
+- name: Reload apache2
+  ansible.builtin.systemd:
+    name: apache2
+    state: reloaded
+  when:
+    - not ansible_check_mode or (sogo_apache_unit_stat.stat.exists | default(false))

@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# Managed by ansible/sogo — daily backup of SOGo user state and MariaDB tables.
+# Runs logical and SQL backups independently with exclusive --defaults-file,
+# atomic temp files + gzip integrity checks, flock, and pruning only on success.
+set -uo pipefail
+
+BACKUP_DIR="{{ sogo_backup_dir }}"
+RETENTION_DAYS="{{ sogo_backup_retention_days }}"
+STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+CNF="/etc/sogo/backup.my.cnf"
+DB_NAME="{{ sogo_db_name }}"
+RC=0
+
+echo "=== SOGo backup started ${STAMP} ==="
+
+mkdir -p /run/lock "${BACKUP_DIR}"
+chmod 0750 "${BACKUP_DIR}"
+
+exec 9>/run/lock/sogo-backup.lock
+if ! flock -n 9; then
+  echo "ERROR: another SOGo backup run is already holding /run/lock/sogo-backup.lock" >&2
+  exit 1
+fi
+
+MYSQL_BIN="$(command -v mariadb || command -v mysql)"
+DUMP_BIN="$(command -v mariadb-dump || command -v mysqldump)"
+if [ -z "${MYSQL_BIN}" ] || [ -z "${DUMP_BIN}" ]; then
+  echo "ERROR: mariadb/mariadb-dump client binaries not found" >&2
+  exit 1
+fi
+
+# 1. SOGo logical backup (profiles, calendars, contacts)
+# Stage in a sogo-owned temp dir so /var/backups/sogo stays 0750 root:root.
+# sogo-tool backup ALL exits 255 silently when sogo_user_profile has 0 rows.
+if ! PROFILE_COUNT="$("${MYSQL_BIN}" --defaults-file="${CNF}" --batch --raw -N "${DB_NAME}" \
+  -e "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='${DB_NAME}' AND TABLE_NAME='sogo_user_profile';")"; then
+  echo "ERROR: failed to query sogo_user_profile table existence" >&2
+  RC=1
+else
+  USER_ROWS=0
+  QUERY_OK=1
+  if [ "${PROFILE_COUNT}" = "1" ]; then
+    if ! USER_ROWS="$("${MYSQL_BIN}" --defaults-file="${CNF}" --batch --raw -N "${DB_NAME}" \
+      -e "SELECT COUNT(*) FROM sogo_user_profile;")"; then
+      echo "ERROR: failed to query sogo_user_profile row count" >&2
+      RC=1
+      QUERY_OK=0
+    fi
+  fi
+
+  if [ "${QUERY_OK}" -eq 1 ]; then
+    if command -v sogo-tool >/dev/null 2>&1 && [ "${USER_ROWS}" -gt 0 ]; then
+      SOGO_TOOL_DIR="$(mktemp -d -t sogo-tool-XXXXXX)"
+      SOGO_TOOL_TMP="${BACKUP_DIR}/.sogo-tool-${STAMP}.tar.gz.tmp"
+      if chown sogo:sogo "${SOGO_TOOL_DIR}" \
+        && chmod 0750 "${SOGO_TOOL_DIR}" \
+        && su -s /bin/bash sogo -c "/usr/sbin/sogo-tool backup '${SOGO_TOOL_DIR}' ALL" \
+        && tar -C "${SOGO_TOOL_DIR}" -czf "${SOGO_TOOL_TMP}" . \
+        && gzip -t "${SOGO_TOOL_TMP}" \
+        && chmod 0640 "${SOGO_TOOL_TMP}" \
+        && mv -f "${SOGO_TOOL_TMP}" "${BACKUP_DIR}/sogo-tool-${STAMP}.tar.gz"; then
+        echo "OK: sogo-tool backup written (${BACKUP_DIR}/sogo-tool-${STAMP}.tar.gz)"
+      else
+        echo "ERROR: sogo-tool backup failed" >&2
+        rm -f "${SOGO_TOOL_TMP}"
+        RC=1
+      fi
+      rm -rf "${SOGO_TOOL_DIR}"
+    else
+      echo "INFO: No SOGo user profiles present (rows=${USER_ROWS}); skipping sogo-tool backup."
+    fi
+  fi
+fi
+
+# 2. MariaDB dump of SOGo-owned tables (always attempted independently;
+# --ignore-table avoids DEFINER error on sogo_users view)
+DB_TMP="${BACKUP_DIR}/.sogo-db-${STAMP}.sql.gz.tmp"
+if "${DUMP_BIN}" \
+  --defaults-file="${CNF}" \
+  --single-transaction \
+  --no-tablespaces \
+  --ignore-table="${DB_NAME}.sogo_users" \
+  "${DB_NAME}" | gzip -c > "${DB_TMP}" \
+  && gzip -t "${DB_TMP}" \
+  && chmod 0640 "${DB_TMP}" \
+  && mv -f "${DB_TMP}" "${BACKUP_DIR}/sogo-db-${STAMP}.sql.gz"; then
+  echo "OK: MariaDB dump written (${BACKUP_DIR}/sogo-db-${STAMP}.sql.gz)"
+else
+  echo "ERROR: MariaDB dump failed" >&2
+  rm -f "${DB_TMP}"
+  RC=1
+fi
+
+# 3. Retention pruning (only when all backup steps succeeded)
+if [ "${RC}" -eq 0 ]; then
+  find "${BACKUP_DIR}" -maxdepth 1 -type f \( -name 'sogo-tool-*.tar.gz' -o -name 'sogo-db-*.sql.gz' \) -mtime "+${RETENTION_DAYS}" -delete
+fi
+
+echo "=== SOGo backup finished rc=${RC} ==="
+exit "${RC}"

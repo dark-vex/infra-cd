@@ -1,0 +1,244 @@
+---
+# Idempotently create or update the dedicated SOGo vhost in ISPConfig 3 via
+# its Remote JSON API (/remote/json.php). Never hand-edits sites-enabled/.
+- name: Render desired ISPConfig Apache directives for SOGo
+  ansible.builtin.set_fact:
+    sogo_crlf: "\r\n"
+    sogo_lf: "\n"
+    sogo_ispconfig_apache_directives: >-
+      {{ lookup('ansible.builtin.template', sogo_templates_dir + '/ispconfig-apache-directives.conf.j2') | trim }}
+
+- name: Build desired ISPConfig web_domain parameters
+  ansible.builtin.set_fact:
+    sogo_ispconfig_desired_params:
+      server_id: "{{ sogo_ispconfig_web_server_id | string }}"
+      ip_address: "*"
+      ipv6_address: ""
+      domain: "{{ sogo_public_hostname }}"
+      type: "vhost"
+      vhost_type: "name"
+      subdomain: "none"
+      hd_quota: "-1"
+      traffic_quota: "-1"
+      php: "no"
+      ssl: "{{ sogo_ispconfig_ssl }}"
+      ssl_letsencrypt: "{{ sogo_ispconfig_ssl_letsencrypt }}"
+      rewrite_to_https: "{{ sogo_ispconfig_rewrite_to_https }}"
+      http_port: "80"
+      https_port: "443"
+      allow_override: "All"
+      active: "y"
+      apache_directives: "{{ sogo_ispconfig_apache_directives }}"
+    # Real ISPConfig sites_web_domain_add validates these fields even when php='no'
+    # and MariaDB STRICT_TRANS_TABLES rejects omitted ENUM columns inserted as ''.
+    sogo_ispconfig_create_defaults:
+      pm: "ondemand"
+      pm_process_idle_timeout: "10"
+      pm_max_requests: "0"
+
+- name: Reconcile SOGo vhost through ISPConfig JSON API
+  block:
+    - name: Log in to ISPConfig Remote JSON API
+      ansible.builtin.uri:
+        url: "{{ sogo_ispconfig_api_url }}?login"
+        method: POST
+        body_format: json
+        body:
+          username: "{{ sogo_ispconfig_api_user }}"
+          password: "{{ sogo_ispconfig_api_password }}"
+          client_login: false
+        validate_certs: "{{ sogo_ispconfig_api_validate_certs | bool }}"
+        return_content: true
+      register: sogo_ispconfig_login
+      changed_when: false
+      check_mode: false
+      no_log: true
+
+    - name: Validate ISPConfig API session
+      ansible.builtin.assert:
+        that:
+          - sogo_ispconfig_login.json.code | default('') == 'ok'
+          - sogo_ispconfig_login.json.response is string
+          - sogo_ispconfig_login.json.response | length > 0
+        fail_msg: >-
+          ISPConfig API login failed (code={{ sogo_ispconfig_login.json.code | default('unknown') }}).
+      no_log: true
+
+    - name: Store ISPConfig API session ID
+      ansible.builtin.set_fact:
+        sogo_ispconfig_session_id: "{{ sogo_ispconfig_login.json.response }}"
+      no_log: true
+
+    - name: Look up existing ISPConfig web_domain record
+      ansible.builtin.uri:
+        url: "{{ sogo_ispconfig_api_url }}?sites_web_domain_get"
+        method: POST
+        body_format: json
+        body:
+          session_id: "{{ sogo_ispconfig_session_id }}"
+          primary_id:
+            domain: "{{ sogo_public_hostname }}"
+        validate_certs: "{{ sogo_ispconfig_api_validate_certs | bool }}"
+        return_content: true
+      register: sogo_ispconfig_lookup
+      changed_when: false
+      check_mode: false
+      no_log: true
+
+    - name: Validate ISPConfig web_domain lookup response
+      ansible.builtin.assert:
+        that:
+          - sogo_ispconfig_lookup.json.code | default('') == 'ok'
+          - sogo_ispconfig_lookup.json.response is sequence
+          - sogo_ispconfig_lookup.json.response is not mapping
+          - sogo_ispconfig_lookup.json.response | length <= 1
+        fail_msg: >-
+          ISPConfig sites_web_domain_get failed or returned unexpected shape
+          (code={{ sogo_ispconfig_lookup.json.code | default('unknown') }},
+          message={{ sogo_ispconfig_lookup.json.message | default('') }}).
+
+    - name: Determine whether ISPConfig web_domain needs create or update
+      ansible.builtin.set_fact:
+        sogo_ispconfig_existing: >-
+          {{ (sogo_ispconfig_lookup.json.response | length > 0)
+             | ternary(sogo_ispconfig_lookup.json.response[0], {}) }}
+        sogo_ispconfig_needs_create: "{{ sogo_ispconfig_lookup.json.response | length == 0 }}"
+      no_log: true
+      diff: false
+
+    - name: Assert existing ISPConfig record is safe to manage for SOGo
+      ansible.builtin.assert:
+        that:
+          - sogo_ispconfig_existing.get('server_id', '') | string == sogo_ispconfig_desired_params.server_id | string
+          - sogo_ispconfig_existing.get('type', '') | string == 'vhost'
+          - sogo_ispconfig_existing.get('vhost_type', '') | string == 'name'
+          - >-
+            ('Managed by ansible/sogo' in (sogo_ispconfig_existing.get('apache_directives', '') | default('', true)))
+            or (
+              ((sogo_ispconfig_existing.get('apache_directives', '') | default('', true) | trim | length) == 0)
+              and ((sogo_ispconfig_expected_sys_groupid | default('', true) | string | length) > 0)
+            )
+          - >-
+            ((sogo_ispconfig_expected_sys_groupid | default('', true) | string | length) == 0)
+            or (sogo_ispconfig_existing.get('sys_groupid', '') | string == sogo_ispconfig_expected_sys_groupid | string)
+        fail_msg: >-
+          Refusing to update existing ISPConfig domain record: server_id, type,
+          vhost_type, Managed-by marker, or expected sys_groupid does not match.
+      when: not (sogo_ispconfig_needs_create | bool)
+      no_log: true
+
+    - name: Compute exact ISPConfig web_domain drift
+      ansible.builtin.set_fact:
+        sogo_ispconfig_needs_update: >-
+          {{
+            (not sogo_ispconfig_needs_create) and (
+              (sogo_ispconfig_existing.get('server_id', '') | string != sogo_ispconfig_desired_params.server_id | string) or
+              (sogo_ispconfig_existing.get('ip_address', '') | string != sogo_ispconfig_desired_params.ip_address | string) or
+              (sogo_ispconfig_existing.get('type', '') | string != sogo_ispconfig_desired_params.type | string) or
+              (sogo_ispconfig_existing.get('vhost_type', '') | string != sogo_ispconfig_desired_params.vhost_type | string) or
+              (sogo_ispconfig_existing.get('subdomain', '') | string != sogo_ispconfig_desired_params.subdomain | string) or
+              (sogo_ispconfig_existing.get('php', '') | string != sogo_ispconfig_desired_params.php | string) or
+              (sogo_ispconfig_existing.get('ssl', '') | string != sogo_ispconfig_desired_params.ssl | string) or
+              (sogo_ispconfig_existing.get('ssl_letsencrypt', '') | string != sogo_ispconfig_desired_params.ssl_letsencrypt | string) or
+              (sogo_ispconfig_existing.get('rewrite_to_https', '') | string != sogo_ispconfig_desired_params.rewrite_to_https | string) or
+              (sogo_ispconfig_existing.get('http_port', '') | string != sogo_ispconfig_desired_params.http_port | string) or
+              (sogo_ispconfig_existing.get('https_port', '') | string != sogo_ispconfig_desired_params.https_port | string) or
+              (sogo_ispconfig_existing.get('allow_override', '') | string != sogo_ispconfig_desired_params.allow_override | string) or
+              (sogo_ispconfig_existing.get('active', '') | string != sogo_ispconfig_desired_params.active | string) or
+              ((sogo_ispconfig_existing.get('apache_directives', '') | default('', true) | replace(sogo_crlf, sogo_lf) | trim)
+               != (sogo_ispconfig_apache_directives | replace(sogo_crlf, sogo_lf) | trim))
+            )
+          }}
+      no_log: true
+      diff: false
+
+    - name: Report planned ISPConfig web_domain creation in check mode
+      ansible.builtin.debug:
+        msg: "Would create ISPConfig web_domain via sites_web_domain_add."
+      when:
+        - ansible_check_mode
+        - sogo_ispconfig_needs_create | bool
+      changed_when: true
+
+    - name: Create ISPConfig web_domain via Remote JSON API
+      ansible.builtin.uri:
+        url: "{{ sogo_ispconfig_api_url }}?sites_web_domain_add"
+        method: POST
+        body_format: json
+        body:
+          session_id: "{{ sogo_ispconfig_session_id }}"
+          client_id: "{{ sogo_ispconfig_client_id | int }}"
+          params: "{{ sogo_ispconfig_create_defaults | combine(sogo_ispconfig_desired_params) }}"
+        validate_certs: "{{ sogo_ispconfig_api_validate_certs | bool }}"
+        return_content: true
+      register: sogo_ispconfig_create_result
+      changed_when: true
+      no_log: true
+      when:
+        - not ansible_check_mode
+        - sogo_ispconfig_needs_create | bool
+
+    - name: Verify ISPConfig web_domain create response
+      ansible.builtin.assert:
+        that:
+          - sogo_ispconfig_create_result.json.code | default('') == 'ok'
+        fail_msg: >-
+          ISPConfig sites_web_domain_add failed
+          (code={{ sogo_ispconfig_create_result.json.code | default('unknown') }},
+          message={{ sogo_ispconfig_create_result.json.message | default('') }}).
+      when:
+        - not ansible_check_mode
+        - sogo_ispconfig_needs_create | bool
+
+    - name: Report planned ISPConfig web_domain update in check mode
+      ansible.builtin.debug:
+        msg: "Would update ISPConfig web_domain via sites_web_domain_update."
+      when:
+        - ansible_check_mode
+        - sogo_ispconfig_needs_update | bool
+      changed_when: true
+
+    - name: Update ISPConfig web_domain via Remote JSON API
+      ansible.builtin.uri:
+        url: "{{ sogo_ispconfig_api_url }}?sites_web_domain_update"
+        method: POST
+        body_format: json
+        body:
+          session_id: "{{ sogo_ispconfig_session_id }}"
+          client_id: "{{ sogo_ispconfig_client_id | int }}"
+          primary_id: "{{ sogo_ispconfig_existing.domain_id | int }}"
+          params: "{{ sogo_ispconfig_existing | combine(sogo_ispconfig_desired_params) }}"
+        validate_certs: "{{ sogo_ispconfig_api_validate_certs | bool }}"
+        return_content: true
+      register: sogo_ispconfig_update_result
+      changed_when: true
+      no_log: true
+      when:
+        - not ansible_check_mode
+        - sogo_ispconfig_needs_update | bool
+
+    - name: Verify ISPConfig web_domain update response
+      ansible.builtin.assert:
+        that:
+          - sogo_ispconfig_update_result.json.code | default('') == 'ok'
+        fail_msg: >-
+          ISPConfig sites_web_domain_update failed
+          (code={{ sogo_ispconfig_update_result.json.code | default('unknown') }},
+          message={{ sogo_ispconfig_update_result.json.message | default('') }}).
+      when:
+        - not ansible_check_mode
+        - sogo_ispconfig_needs_update | bool
+  always:
+    - name: Log out from ISPConfig Remote JSON API
+      ansible.builtin.uri:
+        url: "{{ sogo_ispconfig_api_url }}?logout"
+        method: POST
+        body_format: json
+        body:
+          session_id: "{{ sogo_ispconfig_session_id }}"
+        validate_certs: "{{ sogo_ispconfig_api_validate_certs | bool }}"
+      when: sogo_ispconfig_session_id | default('') | length > 0
+      changed_when: false
+      check_mode: false
+      failed_when: false
+      no_log: true

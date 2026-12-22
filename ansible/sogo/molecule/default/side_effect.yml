@@ -1,0 +1,63 @@
+---
+- name: Inject drift (API record, CRLF, stale password, extra grant, tampered view) and reconcile
+  hosts: all
+  become: true
+  gather_facts: true
+
+  vars:
+    sogo_templates_dir: "{{ playbook_dir }}/../../templates"
+    sogo_files_dir: "{{ playbook_dir }}/../../files"
+    sogo_db_password: "test-sogo-db-pass-123"
+    sogo_ispconfig_api_user: "stub-ispconfig-api"
+    sogo_ispconfig_api_password: "stub-ispconfig-api-pass"
+    sogo_public_hostname: "mail.example.invalid"
+    sogo_mail_imap_host: "mail1.example.invalid"
+    sogo_mail_smtp_host: "mail1.example.invalid"
+    sogo_mail_domain: "example.invalid"
+
+  vars_files:
+    - ../../group_vars/sogo_hosts.yml
+
+  pre_tasks:
+    - name: Set Molecule host/API overrides
+      ansible.builtin.set_fact:
+        sogo_expected_hostname: "{{ ansible_facts['hostname'] }}"
+        sogo_ispconfig_api_url: "http://127.0.0.1:18080/remote/json.php"
+        sogo_ispconfig_api_validate_certs: false
+
+    - name: Inject CRLF line endings and allow_override drift into ISPConfig stub
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -c
+          - |
+            import json
+            p = "/tmp/ispconfig-stub-state.json"
+            with open(p, "r", encoding="utf-8") as fh:
+                st = json.load(fh)
+            rec = st["domains"]["1"]
+            rec["allow_override"] = "None"
+            rec["apache_directives"] = rec["apache_directives"].replace("\n", "\r\n")
+            with open(p, "w", encoding="utf-8") as fh:
+                json.dump(st, fh, indent=2)
+      changed_when: true
+
+    - name: Inject stale password, extra grant, and updatable MERGE view drift
+      ansible.builtin.command:
+        cmd: mariadb
+        stdin: |
+          ALTER USER 'sogo'@'127.0.0.1' IDENTIFIED BY 'stale-wrong-pass';
+          GRANT PROCESS ON *.* TO 'sogo'@'127.0.0.1';
+          FLUSH PRIVILEGES;
+          CREATE OR REPLACE ALGORITHM=MERGE SQL SECURITY DEFINER VIEW sogo.sogo_users AS
+            SELECT email AS c_uid, login AS c_name, password AS c_password, name AS c_cn, email AS mail
+            FROM dbispconfig.mail_user;
+      changed_when: true
+
+  tasks:
+    - name: Re-run SOGo tasks to repair injected drift
+      ansible.builtin.import_tasks: ../../tasks/main.yml
+
+  handlers:
+    - name: Import handlers
+      ansible.builtin.import_tasks: ../../handlers/main.yml
