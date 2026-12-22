@@ -8,11 +8,11 @@
 #     OP_CONNECT_TOKEN);
 #   - credential `infra-cd-sops-ops` (separate AWX ops SOPS age key so Zabbix's
 #     TLS-PSK master and Super Admin API token stay isolated);
-#   - ten static-inventory inventories with SCM inventory sources reading
+#   - eleven static-inventory inventories with SCM inventory sources reading
 #     `ansible/<role>/inventory.yml` (NO SOPS credential and NO `infra-cd-ee` on
 #     sync, so SOPS files are never decrypted into AWX's database);
-#   - twenty job templates (`<role>-check` and `<role>-apply` for each role);
-#   - the `Infrastructure operators` team with Execute on the 16 non-admin-only
+#   - twenty-two job templates (`<role>-check` and `<role>-apply` for each role);
+#   - the `Infrastructure operators` team with Execute on the 18 non-admin-only
 #     templates (`k3s-embedded-registry-*` and `teleport-server-*` receive no
 #     operators Execute grant).
 #
@@ -20,7 +20,9 @@
 #   ansible/awx-zabbix-bootstrap/playbook.yml must already have created the
 #   organization `Monitoring`, project `infra-cd`, EE `infra-cd-ee`, credential
 #   type `infra-cd-sops`, Machine credential `awx-guest-ssh`, and notification
-#   template `Slack-Notifications`.
+#   template `Slack-Notifications`. After merging a new role, sync the
+#   `infra-cd` project in AWX before running this playbook so AWX sees the new
+#   playbook path.
 #
 # Usage (from this directory, cwd matters for ansible.cfg):
 #   export SOPS_AGE_KEY_FILE=...   OP_CONNECT_HOST=...   OP_CONNECT_TOKEN=...
@@ -100,7 +102,7 @@
     # awx_ops_sops_age_key, awx_ops_op_connect_host and awx_ops_op_connect_token
     # have NO defaults (fail-closed): supply them via a mode-600 extra-vars file.
 
-    # Operational roles managed by this playbook (20 templates: check + apply).
+    # Operational roles managed by this playbook (22 templates: check + apply).
     # `operators_execute: false` keeps break-glass/cluster-wide roles admin-only
     # (no Execute grant created for `Infrastructure operators`).
     awx_ops_playbooks:
@@ -163,6 +165,12 @@
         ask_limit: false
         op_connect: true
         operators_execute: false
+        timeout: 1800
+      - name: sogo
+        become: true
+        ask_limit: false
+        op_connect: true
+        operators_execute: true
         timeout: 1800
 
   tasks:

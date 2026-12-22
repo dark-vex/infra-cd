@@ -1,0 +1,14 @@
+---
+# SOGo webmail (Webmail + CalDAV/CardDAV) on web1 (bio), connecting to mail1 (bio).
+# Connection details and hostnames/domains (ansible_host, sogo_public_hostname,
+# sogo_mail_imap_host, sogo_mail_smtp_host, sogo_mail_domain) live in
+# host_vars/web1-bio.sops.yaml (SOPS-encrypted — see web1-bio.sops.yaml.example).
+all:
+  children:
+    sogo_hosts:
+      hosts:
+        web1-bio:
+          sogo_expected_hostname: web1
+          sogo_ispconfig_web_server_id: 1
+          sogo_ispconfig_mail_server_id: 2
+          sogo_ispconfig_client_id: 1

@@ -1,0 +1,50 @@
+// Managed by ansible/sogo — do not edit by hand.
+{
+  /* Database connection (dedicated sogo DB; read-only view over dbispconfig) */
+  SOGoProfileURL = "mysql://{{ sogo_db_user }}:{{ sogo_db_password }}@{{ sogo_db_host }}:{{ sogo_db_port }}/{{ sogo_db_name }}/sogo_user_profile";
+  OCSFolderInfoURL = "mysql://{{ sogo_db_user }}:{{ sogo_db_password }}@{{ sogo_db_host }}:{{ sogo_db_port }}/{{ sogo_db_name }}/sogo_folder_info";
+  OCSSessionsFolderURL = "mysql://{{ sogo_db_user }}:{{ sogo_db_password }}@{{ sogo_db_host }}:{{ sogo_db_port }}/{{ sogo_db_name }}/sogo_sessions_folder";
+
+  /* Local Memcached session/cache backend */
+  SOGoMemcachedHost = "{{ sogo_memcached_host }}";
+
+  /* Daemon binding */
+  WOPort = "{{ sogo_listen_host }}:{{ sogo_listen_port }}";
+  WOWorkersCount = {{ sogo_prefork }};
+
+  /* Never trust arbitrary client headers for authentication */
+  SOGoTrustProxyAuthentication = NO;
+
+  /* Mail server settings (IMAP/SMTP over private mail network with TLS) */
+  SOGoMailDomain = "{{ sogo_mail_domain }}";
+  SOGoIMAPServer = "{{ sogo_imap_scheme }}://{{ sogo_mail_imap_host }}:{{ sogo_imap_port }}/";
+  SOGoMailingMechanism = smtp;
+  SOGoSMTPServer = "smtp://{{ sogo_mail_smtp_host }}:{{ sogo_smtp_port }}/?tls={{ 'YES' if sogo_smtp_tls else 'NO' }}";
+  SOGoSMTPAuthenticationType = PLAIN;
+  SOGoForceExternalLoginWithEmail = YES;
+
+  /* Keep password changes and Sieve filters owned by ISPConfig */
+  SOGoPasswordChangeEnabled = {{ 'YES' if sogo_password_change_enabled else 'NO' }};
+  SOGoSieveScriptsEnabled = {{ 'YES' if sogo_sieve_scripts_enabled else 'NO' }};
+  SOGoVacationEnabled = NO;
+  SOGoForwardEnabled = NO;
+
+  /* Defaults and UX */
+  SOGoTimeZone = "{{ sogo_timezone }}";
+  SOGoLanguage = {{ sogo_language }};
+  SOGoAppointmentSendEMailNotifications = YES;
+  SOGoPageTitle = "Webmail";
+
+  /* SQL user source (read-only SQL SECURITY DEFINER view in sogo DB) */
+  SOGoUserSources = (
+    {
+      type = sql;
+      id = directory;
+      displayName = "Directory";
+      viewURL = "mysql://{{ sogo_db_user }}:{{ sogo_db_password }}@{{ sogo_db_host }}:{{ sogo_db_port }}/{{ sogo_db_name }}/sogo_users";
+      canAuthenticate = YES;
+      isAddressBook = {{ 'YES' if (sogo_address_book_enabled | bool) else 'NO' }};
+      userPasswordAlgorithm = crypt;
+    }
+  );
+}

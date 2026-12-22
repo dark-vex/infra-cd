@@ -1,0 +1,207 @@
+---
+- name: Prepare ISPConfig-faithful Debian 12 test container
+  hosts: all
+  become: true
+  gather_facts: true
+
+  vars:
+    isp_admin_user: "ispconfig_admin"
+    isp_admin_pass: "test#isp'admin\\pass\"1"
+
+  tasks:
+    - name: Install MariaDB, Apache2, curl, and Python 3 (leave memcached and Apache mods to role)
+      ansible.builtin.apt:
+        name:
+          - apache2
+          - cron
+          - curl
+          - mariadb-server
+          - python3
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Match web1 Apache sites-enabled include (load .vhost files)
+      ansible.builtin.replace:
+        path: /etc/apache2/apache2.conf
+        regexp: '^IncludeOptional sites-enabled/\*\.conf$'
+        replace: 'IncludeOptional sites-enabled/'
+
+    - name: Start MariaDB and Apache2
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        enabled: true
+        state: started
+      loop:
+        - mariadb
+        - apache2
+
+    - name: Write /root/.my.cnf to verify --defaults-file isolation
+      ansible.builtin.copy:
+        dest: /root/.my.cnf
+        owner: root
+        group: root
+        mode: "0600"
+        content: |
+          [client]
+          user=root
+          protocol=SOCKET
+
+    - name: Create password-authenticated MariaDB admin matching ISPConfig master
+      vars:
+        bs: "\\"
+        sq: "'"
+        isp_admin_pass_sql: "{{ isp_admin_pass | replace(bs, bs ~ bs) | replace(sq, sq ~ sq) }}"
+      ansible.builtin.command:
+        cmd: mariadb
+        stdin: |
+          CREATE USER IF NOT EXISTS '{{ isp_admin_user }}'@'127.0.0.1' IDENTIFIED BY '{{ isp_admin_pass_sql }}';
+          CREATE USER IF NOT EXISTS '{{ isp_admin_user }}'@'localhost' IDENTIFIED BY '{{ isp_admin_pass_sql }}';
+          GRANT ALL PRIVILEGES ON *.* TO '{{ isp_admin_user }}'@'127.0.0.1' WITH GRANT OPTION;
+          GRANT ALL PRIVILEGES ON *.* TO '{{ isp_admin_user }}'@'localhost' WITH GRANT OPTION;
+          FLUSH PRIVILEGES;
+      changed_when: true
+
+    - name: Create ISPConfig config and ACME challenge directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      loop:
+        - /usr/local/ispconfig/server/lib
+        - /usr/local/ispconfig/interface/acme/.well-known/acme-challenge
+        - /var/www/other.example.invalid/web
+
+    - name: Write ISPConfig mysql_clientdb.conf fixture (escaped PHP single-quoted password)
+      vars:
+        bs: "\\"
+        sq: "'"
+        isp_admin_pass_php: "{{ isp_admin_pass | replace(bs, bs ~ bs) | replace(sq, bs ~ sq) }}"
+      ansible.builtin.copy:
+        dest: /usr/local/ispconfig/server/lib/mysql_clientdb.conf
+        owner: root
+        group: root
+        mode: "0600"
+        content: |
+          <?php
+          $clientdb_host = '127.0.0.1';
+          $clientdb_user = '{{ isp_admin_user }}';
+          $clientdb_password = '{{ isp_admin_pass_php }}';
+
+    - name: Seed minimal dbispconfig fixture tables and test mailboxes
+      ansible.builtin.command:
+        cmd: mariadb
+        stdin: |
+          CREATE DATABASE IF NOT EXISTS dbispconfig CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+          CREATE TABLE IF NOT EXISTS dbispconfig.mail_domain (
+            domain_id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+            server_id INT UNSIGNED NOT NULL,
+            domain VARCHAR(255) NOT NULL,
+            active ENUM('n','y') NOT NULL DEFAULT 'y'
+          );
+          CREATE TABLE IF NOT EXISTS dbispconfig.mail_user (
+            mailuser_id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+            server_id INT UNSIGNED NOT NULL,
+            email VARCHAR(255) NOT NULL,
+            login VARCHAR(255) NOT NULL,
+            password VARCHAR(255) NOT NULL,
+            name VARCHAR(255) NOT NULL DEFAULT '',
+            postfix ENUM('n','y') NOT NULL DEFAULT 'y',
+            disableimap ENUM('n','y') NOT NULL DEFAULT 'n'
+          );
+          CREATE TABLE IF NOT EXISTS dbispconfig.mail_forwarding (
+            forwarding_id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+            server_id INT UNSIGNED NOT NULL,
+            source VARCHAR(255) NOT NULL,
+            destination VARCHAR(255) NOT NULL,
+            type VARCHAR(32) NOT NULL,
+            active ENUM('n','y') NOT NULL DEFAULT 'y'
+          );
+          TRUNCATE TABLE dbispconfig.mail_domain;
+          TRUNCATE TABLE dbispconfig.mail_user;
+          TRUNCATE TABLE dbispconfig.mail_forwarding;
+          INSERT INTO dbispconfig.mail_domain (server_id, domain, active) VALUES
+            (2, 'example.invalid', 'y'),
+            (2, 'inactive.invalid', 'n'),
+            (1, 'other-srv.invalid', 'y');
+          INSERT INTO dbispconfig.mail_user (server_id, email, login, password, name, postfix, disableimap) VALUES
+            (2, 'alice@example.invalid', 'alice@example.invalid', '$6$testsalt$abcdefghijklmnop', 'Alice Test', 'y', 'n'),
+            (2, 'bob@example.invalid', 'bob@example.invalid', '$1$testsalt$1234567890123456789012', 'Bob Test', 'y', 'n'),
+            (2, 'noimap@example.invalid', 'noimap@example.invalid', '$6$testsalt$disabledimap', 'No IMAP', 'y', 'y'),
+            (2, 'nopostfix@example.invalid', 'nopostfix@example.invalid', '$6$testsalt$disabledpostfix', 'No Postfix', 'n', 'n'),
+            (2, 'ghost@inactive.invalid', 'ghost@inactive.invalid', '$6$testsalt$inactivedomain', 'Inactive Dom', 'y', 'n'),
+            (1, 'wrong@other-srv.invalid', 'wrong@other-srv.invalid', '$6$testsalt$wrongserver', 'Wrong Srv', 'y', 'n');
+          INSERT INTO dbispconfig.mail_forwarding (server_id, source, destination, type, active) VALUES
+            (2, 'alias@example.invalid', 'alice@example.invalid', 'alias', 'y');
+      changed_when: true
+
+    - name: Create ACME challenge token and global 999-acme.conf
+      ansible.builtin.copy:
+        dest: /usr/local/ispconfig/interface/acme/.well-known/acme-challenge/test-token
+        mode: "0644"
+        content: "acme-ok"
+
+    - name: Configure 999-acme.conf matching ISPConfig
+      ansible.builtin.copy:
+        dest: /etc/apache2/conf-enabled/999-acme.conf
+        mode: "0644"
+        content: |
+          Alias /.well-known/acme-challenge /usr/local/ispconfig/interface/acme/.well-known/acme-challenge
+          <Directory /usr/local/ispconfig/interface/acme/.well-known/acme-challenge>
+              Require all granted
+          </Directory>
+
+    - name: Create dummy second ISPConfig hosted site to test isolation
+      ansible.builtin.copy:
+        dest: /var/www/other.example.invalid/web/index.html
+        mode: "0644"
+        content: "other-site"
+
+    - name: Configure dummy second ISPConfig Apache vhost
+      ansible.builtin.copy:
+        dest: /etc/apache2/sites-enabled/100-other.example.invalid.vhost
+        mode: "0644"
+        content: |
+          <VirtualHost *:80>
+              ServerName other.example.invalid
+              DocumentRoot /var/www/other.example.invalid/web
+              <Directory /var/www/other.example.invalid/web>
+                  Require all granted
+              </Directory>
+          </VirtualHost>
+
+    - name: Reload Apache2 with ISPConfig fixture vhost
+      ansible.builtin.systemd:
+        name: apache2
+        state: reloaded
+
+    - name: Install ISPConfig JSON API stub script
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/stub_ispconfig_api.py"
+        dest: /usr/local/bin/stub_ispconfig_api.py
+        mode: "0755"
+
+    - name: Install systemd unit for ISPConfig API stub
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/ispconfig-api-stub.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=ISPConfig JSON API stub for Molecule
+          After=network.target apache2.service
+
+          [Service]
+          ExecStart=/usr/bin/python3 /usr/local/bin/stub_ispconfig_api.py
+          Restart=always
+
+          [Install]
+          WantedBy=multi-user.target
+
+    - name: Start ISPConfig API stub service
+      ansible.builtin.systemd:
+        name: ispconfig-api-stub
+        daemon_reload: true
+        enabled: true
+        state: started
