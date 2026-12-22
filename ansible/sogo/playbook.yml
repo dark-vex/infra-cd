@@ -1,0 +1,49 @@
+---
+# Deploy SOGo (Webmail + CalDAV/CardDAV) on an ISPConfig 3 master/web host.
+# Secrets (MariaDB password for the dedicated sogo user and ISPConfig Remote API
+# credentials) are fetched from 1Password via Connect — never committed.
+# The lookup lives here, not in group_vars/tasks/templates, so Molecule's
+# converge.yml never touches 1Password (see ansible/CLAUDE.md).
+#
+# Usage:
+#   ansible-playbook -i inventory.yml playbook.yml --check --diff --limit web1-bio
+#   ansible-playbook -i inventory.yml playbook.yml --limit web1-bio
+#
+- name: Deploy SOGo webmail (Webmail + CalDAV/CardDAV)
+  hosts: sogo_hosts
+  become: true
+  gather_facts: true
+  remote_user: root
+
+  vars:
+    sogo_templates_dir: "{{ playbook_dir }}/templates"
+    sogo_files_dir: "{{ playbook_dir }}/files"
+    sogo_db_password: >-
+      {{ lookup('community.general.onepassword',
+                 sogo_1password_item,
+                 vault=sogo_1password_vault,
+                 field='db_password',
+                 connect_host=lookup('env', 'OP_CONNECT_HOST'),
+                 connect_token=lookup('env', 'OP_CONNECT_TOKEN')) | trim }}
+    sogo_ispconfig_api_user: >-
+      {{ lookup('community.general.onepassword',
+                 sogo_1password_item,
+                 vault=sogo_1password_vault,
+                 field='ispconfig_api_user',
+                 connect_host=lookup('env', 'OP_CONNECT_HOST'),
+                 connect_token=lookup('env', 'OP_CONNECT_TOKEN')) | trim }}
+    sogo_ispconfig_api_password: >-
+      {{ lookup('community.general.onepassword',
+                 sogo_1password_item,
+                 vault=sogo_1password_vault,
+                 field='ispconfig_api_password',
+                 connect_host=lookup('env', 'OP_CONNECT_HOST'),
+                 connect_token=lookup('env', 'OP_CONNECT_TOKEN')) | trim }}
+
+  tasks:
+    - name: Run SOGo deployment tasks
+      ansible.builtin.import_tasks: tasks/main.yml
+
+  handlers:
+    - name: Import handlers
+      ansible.builtin.import_tasks: handlers/main.yml

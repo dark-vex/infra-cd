@@ -1,0 +1,36 @@
+---
+# Never invokes the 1Password lookup: the same variable names playbook.yml
+# produces are stubbed inline with fake values.
+- name: Converge
+  hosts: all
+  become: true
+  gather_facts: true
+
+  vars:
+    sogo_templates_dir: "{{ playbook_dir }}/../../templates"
+    sogo_files_dir: "{{ playbook_dir }}/../../files"
+    sogo_db_password: "test-sogo-db-pass-123"
+    sogo_ispconfig_api_user: "stub-ispconfig-api"
+    sogo_ispconfig_api_password: "stub-ispconfig-api-pass"
+    sogo_public_hostname: "mail.example.invalid"
+    sogo_mail_imap_host: "mail1.example.invalid"
+    sogo_mail_smtp_host: "mail1.example.invalid"
+    sogo_mail_domain: "example.invalid"
+
+  vars_files:
+    - ../../group_vars/sogo_hosts.yml
+
+  pre_tasks:
+    - name: Self-match expected hostname and point to Molecule ISPConfig API stub
+      ansible.builtin.set_fact:
+        sogo_expected_hostname: "{{ ansible_facts['hostname'] }}"
+        sogo_ispconfig_api_url: "http://127.0.0.1:18080/remote/json.php"
+        sogo_ispconfig_api_validate_certs: false
+
+  tasks:
+    - name: Run SOGo deployment tasks
+      ansible.builtin.import_tasks: ../../tasks/main.yml
+
+  handlers:
+    - name: Import handlers
+      ansible.builtin.import_tasks: ../../handlers/main.yml
