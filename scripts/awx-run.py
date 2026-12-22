@@ -9,6 +9,8 @@ argv and shell history):
   AWX_CA_BUNDLE      Optional. Path to CA bundle file (TLS always verified).
   AWX_POLL_INTERVAL  Optional. Poll interval in seconds (default: 3.0).
   AWX_TIMEOUT        Optional. Max wait time in seconds (default: 1800).
+  AWX_USER_AGENT     Optional. Override HTTP User-Agent header (default:
+                     infra-cd-awx-run/1.0).
 
 Exit codes:
   0  Success (or launched job finished with status 'successful').
@@ -37,6 +39,7 @@ SAFE_LIMIT_RE = re.compile(r"^[A-Za-z0-9_.-]+(,[A-Za-z0-9_.-]+)*$")
 LIMIT_SENTINEL = "__limit_required__"
 DEFAULT_POLL_INTERVAL = 3.0
 DEFAULT_TIMEOUT = 1800
+DEFAULT_USER_AGENT = "infra-cd-awx-run/1.0"
 PAGE_SIZE = 200
 
 
@@ -193,11 +196,16 @@ class AwxClient:
         *,
         ca_bundle: str | None = None,
         request_timeout: float = 30.0,
+        user_agent: str | None = None,
     ) -> None:
         self._base_url = base_url
         self._base_parsed = urllib.parse.urlsplit(base_url)
         self._token = token
         self._request_timeout = request_timeout
+        effective_ua = (user_agent or "").strip() or DEFAULT_USER_AGENT
+        if "\r" in effective_ua or "\n" in effective_ua:
+            raise AwxError("AWX_USER_AGENT must not contain CR or LF characters.")
+        self._user_agent = effective_ua
         ssl_ctx = _build_ssl_context(ca_bundle)
         self._opener = urllib.request.build_opener(
             _SameOriginRedirectHandler(),
@@ -234,6 +242,7 @@ class AwxClient:
         headers = {
             "Authorization": f"Bearer {self._token}",
             "Accept": accept,
+            "User-Agent": self._user_agent,
         }
         if body is not None:
             data = json.dumps(body).encode("utf-8")
@@ -1004,12 +1013,13 @@ def main(argv: list[str] | None = None) -> int:
     raw_url = os.environ.get("AWX_URL", "")
     token = os.environ.get("AWX_TOKEN", "").strip()
     ca_bundle = os.environ.get("AWX_CA_BUNDLE") or None
+    user_agent = os.environ.get("AWX_USER_AGENT") or None
 
     try:
         base_url = _parse_base_url(raw_url, args.allow_http_localhost)
         if not token:
             raise AwxError("AWX_TOKEN environment variable is required.")
-        client = AwxClient(base_url, token, ca_bundle=ca_bundle)
+        client = AwxClient(base_url, token, ca_bundle=ca_bundle, user_agent=user_agent)
 
         if args.command == "list":
             return _cmd_list(client, args)

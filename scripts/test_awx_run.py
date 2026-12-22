@@ -123,6 +123,7 @@ class _StubState:
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.auth_headers: list[str] = []
+        self.user_agents: list[str] = []
         self.launch_posts: list[tuple[int, dict[str, Any]]] = []
         self.force_status: int | None = None
         self.force_body: str = ""
@@ -159,6 +160,7 @@ def _make_handler(state: _StubState):
         def do_GET(self) -> None:
             with state.lock:
                 state.auth_headers.append(self.headers.get("Authorization", ""))
+                state.user_agents.append(self.headers.get("User-Agent", ""))
                 if state.force_status is not None:
                     self._send_text(state.force_status, state.force_body)
                     return
@@ -261,6 +263,7 @@ def _make_handler(state: _StubState):
         def do_POST(self) -> None:
             with state.lock:
                 state.auth_headers.append(self.headers.get("Authorization", ""))
+                state.user_agents.append(self.headers.get("User-Agent", ""))
             length = int(self.headers.get("Content-Length", "0"))
             raw = self.rfile.read(length) if length > 0 else b"{}"
             body = json.loads(raw.decode("utf-8"))
@@ -569,10 +572,17 @@ class AwxRunTests(unittest.TestCase):
         self.server.shutdown()
         self.server.server_close()
 
-    def _run(self, *args: str, url: str | None = None) -> subprocess.CompletedProcess[str]:
+    def _run(
+        self,
+        *args: str,
+        url: str | None = None,
+        extra_env: dict[str, str] | None = None,
+    ) -> subprocess.CompletedProcess[str]:
         env = dict(os.environ)
         env["AWX_URL"] = url if url is not None else self.base_url
         env["AWX_TOKEN"] = FAKE_TOKEN
+        if extra_env:
+            env.update(extra_env)
         return subprocess.run(
             [sys.executable, str(SCRIPT), "--allow-http-localhost", "--poll-interval", "0.02", *args],
             env=env,
@@ -587,6 +597,18 @@ class AwxRunTests(unittest.TestCase):
         self.assertIn("demo-check", res.stdout)
         self.assertIn("survey-check", res.stdout)
         self.assertTrue(all(h == f"Bearer {FAKE_TOKEN}" for h in self.state.auth_headers))
+        self.assertTrue(self.state.user_agents)
+        self.assertTrue(all(ua == "infra-cd-awx-run/1.0" for ua in self.state.user_agents))
+
+    def test_user_agent_override_and_crlf_refused(self) -> None:
+        custom = self._run("list", extra_env={"AWX_USER_AGENT": "custom-awx-client/2.0"})
+        self.assertEqual(custom.returncode, 0, custom.stderr)
+        self.assertTrue(self.state.user_agents)
+        self.assertTrue(all(ua == "custom-awx-client/2.0" for ua in self.state.user_agents))
+
+        bad_ua = self._run("list", extra_env={"AWX_USER_AGENT": "bad\r\nX-Injected: 1"})
+        self.assertEqual(bad_ua.returncode, 2)
+        self.assertIn("CR or LF", bad_ua.stderr)
 
     def test_inspect_prints_survey_spec(self) -> None:
         res = self._run("inspect", "survey-check")
