@@ -69,4 +69,22 @@ RUN SOPS_VERSION=3.13.3 && \
     chmod +x /usr/local/bin/sops && \
     sops --version
 
+# Install 1Password CLI v2 (community.general.onepassword always shells out to
+# `op`, even when authenticating via Connect). Keep in step with
+# awx-ee/execution-environment.yml.
+RUN OP_VERSION=2.44.0 && \
+    ARCH=$(dpkg --print-architecture) && \
+    case "$ARCH" in \
+      amd64) OP_SHA256=1a4ee124f17d306bb280916be7cb51b0ff897944f776f2110d2d19b05b54824c ;; \
+      arm64) OP_SHA256=8f16080e2a947bdc41b50c1169eb02c1b8a2aacda5a326ffbc67cc3833182c4a ;; \
+      *) echo "unsupported architecture: $ARCH" >&2; exit 1 ;; \
+    esac && \
+    curl -fsSL -o /tmp/op.zip \
+      "https://cache.agilebits.com/dist/1P/op2/pkg/v${OP_VERSION}/op_linux_${ARCH}_v${OP_VERSION}.zip" && \
+    echo "${OP_SHA256}  /tmp/op.zip" | sha256sum -c - && \
+    python3 -c "import zipfile; z = zipfile.ZipFile('/tmp/op.zip'); open('/usr/local/bin/op', 'wb').write(z.read('op'))" && \
+    rm -f /tmp/op.zip && \
+    chmod 0755 /usr/local/bin/op && \
+    op --version
+
 WORKDIR /workspace

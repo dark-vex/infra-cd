@@ -6,6 +6,8 @@ set -eu
 ansible --version | head -1
 case "$(ansible --version | head -1)" in *2.21.*) ;; *) echo "unexpected ansible-core" >&2; exit 1 ;; esac
 sops --version
+op --version
+ansible-doc -t lookup community.general.onepassword >/dev/null
 ansible-runner --version
 ansible-doc community.zabbix.zabbix_host >/dev/null
 # The base must stay CentOS Stream 9 (x86-64-v2 userland): a Stream 10 image died at start
