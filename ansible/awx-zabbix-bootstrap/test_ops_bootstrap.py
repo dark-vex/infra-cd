@@ -766,6 +766,53 @@ class OpsBootstrapTests(unittest.TestCase):
         self.assertNotEqual(fail_missing_arrays.returncode, 0)
         self.assertIn("malformed", fail_missing_arrays.stdout + fail_missing_arrays.stderr)
 
+    def test_controller_host_scheme_normalization(self) -> None:
+        tasks = yaml.safe_load(OPS_TASKS.read_text(encoding="utf-8"))
+        norm_task = next(
+            t
+            for t in tasks
+            if t.get("name") == "Normalize AWX controller base URL for REST API checks"
+        )
+        cases = [
+            ("awx.example.invalid/", "https://awx.example.invalid"),
+            ("http://127.0.0.1:8080/", "http://127.0.0.1:8080"),
+            ("https://awx.example.invalid///", "https://awx.example.invalid"),
+        ]
+        for raw_host, expected in cases:
+            with self.subTest(raw_host=raw_host):
+                with tempfile.TemporaryDirectory() as tmp:
+                    wrapper = Path(tmp) / "norm.yml"
+                    play = [
+                        {
+                            "name": "Test awx_controller_host normalization",
+                            "hosts": "localhost",
+                            "connection": "local",
+                            "gather_facts": False,
+                            "vars": {"awx_controller_host": raw_host},
+                            "tasks": [
+                                norm_task,
+                                {
+                                    "name": "Assert normalized controller URL",
+                                    "ansible.builtin.assert": {
+                                        "that": [f"awx_ops_controller_url == '{expected}'"]
+                                    },
+                                },
+                            ],
+                        }
+                    ]
+                    wrapper.write_text(yaml.safe_dump(play), encoding="utf-8")
+                    env = dict(os.environ)
+                    env.setdefault("ANSIBLE_HOME", "/tmp/ansible-home")
+                    env.setdefault("ANSIBLE_LOCAL_TEMP", "/tmp/ansible-tmp")
+                    res = subprocess.run(
+                        ["ansible-playbook", "-i", "localhost,", str(wrapper)],
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(res.returncode, 0, res.stdout + "\n" + res.stderr)
+
     def test_preflight_refusals(self) -> None:
         missing_key = self._run_tasks(
             {

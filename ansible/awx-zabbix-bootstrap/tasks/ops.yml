@@ -214,10 +214,16 @@
   loop_control:
     label: "{{ item.0 }} -> {{ item.1.0.name }}-{{ item.1.1 }}"
 
+- name: Normalize AWX controller base URL for REST API checks
+  ansible.builtin.set_fact:
+    awx_ops_controller_url: >-
+      {{ (awx_controller_host if (awx_controller_host is match('^https?://'))
+         else ('https://' ~ awx_controller_host)) | regex_replace('/+$', '') }}
+
 - name: Verify admin-only templates have no non-admin Execute grants
   ansible.builtin.uri:
     url: >-
-      {{ awx_controller_host | regex_replace('/+$', '') }}/api/v2/job_templates/?name={{
+      {{ awx_ops_controller_url }}/api/v2/job_templates/?name={{
       (item.0.name ~ '-' ~ item.1) | urlencode }}&organization__name={{ awx_ops_org | urlencode }}
     method: GET
     url_username: "{{ awx_controller_username }}"
@@ -249,7 +255,7 @@
 
 - name: Query teams holding Execute on admin-only templates
   ansible.builtin.uri:
-    url: "{{ awx_controller_host | regex_replace('/+$', '') }}/api/v2/roles/{{ item.json.results[0].summary_fields.object_roles.execute_role.id }}/teams/"
+    url: "{{ awx_ops_controller_url }}/api/v2/roles/{{ item.json.results[0].summary_fields.object_roles.execute_role.id }}/teams/"
     method: GET
     url_username: "{{ awx_controller_username }}"
     url_password: "{{ awx_controller_password }}"
@@ -267,7 +273,7 @@
 
 - name: Query users holding direct Execute on admin-only templates
   ansible.builtin.uri:
-    url: "{{ awx_controller_host | regex_replace('/+$', '') }}/api/v2/roles/{{ item.json.results[0].summary_fields.object_roles.execute_role.id }}/users/"
+    url: "{{ awx_ops_controller_url }}/api/v2/roles/{{ item.json.results[0].summary_fields.object_roles.execute_role.id }}/users/"
     method: GET
     url_username: "{{ awx_controller_username }}"
     url_password: "{{ awx_controller_password }}"
@@ -311,7 +317,7 @@
 - name: Query effective access_list on admin-only templates
   ansible.builtin.uri:
     url: >-
-      {{ awx_controller_host | regex_replace('/+$', '') }}/api/v2/job_templates/{{
+      {{ awx_ops_controller_url }}/api/v2/job_templates/{{
       item.json.results[0].id }}/access_list/?page_size=200
     method: GET
     url_username: "{{ awx_controller_username }}"
