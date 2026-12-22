@@ -73,7 +73,7 @@
     # The EE built by .github/workflows/build-awx-ee.yml, by digest. Bump after
     # a rebuild (the digest is in the workflow run summary), then re-run this.
     zabbix_awx_ee_name: infra-cd-ee
-    zabbix_awx_ee_image: ghcr.io/dark-vex/infra-cd-ee@sha256:dbe03806414a393985c8fcc29a7e5196de7a4c050da07a8e15eef25689d45b8e
+    zabbix_awx_ee_image: ghcr.io/dark-vex/infra-cd-ee@sha256:875b2f26a2dcabaf851361a2a7e082b6bd423eb6711caa6bbe042067b975ae04
 
     # The account ansible/awx-guest-access creates on the guests.
     zabbix_awx_guest_user: awx-ansible
