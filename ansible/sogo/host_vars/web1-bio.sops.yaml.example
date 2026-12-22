@@ -1,0 +1,10 @@
+---
+# Example SOPS-encrypted host_vars for web1-bio.
+# Copy to host_vars/web1-bio.sops.yaml, replace the RFC 2606/5737 placeholders
+# with real values, and encrypt with: sops -e -i host_vars/web1-bio.sops.yaml
+# (uses the ansible/** rule in .sops.yaml).
+ansible_host: 192.0.2.10
+sogo_public_hostname: mail.example.invalid
+sogo_mail_imap_host: mail1.example.invalid
+sogo_mail_smtp_host: mail1.example.invalid
+sogo_mail_domain: example.invalid
