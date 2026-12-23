@@ -24,3 +24,95 @@
       Check the inventory/ansible_host value before proceeding — running
       this role against the wrong host silently mislabels its metrics
       (see CODE-32).
+
+- name: Evaluate Grafana Cloud remote_write variable validity without logging values
+  ansible.builtin.set_fact:
+    netmon_url_ok: >-
+      {%- set _url_basic = (grafana_prometheus_url is defined)
+          and (grafana_prometheus_url is string)
+          and ((grafana_prometheus_url | length) > 0)
+          and ((grafana_prometheus_url | trim) == grafana_prometheus_url)
+          and ((grafana_prometheus_url.split() | length) == 1)
+          and (netmon_dquote not in grafana_prometheus_url)
+          and (netmon_backslash not in grafana_prometheus_url)
+          and (grafana_prometheus_url is match('^https://[^/?#:@\[\]]+(?::[0-9]{1,5})?(?:/.*)?\Z')) -%}
+      {%- set _auth = grafana_prometheus_url[8:].split('/')[0] if _url_basic else '' -%}
+      {%- set _port_ok = (':' not in _auth) or (1 <= (_auth.split(':')[1] | int) <= 65535) -%}
+      {{ _url_basic
+         and _port_ok
+         and ((grafana_prometheus_url | ansible.builtin.urlsplit('scheme')) == 'https')
+         and (((grafana_prometheus_url | ansible.builtin.urlsplit('hostname')) | default('', true) | length) > 0) }}
+    netmon_user_quoted: >-
+      {{ (grafana_metrics_username is defined)
+         and (grafana_metrics_username is string)
+         and (((grafana_metrics_username | trim)[:1] in [netmon_dquote, netmon_squote])
+              or ((grafana_metrics_username | trim)[-1:] in [netmon_dquote, netmon_squote])) }}
+    netmon_user_ok: >-
+      {{ (grafana_metrics_username is defined)
+         and (grafana_metrics_username is string)
+         and ((grafana_metrics_username | length) > 0)
+         and ((grafana_metrics_username | trim) == grafana_metrics_username)
+         and ((grafana_metrics_username.split() | length) == 1)
+         and (netmon_dquote not in grafana_metrics_username)
+         and (netmon_backslash not in grafana_metrics_username)
+         and not (grafana_metrics_username.startswith(netmon_squote)
+                  or grafana_metrics_username.endswith(netmon_squote)) }}
+    netmon_key_ok: >-
+      {{ (grafana_api_key is defined)
+         and (grafana_api_key is string)
+         and ((grafana_api_key | length) > 0)
+         and ((grafana_api_key | trim) == grafana_api_key)
+         and ((grafana_api_key.split() | length) == 1)
+         and (netmon_dquote not in grafana_api_key)
+         and (netmon_backslash not in grafana_api_key) }}
+  vars:
+    netmon_backslash: '\'
+    netmon_dquote: '"'
+    netmon_squote: "'"
+  no_log: true
+  diff: false
+
+- name: Assert grafana_prometheus_url is valid
+  ansible.builtin.assert:
+    that:
+      - netmon_url_ok | bool
+    fail_msg: >-
+      grafana_prometheus_url is missing, empty, or malformed. Check 1Password item
+      '{{ netmon_1password_item | default("Grafana_Cloud_pve_netmon") }}'
+      (vault '{{ netmon_1password_vault | default("k8s_secrets") }}'), field
+      '{{ netmon_1password_prometheus_url_field | default("prometheus_url") }}'.
+      Likely causes: missing or empty field, Connect token or vault ACL denied,
+      or wrong format (must be an https:// URL with a non-empty host and no
+      whitespace, newlines, double quotes, or backslashes).
+    quiet: true
+
+- name: Assert grafana_metrics_username is valid
+  ansible.builtin.assert:
+    that:
+      - netmon_user_ok | bool
+    fail_msg: >-
+      grafana_metrics_username is missing, empty, or malformed{{
+        ' (value is wrapped in quotes; store it plain without surrounding quotes in the dedicated item).'
+        if (netmon_user_quoted | bool) else '.' }}
+      Check 1Password item
+      '{{ netmon_1password_item | default("Grafana_Cloud_pve_netmon") }}'
+      (vault '{{ netmon_1password_vault | default("k8s_secrets") }}'), field
+      '{{ netmon_1password_metrics_username_field | default("metrics-username") }}'.
+      Likely causes: missing or empty field, Connect token or vault ACL denied,
+      or wrong format (must be plain unquoted with no whitespace, newlines,
+      double quotes, or backslashes).
+    quiet: true
+
+- name: Assert grafana_api_key is valid
+  ansible.builtin.assert:
+    that:
+      - netmon_key_ok | bool
+    fail_msg: >-
+      grafana_api_key is missing, empty, or malformed. Check 1Password item
+      '{{ netmon_1password_item | default("Grafana_Cloud_pve_netmon") }}'
+      (vault '{{ netmon_1password_vault | default("k8s_secrets") }}'), field
+      '{{ netmon_1password_api_key_field | default("password") }}'.
+      Likely causes: missing or empty field, Connect token or vault ACL denied,
+      or wrong format (must contain no whitespace, newlines, double quotes, or
+      backslashes).
+    quiet: true
