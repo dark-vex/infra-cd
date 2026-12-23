@@ -123,12 +123,22 @@
       register: proxy_db_tables
       changed_when: false
 
+    - name: Count rows in Zabbix proxy dbversion table
+      ansible.builtin.command:
+        argv:
+          - sqlite3
+          - /var/lib/zabbix/zabbix_proxy.db
+          - "SELECT count(*) FROM dbversion;"
+      register: proxy_db_version_rows
+      changed_when: false
+
     - name: Assert SQLite database is initialized and populated
       ansible.builtin.assert:
         that:
           - proxy_db_stat.stat.exists
           - proxy_db_stat.stat.size > 0
           - (proxy_db_tables.stdout | trim | int) > 0
+          - (proxy_db_version_rows.stdout | trim | int) > 0
 
     - name: Capture initial zabbix-proxy NRestarts count
       ansible.builtin.command: systemctl show -p NRestarts --value zabbix-proxy  # noqa: command-instead-of-module
