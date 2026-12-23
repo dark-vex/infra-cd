@@ -36,6 +36,48 @@
       ansible.builtin.set_fact:
         zabbix_hosts_new_psk: false
 
+    - name: Point service checks at the real files dir and exercise additive checks on legacy-host
+      ansible.builtin.set_fact:
+        zabbix_hosts_files_dir: "{{ playbook_dir }}/../../files"
+        zabbix_hosts_service_checks:
+          - label: legacy-host
+            host: legacy-host
+            templates: [Test HTTPS Template]
+            items:
+              - name: SOGo loopback listener (port 20000)
+                key: net.tcp.listen[20000]
+                type: 0
+                value_type: 3
+                delay: 1m
+              - name: SOGo daemon processes (sogod)
+                key: proc.num[sogod]
+                type: 0
+                value_type: 3
+                delay: 1m
+            web_scenarios:
+              - name: SOGo Webmail HTTPS
+                delay: 1m
+                retries: 2
+                verify_peer: 0
+                verify_host: 0
+                steps:
+                  - step_no: 1
+                    name: SOGo login page
+                    url: http://127.0.0.1:18080/
+                    status_codes: "200"
+                    follow_redirects: 1
+                    timeout: 15s
+            triggers:
+              - description: SOGo loopback listener is down on {HOST.NAME}
+                expression: "max(/{HOST}/net.tcp.listen[20000],#3)=0"
+                priority: 3
+              - description: No sogod processes running on {HOST.NAME}
+                expression: "max(/{HOST}/proc.num[sogod],#3)=0"
+                priority: 3
+              - description: SOGo webmail HTTPS check failed on {HOST.NAME}
+                expression: "min(/{HOST}/web.test.fail[SOGo Webmail HTTPS],#3)>0"
+                priority: 3
+
   tasks:
     - name: Run the Zabbix host tasks
       ansible.builtin.import_tasks: ../../tasks/main.yml

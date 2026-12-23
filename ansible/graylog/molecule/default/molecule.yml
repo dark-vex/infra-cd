@@ -26,3 +26,17 @@ provisioner:
         ansible_python_interpreter: auto_silent
 verifier:
   name: ansible
+scenario:
+  test_sequence:
+    - dependency
+    - cleanup
+    - destroy
+    - syntax
+    - create
+    - prepare
+    - check
+    - converge
+    - idempotence
+    - verify
+    - cleanup
+    - destroy

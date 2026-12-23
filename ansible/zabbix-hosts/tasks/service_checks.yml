@@ -1,0 +1,62 @@
+---
+# Reconciles declarative Zabbix service checks (template links, opt-in
+# unlink_templates with templateids_clear, passive agent items, server-side web
+# scenarios, and triggers) via a local Python 3 stdlib JSON-RPC helper.
+#
+# WARNING: unlink_templates uses host.massremove (templateids_clear) on
+# directly linked templates only — it irreversibly deletes inherited items,
+# triggers, graphs, LLD rules, inherited web scenarios, and their history on
+# that host. Always run zabbix-hosts-check and review the planned changes first.
+#
+# Credentials, host FQDNs, and web scenario URLs are passed on stdin with
+# no_log: true; the helper prints only sanitized labels and object names.
+# check_mode is computed inline from ansible_check_mode so no extra var can
+# bypass CLI --check; zabbix_hosts_service_checks_dry_run_override can only
+# force dry-run mode (used by Molecule verify.yml).
+- name: Reconcile Zabbix service checks
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_playbook_python }}"
+      - "{{ zabbix_hosts_files_dir }}/reconcile_service_checks.py"
+    stdin: >-
+      {{
+        {
+          'api_url': zabbix_hosts_api_url,
+          'auth_token': ansible_zabbix_auth_key | default(''),
+          'username': ansible_user | default(''),
+          'password': ansible_httpapi_pass | default(''),
+          'validate_certs': ansible_httpapi_validate_certs | default(true) | bool,
+          'check_mode': ((ansible_check_mode | bool) or (zabbix_hosts_service_checks_dry_run_override | default(false) | bool)),
+          'service_checks': zabbix_hosts_service_checks
+        } | to_json
+      }}
+  delegate_to: localhost
+  register: zabbix_hosts_service_checks_result
+  changed_when: >-
+    zabbix_hosts_service_checks_result.rc == 0
+    and (zabbix_hosts_service_checks_result.stdout | trim | length > 0)
+    and ((zabbix_hosts_service_checks_result.stdout | from_json).changed | bool)
+  failed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Fail with sanitized message if service checks reconciler failed
+  ansible.builtin.fail:
+    msg: >-
+      {{
+        (zabbix_hosts_service_checks_result.stdout | from_json).error
+        if (zabbix_hosts_service_checks_result.stdout | trim | regex_search('^\{'))
+        else (
+          'reconcile_service_checks.py failed (rc='
+          ~ (zabbix_hosts_service_checks_result.rc | string)
+          ~ ') with non-JSON output'
+        )
+      }}
+  when: zabbix_hosts_service_checks_result.rc != 0
+
+- name: Report Zabbix service check changes
+  ansible.builtin.debug:
+    msg: "{{ (zabbix_hosts_service_checks_result.stdout | from_json).changes }}"
+  when:
+    - zabbix_hosts_service_checks_result.rc == 0
+    - ((zabbix_hosts_service_checks_result.stdout | from_json).changes | length) > 0

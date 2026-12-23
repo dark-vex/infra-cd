@@ -130,6 +130,15 @@ resource "netbox_service" "gozzi_web1_http" {
   tags               = [netbox_tag.tf_managed.slug]
 }
 
+resource "netbox_service" "gozzi_web1_https" {
+  name               = "https"
+  protocol           = "tcp"
+  ports              = [443]
+  virtual_machine_id = netbox_virtual_machine.gozzi_web1.id
+  description        = "CODE-173: repo (ansible/sogo)"
+  tags               = [netbox_tag.tf_managed.slug]
+}
+
 resource "netbox_service" "gozzi_mail1_smtp" {
   name               = "smtp"
   protocol           = "tcp"
@@ -163,6 +172,24 @@ resource "netbox_service" "gozzi_mail1_http" {
   ports              = [80]
   virtual_machine_id = netbox_virtual_machine.gozzi_mail1.id
   description        = "CODE-109: Zabbix net.tcp.service check"
+  tags               = [netbox_tag.tf_managed.slug]
+}
+
+resource "netbox_service" "gozzi_mail1_imaps" {
+  name               = "imaps"
+  protocol           = "tcp"
+  ports              = [993]
+  virtual_machine_id = netbox_virtual_machine.gozzi_mail1.id
+  description        = "CODE-173: repo (ansible/sogo)"
+  tags               = [netbox_tag.tf_managed.slug]
+}
+
+resource "netbox_service" "gozzi_mail1_submission" {
+  name               = "submission"
+  protocol           = "tcp"
+  ports              = [587]
+  virtual_machine_id = netbox_virtual_machine.gozzi_mail1.id
+  description        = "CODE-173: repo (ansible/sogo)"
   tags               = [netbox_tag.tf_managed.slug]
 }
 

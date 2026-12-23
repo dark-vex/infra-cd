@@ -2,6 +2,12 @@
 - name: Run preflight host-identity checks
   ansible.builtin.import_tasks: preflight.yml
 
+- name: Refresh the apt cache
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+  check_mode: false
+
 - name: Install apt prerequisites
   ansible.builtin.apt:
     name:
@@ -9,8 +15,7 @@
       - gnupg
       - python3-debian  # required by ansible.builtin.deb822_repository
     state: present
-    update_cache: true
-    cache_valid_time: 3600
+  register: graylog_apt_prereqs
 
 - name: Add Grafana APT GPG key
   ansible.builtin.shell: |
@@ -20,6 +25,7 @@
   args:
     executable: /bin/bash
     creates: /usr/share/keyrings/grafana.gpg
+  register: graylog_grafana_key
 
 # apt_repository is deprecated (removed in ansible-core 2.25); deb822_repository
 # writes grafana.sources. Drop the one-line grafana.list that earlier runs of
@@ -38,12 +44,49 @@
     components: main
     signed_by: /usr/share/keyrings/grafana.gpg
     state: present
+  register: graylog_grafana_repo
+  when: not (ansible_check_mode and (graylog_apt_prereqs is changed))
+
+# In check mode the key and sources file are not written, so on a host without
+# the Grafana repository yet, apt cannot resolve `alloy` and post-install tasks
+# cannot be previewed (same pattern as ansible/netbird-peer and ansible/zabbix-agent).
+- name: Work out whether this check run can preview the Alloy install
+  ansible.builtin.set_fact:
+    graylog_preview_only: >-
+      {{ ansible_check_mode and (
+           (graylog_apt_prereqs is changed)
+           or (graylog_grafana_key is changed)
+           or (graylog_grafana_repo is changed)
+           or (graylog_grafana_repo is skipped)
+         ) }}
 
 - name: Install Grafana Alloy
   ansible.builtin.apt:
     name: "alloy={{ alloy_version }}-1"
     state: present
     update_cache: true
+  when: not graylog_preview_only
+
+- name: Say that the Alloy install cannot be previewed in check mode
+  ansible.builtin.debug:
+    msg: >-
+      {{ inventory_hostname }}: the Grafana APT repository is not configured
+      yet, so a check run cannot preview the Alloy install or config; apply
+      after reviewing preflight and repository changes.
+  when: graylog_preview_only
+
+- name: Check whether alloy user exists (for fresh-host check mode)
+  ansible.builtin.command: getent passwd alloy
+  register: graylog_alloy_user_check
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Check whether alloy systemd unit exists (for fresh-host check mode)
+  ansible.builtin.stat:
+    path: /lib/systemd/system/alloy.service
+  register: graylog_alloy_unit_stat
+  check_mode: false
 
 - name: Let the alloy user read configured log sources
   ansible.builtin.user:
@@ -57,6 +100,7 @@
          + (['systemd-journal'] if graylog_journal_sources | default([]) | length > 0 else [])
          + (['docker'] if graylog_docker_sources | default([]) | length > 0 else []) }}
     append: true
+  when: not ansible_check_mode or graylog_alloy_user_check.rc == 0
   notify: Restart alloy
 
 # append: true above never drops a supplementary group when a host stops using
@@ -70,6 +114,7 @@
   changed_when: false
   check_mode: false
   when:
+    - not ansible_check_mode or graylog_alloy_user_check.rc == 0
     - graylog_revoke_docker_group | default(false) | bool
     - graylog_docker_sources | default([]) | length == 0
 
@@ -77,6 +122,7 @@
   ansible.builtin.command: gpasswd -d alloy docker
   register: graylog_docker_group_revoke_result
   when:
+    - not ansible_check_mode or graylog_alloy_user_check.rc == 0
     - graylog_revoke_docker_group | default(false) | bool
     - graylog_docker_sources | default([]) | length == 0
     - "'docker' in (graylog_alloy_current_groups.stdout | default('')).split()"
@@ -90,6 +136,7 @@
     owner: alloy
     group: alloy
     mode: "0750"
+  when: not ansible_check_mode or graylog_alloy_user_check.rc == 0
 
 # The config holds no hostname or secret — endpoint and token arrive through
 # the environment (below), so a --check --diff of this file is safe to share.
@@ -100,6 +147,7 @@
     owner: alloy
     group: alloy
     mode: "0640"
+  when: not ansible_check_mode or graylog_alloy_user_check.rc == 0
   notify: Restart alloy
 
 # diff: false on every task touching /etc/default/alloy so --diff context lines
@@ -113,6 +161,7 @@
     owner: root
     group: alloy
     mode: "0640"
+  when: not ansible_check_mode or graylog_alloy_user_check.rc == 0
   diff: false
   notify: Restart alloy
 
@@ -125,6 +174,7 @@
     owner: root
     group: alloy
     mode: "0640"
+  when: not ansible_check_mode or graylog_alloy_user_check.rc == 0
   diff: false
   notify: Restart alloy
 
@@ -139,6 +189,7 @@
     owner: root
     group: alloy
     mode: "0640"
+  when: not ansible_check_mode or graylog_alloy_user_check.rc == 0
   diff: false
   no_log: true
   notify: Restart alloy
@@ -155,6 +206,7 @@
     owner: root
     group: alloy
     mode: "0640"
+  when: not ansible_check_mode or graylog_alloy_user_check.rc == 0
   diff: false
   no_log: true
   notify: Restart alloy
@@ -168,6 +220,7 @@
     owner: root
     group: alloy
     mode: "0640"
+  when: not ansible_check_mode or graylog_alloy_user_check.rc == 0
   diff: false
   no_log: true
   notify: Restart alloy
@@ -177,9 +230,11 @@
     name: alloy
     enabled: true
     daemon_reload: true
+  when: not ansible_check_mode or graylog_alloy_unit_stat.stat.exists
 
 - name: Start Alloy service
   ansible.builtin.systemd:
     name: alloy
     state: started
   changed_when: false
+  when: not ansible_check_mode or graylog_alloy_unit_stat.stat.exists

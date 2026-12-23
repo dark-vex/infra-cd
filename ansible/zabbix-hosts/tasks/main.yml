@@ -270,3 +270,7 @@
 - name: Set the PSK of the selected proxy record
   ansible.builtin.include_tasks: proxy_psk.yml
   when: zabbix_hosts_proxy_psk_enable | bool
+
+- name: Reconcile declarative Zabbix service checks (templates, items, web scenarios, triggers)
+  ansible.builtin.include_tasks: service_checks.yml
+  when: (zabbix_hosts_service_checks | default([])) | length > 0
