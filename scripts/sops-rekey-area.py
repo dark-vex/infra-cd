@@ -7,7 +7,8 @@
 
 An area is ONE creation rule of .sops.yaml and every regular tracked file that rule is the FIRST match for
 (the same mapping sops uses). Symlinks are never touched: re-key the file they point to. The key files are
-$K/<stem>.txt with one AGE-SECRET-KEY each (see `list`).
+$K/<stem>.txt with one AGE-SECRET-KEY each (see `list`). An area may also name "keep" key files: recipients
+that stay in the rule and the files through both phases (the AWX ops key); they are never added or removed.
 
 Like scripts/sops-rekey-phase.sh, and for the same reasons:
 - it checks everything BEFORE it changes anything: a branch (not main, not detached) that contains the base
@@ -49,6 +50,14 @@ AREAS = {
         "rule": r"ansible/(zabbix-agent/(group_vars/(all|sites_[A-Za-z0-9-]+|tags_[A-Za-z0-9-]+)|secrets/tls-psk)|zabbix-hosts/host_vars/zabbix_server)\.sops\.yaml$",
         "old": ["ansible-old", "awx-old"],
         "new": ["ansible-new", "awx-new"],
+    },
+    # The AWX ops rule (CODE-170): the owner key rotates like in the connection area, the dedicated
+    # AWX ops key is a recipient that STAYS through both phases ("keep"): it is not rotated here.
+    "ansible-ops": {
+        "rule": r"ansible/pve-host-netmon/host_vars/[A-Za-z0-9-]+\.sops\.yaml$",
+        "old": ["ansible-old"],
+        "new": ["ansible-new"],
+        "keep": ["awx-ops"],
     },
 }
 
@@ -158,6 +167,8 @@ def main(argv):
             print(f"{name}: rule {a['rule']}")
             print(f"    old key files: {', '.join('$K/' + s + '.txt' for s in a['old'])}")
             print(f"    new key files: {', '.join('$K/' + s + '.txt' for s in a['new'])}")
+            if a.get("keep"):
+                print(f"    kept key files: {', '.join('$K/' + s + '.txt' for s in a['keep'])}")
         return 0
     if len(argv) != 2 or argv[0] not in ("a", "b") or argv[1] not in AREAS:
         print(__doc__.split("\n\n")[0], file=sys.stderr)
@@ -201,15 +212,20 @@ def main(argv):
     # ---- keys
     old_files = keyfiles(K, spec["old"])
     new_files = keyfiles(K, spec["new"])
+    keep_files = keyfiles(K, spec.get("keep", []))
     old_pub = [pub_of(f) for f in old_files]
     new_pub = [pub_of(f) for f in new_files]
-    if len(set(old_pub + new_pub)) != len(old_pub) + len(new_pub):
-        die("the old and the new key files are not all distinct keys")
+    keep_pub = [pub_of(f) for f in keep_files]
+    if len(set(old_pub + new_pub + keep_pub)) != len(old_pub) + len(new_pub) + len(keep_pub):
+        die("the old, the new and the kept key files are not all distinct keys")
+    keep_set = set(keep_pub)
     old_set, new_set = set(old_pub), set(new_pub)
+    # what the rule and the files list before phase A / after phase B: the kept keys are always there
+    old_full, new_full = old_set | keep_set, new_set | keep_set
 
     # ---- the rule
     rule_keys = run(sys.executable, rules_py, "show", "--rule", spec["rule"]).stdout.strip().split(",")
-    ok_rule = [old_set, old_set | new_set] if phase == "a" else [old_set | new_set, new_set]
+    ok_rule = [old_full, old_full | new_set] if phase == "a" else [old_full | new_set, new_full]
     if set(rule_keys) not in ok_rule:
         die(f"the rule of {area} does not list exactly the expected recipients (it lists {len(rule_keys)}): "
             + ("old and new, or new when resuming" if phase == "b" else "old, or old and new when resuming"))
@@ -221,11 +237,11 @@ def main(argv):
         if len(listed) != len(set(listed)):
             die(f"{f}: lists the same recipient more than once (a retried add-age does that): fix or reset the file first")
         have = set(listed)
-        if have == old_set:
+        if have == old_full:
             states[f] = "old"
-        elif have == old_set | new_set:
+        elif have == old_full | new_set:
             states[f] = "both"
-        elif have == new_set:
+        elif have == new_full:
             states[f] = "new"
         else:
             die(f"{f}: recipients are not old, old and new, or new (a third recipient, or a missing one): refusing to guess")
@@ -245,7 +261,7 @@ def main(argv):
             r = run(sys.executable, rules_py, "show", "--rule", spec["rule"], "--file", base_rules.name, check=False)
         finally:
             os.unlink(base_rules.name)
-        if r.returncode != 0 or set(r.stdout.strip().split(",")) not in [old_set | new_set, new_set]:
+        if r.returncode != 0 or set(r.stdout.strip().split(",")) not in [old_full | new_set, new_full]:
             die(f"the rule of {area} in {base} does not list old and new: phase A is not complete there (rule and files must both be merged)")
 
     print(f"area {area}: {len(files)} file(s), phase {phase}, branch {branch}, base {base}")
@@ -253,8 +269,8 @@ def main(argv):
 
     # ---- act, each only where not already done
     if phase == "a":
-        if set(rule_keys) == old_set:
-            run(sys.executable, rules_py, "set", "--rule", spec["rule"], "--from", ",".join(rule_keys), "--to", ",".join(old_pub + new_pub))
+        if set(rule_keys) == old_full:
+            run(sys.executable, rules_py, "set", "--rule", spec["rule"], "--from", ",".join(rule_keys), "--to", ",".join(old_pub + keep_pub + new_pub))
         else:
             print("  rule already lists old and new")
         for f in files:
@@ -264,8 +280,8 @@ def main(argv):
             else:
                 print(f"  {f}: already has the new recipient(s)")
     else:
-        if set(rule_keys) != new_set:
-            run(sys.executable, rules_py, "set", "--rule", spec["rule"], "--from", ",".join(rule_keys), "--to", ",".join(new_pub))
+        if set(rule_keys) != new_full:
+            run(sys.executable, rules_py, "set", "--rule", spec["rule"], "--from", ",".join(rule_keys), "--to", ",".join(new_pub + keep_pub))
         else:
             print("  rule already lists only the new key(s)")
         for f in files:
@@ -292,8 +308,9 @@ def main(argv):
     if r.returncode != 0:
         die("the guardrail failed")
     bad = 0
-    for stem, kf in list(zip(spec["old"], old_files)) + list(zip(spec["new"], new_files)):
-        expect = "ok" if (phase == "a" or stem in spec["new"]) else "fail"
+    kept = spec.get("keep", [])
+    for stem, kf in list(zip(spec["old"], old_files)) + list(zip(spec["new"], new_files)) + list(zip(kept, keep_files)):
+        expect = "ok" if (phase == "a" or stem in spec["new"] or stem in kept) else "fail"
         v = run("bash", verify, "decrypt", expect, kf, *files, check=False)
         last = v.stdout.strip().splitlines()[-1] if v.stdout.strip() else v.stderr.strip()
         print(f"  key {stem} must {expect}: {last}")

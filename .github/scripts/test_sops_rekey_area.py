@@ -59,11 +59,12 @@ class TestRealRepository(unittest.TestCase):
         for name, spec in self.mod.AREAS.items():
             self.assertEqual(self.regexes.count(spec["rule"]), 1, name)
 
-    def test_the_two_areas_cover_every_regular_ansible_sops_file_exactly_once(self):
+    def test_the_areas_cover_every_regular_ansible_sops_file_exactly_once(self):
         regular = {p for p, m in self.ents.items() if m in ("100644", "100755") and re.search(r"\.sops\.(yaml|yml|json)$", p)}
-        a, b = set(self.files("ansible-conn")), set(self.files("ansible-zabbix"))
-        self.assertFalse(a & b)
-        self.assertEqual(a | b, regular, "an ansible SOPS file maps to no area: update scripts/sops-rekey-area.py and the runbook")
+        a, b, c = set(self.files("ansible-conn")), set(self.files("ansible-zabbix")), set(self.files("ansible-ops"))
+        self.assertFalse(a & b or a & c or b & c)
+        self.assertTrue(c and all(p.startswith("ansible/pve-host-netmon/") for p in c), c)
+        self.assertEqual(a | b | c, regular, "an ansible SOPS file maps to no area: update scripts/sops-rekey-area.py and the runbook")
 
     def test_the_zabbix_area_is_the_six_files_of_the_narrow_rule(self):
         z = self.files("ansible-zabbix")
@@ -92,10 +93,23 @@ class TestRealRepository(unittest.TestCase):
     def test_the_stem_lists_match_the_recipient_counts(self):
         self.assertEqual((len(self.mod.AREAS["ansible-conn"]["old"]), len(self.mod.AREAS["ansible-zabbix"]["old"])), (1, 2))
         self.assertEqual(self.mod.AREAS["ansible-zabbix"]["new"], ["ansible-new", "awx-new"])
+        ops = self.mod.AREAS["ansible-ops"]
+        self.assertEqual((ops["old"], ops["new"], ops["keep"]), (["ansible-old"], ["ansible-new"], ["awx-ops"]))
+
+    def test_the_ops_key_is_only_in_the_ops_rule_and_the_owner_key_is_there_too(self):
+        by = {r["path_regex"]: [k.strip() for k in re.split(r"[,\s]+", str(r["age"])) if k.strip()] for r in self.rules}
+        ops = by[self.mod.AREAS["ansible-ops"]["rule"]]
+        conn = by[self.mod.AREAS["ansible-conn"]["rule"]]
+        self.assertEqual(len(ops), len(conn) + 1)
+        self.assertTrue(set(conn) <= set(ops))
+        (ops_only,) = set(ops) - set(conn)
+        self.assertEqual(sum(r.count(ops_only) for r in by.values()), 1, "the ops key must be in exactly one rule")
 
 
 def keygen(path):
-    sh("age-keygen", "-o", path)
+    # age 1.3+ makes a post-quantum key unless asked for a classic one; older versions have no such flag
+    if sh("age-keygen", "-pq=false", "-o", path, check=False).returncode != 0:
+        sh("age-keygen", "-o", path)
     return sh("age-keygen", "-y", path).stdout.strip()
 
 
@@ -112,6 +126,7 @@ CONN_FILES = [
     "ansible/iredmail/iredapd/iredapd-data.sops.yaml",
     "ansible/graylog-cert-renewal/host_vars/graylog.sops.yaml",
 ]
+OPS_FILES = ["ansible/pve-host-netmon/host_vars/h3.sops.yaml"]
 ALIASES = {  # alias -> target, as in the real tree
     "ansible/awx-guest-access/group_vars/all.sops.yaml": "../../zabbix-agent/group_vars/all.sops.yaml",
     "ansible/graylog-alerting/host_vars/graylog.sops.yaml": "../../graylog-cert-renewal/host_vars/graylog.sops.yaml",
@@ -134,12 +149,14 @@ class TestAreaPhases(unittest.TestCase):
         mod = load_module()
         self.zrule = mod.AREAS["ansible-zabbix"]["rule"]
         self.crule = mod.AREAS["ansible-conn"]["rule"]
+        self.orule = mod.AREAS["ansible-ops"]["rule"]
         sh("git", "init", "-q", "-b", "trunk", self.repo)
         self.pub = {}
-        for stem in ("ansible-old", "awx-old", "ansible-new", "awx-new"):
+        for stem in ("ansible-old", "awx-old", "ansible-new", "awx-new", "awx-ops"):
             self.pub[stem] = keygen(os.path.join(self.K, f"{stem}.txt"))
         o, w = self.pub["ansible-old"], self.pub["awx-old"]
-        self.write(".sops.yaml", f"creation_rules:\n  - path_regex: {self.zrule}\n    age: >-\n      {o},\n      {w}\n\n  - path_regex: {self.crule}\n    age: {o}\n")
+        ops = self.pub["awx-ops"]
+        self.write(".sops.yaml", f"creation_rules:\n  - path_regex: {self.zrule}\n    age: >-\n      {o},\n      {w}\n\n  - path_regex: {self.orule}\n    age: >-\n      {o},\n      {ops}\n\n  - path_regex: {self.crule}\n    age: {o}\n")
         self.write(".sops-retired-recipients", "# none\n")
         for p in ZABBIX_FILES:
             self.write(p, f"token: fake-{os.path.basename(p)}\n")
@@ -147,6 +164,9 @@ class TestAreaPhases(unittest.TestCase):
         for p in CONN_FILES:
             self.write(p, f"ansible_host: fake-{os.path.basename(p)}\n")
             sh("sops", "-e", "--age", o, "-i", p, cwd=self.repo)
+        for p in OPS_FILES:
+            self.write(p, f"ansible_host: fake-{os.path.basename(p)}\n")
+            sh("sops", "-e", "--age", f"{o},{ops}", "-i", p, cwd=self.repo)
         for alias, target in ALIASES.items():
             os.makedirs(os.path.dirname(os.path.join(self.repo, alias)), exist_ok=True)
             os.symlink(target, os.path.join(self.repo, alias))
@@ -217,6 +237,31 @@ class TestAreaPhases(unittest.TestCase):
             self.assertFalse(self.can_open("awx-old", f), f)
             self.assertFalse(self.can_open("awx-new", f), f)
 
+    # ---- the ops area: the owner key rotates, the AWX ops key is kept
+    def test_ops_phase_a_then_b_keeps_the_ops_key_and_replaces_the_owner_key(self):
+        r = self.area("a", "ansible-ops")
+        self.assertIn("OK: phase a of ansible-ops", r.stdout)
+        for f in OPS_FILES:
+            self.assertEqual(self.recipients(f), self.p("ansible-old", "awx-ops", "ansible-new"), f)
+        self.assertEqual(sorted(self.rule_keys(self.orule)), self.p("ansible-old", "awx-ops", "ansible-new"))
+        for f in CONN_FILES + ZABBIX_FILES:
+            self.assertFalse(self.can_open("awx-ops", f), "the ops key must open no other file: " + f)
+        self.commit("A-ops")
+        r = self.area("b", "ansible-ops")
+        self.assertIn("OK: phase b of ansible-ops", r.stdout)
+        for f in OPS_FILES:
+            self.assertEqual(self.recipients(f), self.p("ansible-new", "awx-ops"), f)
+            self.assertFalse(self.can_open("ansible-old", f))
+            self.assertTrue(self.can_open("ansible-new", f))
+            self.assertTrue(self.can_open("awx-ops", f))
+        self.assertEqual(sorted(self.rule_keys(self.orule)), self.p("ansible-new", "awx-ops"))
+        self.assertEqual(self.rule_keys(self.crule), [self.pub["ansible-old"]], "the other areas must be untouched")
+
+    def test_ops_files_are_not_touched_by_the_connection_area(self):
+        self.area("a", "ansible-conn")
+        for f in OPS_FILES:
+            self.assertEqual(self.recipients(f), self.p("ansible-old", "awx-ops"), f)
+
     # ---- the zabbix area, folded rule, two recipients each side
     def test_zabbix_phase_a_adds_both_new_recipients_in_every_file(self):
         r = self.area("a", "ansible-zabbix")
@@ -256,14 +301,20 @@ class TestAreaPhases(unittest.TestCase):
     def test_both_areas_end_to_end_and_the_shared_old_key_is_then_retirable(self):
         self.area("a", "ansible-conn")
         self.commit_branch("A-conn")
+        self.area("a", "ansible-ops")
+        self.commit_branch("A-ops")
         self.area("a", "ansible-zabbix")
         self.commit("A")
         self.area("b", "ansible-conn")
         self.commit_branch("B-conn")
+        self.area("b", "ansible-ops")
+        self.commit_branch("B-ops")
         self.area("b", "ansible-zabbix")
         self.commit("B")
-        for f in CONN_FILES + ZABBIX_FILES:
+        for f in CONN_FILES + ZABBIX_FILES + OPS_FILES:
             self.assertFalse(self.can_open("ansible-old", f), f)
+        for f in OPS_FILES:
+            self.assertTrue(self.can_open("awx-ops", f), f)
         r = sh("python3", ".github/scripts/check-sops-recipients.py", "--base-ref", "origin/main", cwd=self.repo)
         self.assertIn("match their rule", r.stdout)
 
@@ -389,10 +440,14 @@ class TestAreaPhases(unittest.TestCase):
         # Simulate .sops.yaml already on new keys, while one SOPS file STILL holds the old key
         self.area("a", "ansible-conn")
         self.commit_branch("A-conn")
+        self.area("a", "ansible-ops")
+        self.commit_branch("A-ops")
         self.area("a", "ansible-zabbix")
         self.commit("A")
         self.area("b", "ansible-conn")
         self.commit_branch("B-conn")
+        self.area("b", "ansible-ops")
+        self.commit_branch("B-ops")
         self.area("b", "ansible-zabbix")
         self.commit("B")
         # Re-introduce old key into one file while leaving .sops.yaml new-only
