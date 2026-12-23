@@ -2,6 +2,7 @@ zabbix_agent_server_active:
     - ENC[AES256_GCM,data:c6Nz8RUvpo59hZ0YOOAfqQ9Se5GmdCEtKWA69I3a,iv:0WiC9Gz2Ui5qvnNcxAdjnz87mGYzPOli6QUegBqikfM=,tag:tKMCJwlweiX/l8pNIxO1tg==,type:str]
     - ENC[AES256_GCM,data:XGOPLoXx/WuVnQMCxA8=,iv:HeAEjI7DKbYSliJgvKecfSz4/DxmEHONq9WHVxSg+Rc=,tag:A9oNOxqCE+GA3+lOGn+bNA==,type:str]
     - ENC[AES256_GCM,data:aZzDshFQYs7dFprTiAA=,iv:0ulTj3MRENtPelMjrmE1xi11WEnGQOztdF5F9y6jmbc=,tag:yFNwXFD2wK2rB6lESUxs+g==,type:str]
+    - ENC[AES256_GCM,data:gOEE11Nie3MEqZFtkgw=,iv:XwvUDppvQ4MxHCdBWq7kTJnDHN4xQwGHBY3xTIwn9P8=,tag:x1D81RK0Vw98GbEU8cgBCQ==,type:str]
 sops:
     age:
         - enc: |
@@ -22,7 +23,7 @@ sops:
             NeVExRTvdzua+oAIBqGnMCvVSMUTmC4vdFURN95kl4gV6+nJelRtaA==
             -----END AGE ENCRYPTED FILE-----
           recipient: age1cfwym5xepw6z9p80rssg7ejt877u323hq8k6wgpsekrpayhz2ycqd7xje3
-    lastmodified: "2026-12-19T09:39:33Z"
-    mac: ENC[AES256_GCM,data:PshgfAsxNnTIP/+LGFXuuGheOjSLUJ+uodWsWea8IaagrZcrBt59iU8F8u6nXj5OyJyvP4ZrkUtCNMJMRFS7iqZ7EGhkS4F5NJADHeljZpbfMOljl9yy0nPu/KhtLhWCxnQrrI6UFBxGrHkQ4neN92EKPiHJQZHYH9/3SlaOnaA=,iv:zfc3vUiJ4UwP36YJ8mwHU/z9FFShL3+jS73XCBi5e1k=,tag:v1/kTQ3pQU2n6FfEAUgnsw==,type:str]
+    lastmodified: "2026-12-23T21:01:13Z"
+    mac: ENC[AES256_GCM,data:uC0q4hENGwseilxi13BGEtDokzJFn5lR+Xd7tJ82rUQlmEd/2UuqcKigENESO8luD+vcgpHgtdDqp+0Vgah+7LwEzn8BrYeZJJsysTObScYUQlTAS1q9PeBNoRhu0BUAIHL20zzYXbtjQ7xT3xi6AWtx7LVB2DO+ZQCQ3jFdTZE=,iv:rkFV1VSuOXrLNMmJHQiQdAjNz5ITpY7nB832mGPjoYA=,tag:/keobW0+T/FZNIl5bqUO6g==,type:str]
     unencrypted_suffix: _unencrypted
     version: 3.13.3
