@@ -1,0 +1,226 @@
+---
+# Installs and configures a Zabbix 7.0 active proxy (SQLite backend) with TLS-PSK (CODE-167).
+- name: Run preflight checks
+  ansible.builtin.import_tasks: preflight.yml
+
+# Official Zabbix apt repository (deb822 via copy so python3-debian is not required).
+# The signing key is pinned by SHA-256 checksum.
+- name: Create the apt keyrings directory
+  ansible.builtin.file:
+    path: "{{ zabbix_proxy_repo_key_path | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: zabbix_proxy_repo_version | length > 0
+
+- name: Install the Zabbix repository signing key
+  ansible.builtin.get_url:
+    url: "{{ zabbix_proxy_repo_key_url }}"
+    dest: "{{ zabbix_proxy_repo_key_path }}"
+    checksum: "sha256:{{ zabbix_proxy_repo_gpg_sha256 }}"
+    owner: root
+    group: root
+    mode: "0644"
+  when: zabbix_proxy_repo_version | length > 0
+  register: zabbix_proxy_repo_key
+
+- name: Configure the Zabbix apt repository
+  ansible.builtin.copy:
+    dest: /etc/apt/sources.list.d/zabbix.sources
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by ansible/zabbix-proxy (CODE-167).
+      Types: deb
+      URIs: https://repo.zabbix.com/zabbix/{{ zabbix_proxy_repo_version }}/{{ ansible_facts['distribution'] | lower }}
+      Suites: {{ ansible_facts['distribution_release'] }}
+      Components: main
+      Signed-By: {{ zabbix_proxy_repo_key_path }}
+  when: zabbix_proxy_repo_version | length > 0
+  register: zabbix_proxy_repo
+
+# In check mode the key and sources file are not written, so on a host without the
+# repository yet nothing past this point can be previewed.
+- name: Work out whether this check run can preview the install
+  ansible.builtin.set_fact:
+    zabbix_proxy_preview_only: >-
+      {{ ansible_check_mode and (zabbix_proxy_repo is changed or zabbix_proxy_repo_key is changed) }}
+
+- name: Refresh the apt cache
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: "{{ 0 if (zabbix_proxy_repo is changed or zabbix_proxy_repo_key is changed) else 3600 }}"
+  check_mode: false
+  changed_when: false
+
+- name: Check the proxy package can be installed from the configured repositories
+  ansible.builtin.command: "apt-cache show {{ zabbix_proxy_package }}"
+  register: zabbix_proxy_package_probe
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: not zabbix_proxy_preview_only
+
+- name: Refuse when the distribution has no proxy package
+  ansible.builtin.assert:
+    that: zabbix_proxy_package_probe.rc == 0
+    fail_msg: >-
+      The package {{ zabbix_proxy_package }} is not available on
+      {{ inventory_hostname }} ({{ ansible_facts['distribution'] }}
+      {{ ansible_facts['distribution_version'] }}) from the configured
+      repositories. Set zabbix_proxy_repo_version to use the official Zabbix
+      repository; nothing was changed.
+  when: not zabbix_proxy_preview_only
+
+- name: Install the Zabbix proxy and helper packages
+  ansible.builtin.apt:
+    name: "{{ [zabbix_proxy_package] + zabbix_proxy_extra_packages }}"
+    state: present
+  register: zabbix_proxy_install
+  when: not zabbix_proxy_preview_only
+
+- name: Say that the install cannot be previewed in check mode
+  ansible.builtin.debug:
+    msg: >-
+      {{ inventory_hostname }}: the Zabbix repository is not configured yet, so a check
+      run cannot preview the proxy install; run without --check to apply it.
+  when: zabbix_proxy_preview_only
+
+- name: Verify installed Zabbix proxy matches server major.minor line (7.0.x)
+  ansible.builtin.command: /usr/sbin/zabbix_proxy -V
+  register: zabbix_proxy_version_out
+  changed_when: false
+  check_mode: false
+  when: not (zabbix_proxy_preview_only or (ansible_check_mode and zabbix_proxy_install is changed))
+
+- name: Refuse a Zabbix proxy binary outside the 7.0.x line
+  ansible.builtin.assert:
+    that: zabbix_proxy_version_out.stdout is search('zabbix_proxy .* 7\.0\.')
+    fail_msg: >-
+      Expected Zabbix proxy 7.0.x to match the server, got:
+      {{ zabbix_proxy_version_out.stdout_lines | first | default('<empty>') }}.
+      Nothing was changed.
+  when: not (zabbix_proxy_preview_only or (ansible_check_mode and zabbix_proxy_install is changed))
+
+- name: Ensure Zabbix proxy database and log directories exist
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: zabbix
+    group: zabbix
+    mode: "0750"
+  loop:
+    - "{{ zabbix_proxy_db_dir }}"
+    - "{{ zabbix_proxy_log_file | dirname }}"
+  when: not (zabbix_proxy_preview_only or (ansible_check_mode and zabbix_proxy_install is changed))
+
+# Debian's zabbix-proxy-sqlite3 package ships schema.sql.gz and does not always
+# auto-populate an empty DB on first boot (Zabbix 7.0 logs "UNKNOWN" and exits).
+# Initialize atomically when the DB file is absent, 0 bytes, or has 0 tables;
+# never overwrite a populated database. On official repo.zabbix.com builds without
+# schema.sql.gz, Zabbix initializes the DB itself on startup.
+- name: Check if the Zabbix proxy SQLite database exists
+  ansible.builtin.stat:
+    path: "{{ zabbix_proxy_db_path }}"
+  register: zabbix_proxy_db_stat
+  when: not (zabbix_proxy_preview_only or (ansible_check_mode and zabbix_proxy_install is changed))
+
+- name: Count tables in existing Zabbix proxy SQLite database
+  ansible.builtin.command:
+    argv:
+      - sqlite3
+      - "{{ zabbix_proxy_db_path }}"
+      - "SELECT count(*) FROM sqlite_master WHERE type='table';"
+  register: zabbix_proxy_db_tables
+  changed_when: false
+  check_mode: false
+  when:
+    - not (zabbix_proxy_preview_only or (ansible_check_mode and zabbix_proxy_install is changed))
+    - zabbix_proxy_db_stat.stat.exists
+    - zabbix_proxy_db_stat.stat.size > 0
+
+- name: Decide whether the SQLite database needs schema initialization
+  ansible.builtin.set_fact:
+    zabbix_proxy_db_needs_init: >-
+      {{ not zabbix_proxy_db_stat.stat.exists
+         or zabbix_proxy_db_stat.stat.size == 0
+         or (zabbix_proxy_db_tables.stdout | default('0') | trim | int) == 0 }}
+  when: not (zabbix_proxy_preview_only or (ansible_check_mode and zabbix_proxy_install is changed))
+
+- name: Check if the Debian SQLite schema archive exists
+  ansible.builtin.stat:
+    path: "{{ zabbix_proxy_debian_schema_gz }}"
+  register: zabbix_proxy_schema_stat
+  when:
+    - not (zabbix_proxy_preview_only or (ansible_check_mode and zabbix_proxy_install is changed))
+    - zabbix_proxy_db_needs_init | bool
+
+- name: Initialize the Zabbix proxy SQLite database from the Debian schema
+  ansible.builtin.shell: |
+    set -euo pipefail
+    tmp="$(mktemp "{{ zabbix_proxy_db_dir }}/.zabbix_proxy.db.XXXXXX")"
+    trap 'rm -f "$tmp"' EXIT
+    zcat "{{ zabbix_proxy_debian_schema_gz }}" | sqlite3 "$tmp"
+    chown zabbix:zabbix "$tmp"
+    chmod 0640 "$tmp"
+    mv "$tmp" "{{ zabbix_proxy_db_path }}"
+    trap - EXIT
+  args:
+    executable: /bin/bash
+  when:
+    - not (zabbix_proxy_preview_only or (ansible_check_mode and zabbix_proxy_install is changed))
+    - zabbix_proxy_db_needs_init | bool
+    - zabbix_proxy_schema_stat.stat.exists
+  changed_when: true
+  notify: Restart the Zabbix proxy
+
+# Write the PSK file BEFORE rendering the config that references it so the staged
+# `zabbix_proxy -T` check sees the file on disk. Never log or diff the secret key.
+- name: Install the TLS-PSK key file
+  ansible.builtin.copy:
+    content: "{{ _zabbix_proxy_psk_key }}\n"
+    dest: "{{ zabbix_proxy_tls_psk_file }}"
+    owner: zabbix
+    group: zabbix
+    mode: "0400"
+  notify: Restart the Zabbix proxy
+  no_log: true
+  diff: false
+  when:
+    - zabbix_proxy_tls_connect == 'psk'
+    - not (zabbix_proxy_preview_only or (ansible_check_mode and zabbix_proxy_install is changed))
+
+- name: Write the Zabbix proxy configuration
+  ansible.builtin.template:
+    src: "{{ zabbix_proxy_templates_dir }}/zabbix_proxy.conf.j2"
+    dest: "{{ zabbix_proxy_conf_path }}"
+    owner: root
+    group: zabbix
+    mode: "0640"
+    # No quotes around $1: backslash escapes are NOT processed in a folded scalar.
+    validate: >-
+      {{ omit if ansible_check_mode
+         else "/bin/sh -c 'if /usr/sbin/zabbix_proxy -h 2>&1 | grep -q test-config; then /usr/sbin/zabbix_proxy -T -c $1; fi' sh %s" }}
+  notify: Restart the Zabbix proxy
+  no_log: true
+  diff: false
+  when: not (zabbix_proxy_preview_only or (ansible_check_mode and zabbix_proxy_install is changed))
+
+- name: Enable and start the Zabbix proxy
+  ansible.builtin.service:
+    name: "{{ zabbix_proxy_service }}"
+    state: started
+    enabled: true
+  when: not (zabbix_proxy_preview_only or (ansible_check_mode and zabbix_proxy_install is changed))
+
+# Remove the PSK file only AFTER rendering the unencrypted config so the running
+# config is never left referencing a deleted file.
+- name: Remove the TLS-PSK key file when unencrypted
+  ansible.builtin.file:
+    path: "{{ zabbix_proxy_tls_psk_file }}"
+    state: absent
+  when:
+    - zabbix_proxy_tls_connect == 'unencrypted'
+    - not (zabbix_proxy_preview_only or (ansible_check_mode and zabbix_proxy_install is changed))

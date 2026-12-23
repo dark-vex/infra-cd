@@ -1,0 +1,42 @@
+---
+# Deploy a Zabbix 7.0 active proxy (SQLite backend) with TLS-PSK (CODE-167).
+# PSK credentials (identity and key) are fetched from 1Password via Connect —
+# never committed. The lookup lives here, not in group_vars/tasks/templates,
+# so Molecule's converge.yml never touches 1Password (see ansible/CLAUDE.md).
+#
+# Usage:
+#   ansible-playbook -i inventory.yml playbook.yml --check --diff --limit zabbix-proxy-lgu
+#   ansible-playbook -i inventory.yml playbook.yml --limit zabbix-proxy-lgu
+#
+- name: Deploy Zabbix 7.0 active proxy
+  hosts: zabbix_proxy_hosts
+  become: true
+  gather_facts: true
+  remote_user: root
+  serial: 1
+  any_errors_fatal: true
+  force_handlers: true
+
+  vars:
+    zabbix_proxy_tls_psk_identity: >-
+      {{ lookup('community.general.onepassword',
+                 zabbix_proxy_op_item,
+                 vault=zabbix_proxy_op_vault,
+                 field='identity',
+                 connect_host=lookup('env', 'OP_CONNECT_HOST'),
+                 connect_token=lookup('env', 'OP_CONNECT_TOKEN')) | trim }}
+    zabbix_proxy_tls_psk_key: >-
+      {{ lookup('community.general.onepassword',
+                 zabbix_proxy_op_item,
+                 vault=zabbix_proxy_op_vault,
+                 field='key',
+                 connect_host=lookup('env', 'OP_CONNECT_HOST'),
+                 connect_token=lookup('env', 'OP_CONNECT_TOKEN')) | trim }}
+
+  tasks:
+    - name: Run Zabbix proxy deployment tasks
+      ansible.builtin.import_tasks: tasks/main.yml
+
+  handlers:
+    - name: Import handlers
+      ansible.builtin.import_tasks: handlers/main.yml

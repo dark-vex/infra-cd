@@ -1,0 +1,12 @@
+---
+# Zabbix 7.0 active proxy (SQLite backend) with TLS-PSK (CODE-167).
+# Connection details, hostnames, and addresses (ansible_host,
+# zabbix_proxy_hostname, zabbix_proxy_expected_hostname, zabbix_proxy_source_ip,
+# zabbix_proxy_server) live in host_vars/<host>.sops.yaml (SOPS-encrypted —
+# see host_vars/zabbix-proxy-lgu.sops.yaml.example).
+all:
+  children:
+    zabbix_proxy_hosts:
+      hosts:
+        zabbix-proxy-lgu:
+          zabbix_proxy_op_item: Zabbix_Proxy_LGU_PSK

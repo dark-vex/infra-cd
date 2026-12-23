@@ -4,9 +4,9 @@
 Runs real `ansible-playbook` using the `awx.awx` collection against a stateful
 in-memory HTTP stub of the AWX REST API v2 on 127.0.0.1:0. Proves:
   1. Creation of credential type (with literal Jinja-escaped injectors),
-     credentials, 11 inventories, 11 SCM inventory sources (no SOPS cred or EE),
-     22 job templates (with __limit_required__ sentinels on limit-prompting
-     templates), and Infrastructure operators team grants (18 templates only).
+     credentials, 12 inventories, 12 SCM inventory sources (no SOPS cred or EE),
+     24 job templates (with __limit_required__ sentinels on limit-prompting
+     templates), and Infrastructure operators team grants (20 templates only).
   2. Active revocation of pre-existing operator team Execute grants on
      admin-only templates (k3s-embedded-registry-*, teleport-server-*), plus
      live API verification of zero team and zero direct user Execute grants.
@@ -599,16 +599,16 @@ class OpsBootstrapTests(unittest.TestCase):
         self.assertIsNotNone(self.state.find_by_name("credentials", "infra-cd-op-connect"))
         self.assertIsNotNone(self.state.find_by_name("credentials", "infra-cd-sops-ops"))
 
-        # 11 inventories + 11 SCM inventory sources with no SOPS cred or EE.
-        self.assertEqual(len(self.state.resources["inventories"]), 11)
-        self.assertEqual(len(self.state.resources["inventory_sources"]), 11)
+        # 12 inventories + 12 SCM inventory sources with no SOPS cred or EE.
+        self.assertEqual(len(self.state.resources["inventories"]), 12)
+        self.assertEqual(len(self.state.resources["inventory_sources"]), 12)
         for src in self.state.resources["inventory_sources"].values():
             self.assertEqual(src["name"], "repo")
             self.assertIsNone(src.get("credential"))
             self.assertIsNone(src.get("execution_environment"))
 
-        # 22 job templates with __limit_required__ on limit-prompting ones.
-        self.assertEqual(len(self.state.resources["job_templates"]), 22)
+        # 24 job templates with __limit_required__ on limit-prompting ones.
+        self.assertEqual(len(self.state.resources["job_templates"]), 24)
         ops_team = self.state.find_by_name("teams", "Infrastructure operators")
         self.assertIsNotNone(ops_team)
 
@@ -624,6 +624,20 @@ class OpsBootstrapTests(unittest.TestCase):
             self.assertTrue(sogo_tpl["become_enabled"])
             self.assertEqual(set(sogo_tpl["_credentials"]), sogo_expected_creds)
             rid = sogo_tpl["summary_fields"]["object_roles"]["execute_role"]["id"]
+            self.assertIn(ops_team["id"], self.state.role_teams[rid])
+
+        zabbix_proxy_expected_creds = {
+            self.state.find_by_name("credentials", name)["id"]
+            for name in ("infra-cd-sops-ops", "awx-guest-ssh", "infra-cd-op-connect")
+        }
+        for suffix in ("check", "apply"):
+            zp_tpl = self.state.find_by_name("job_templates", f"zabbix-proxy-{suffix}")
+            self.assertIsNotNone(zp_tpl)
+            self.assertFalse(zp_tpl["ask_limit_on_launch"])
+            self.assertEqual(zp_tpl["limit"], "")
+            self.assertTrue(zp_tpl["become_enabled"])
+            self.assertEqual(set(zp_tpl["_credentials"]), zabbix_proxy_expected_creds)
+            rid = zp_tpl["summary_fields"]["object_roles"]["execute_role"]["id"]
             self.assertIn(ops_team["id"], self.state.role_teams[rid])
 
         for pb in self.playbooks:
