@@ -1,0 +1,107 @@
+---
+# Preflight validation before touching apt, packages, or proxy configuration.
+- name: Refuse an unsupported operating system
+  ansible.builtin.assert:
+    that: ansible_facts['os_family'] == 'Debian'
+    fail_msg: >-
+      {{ inventory_hostname }} is not Debian-family (got {{ ansible_facts['os_family'] }});
+      this role only supports apt-based Debian/Ubuntu hosts.
+
+- name: Refuse a machine whose hostname does not match the expected name
+  ansible.builtin.assert:
+    that:
+      - zabbix_proxy_expected_hostname is defined
+      - zabbix_proxy_expected_hostname | string | trim | length > 0
+      - (ansible_facts['hostname'] | lower) == (zabbix_proxy_expected_hostname | string | trim | lower)
+    fail_msg: >-
+      {{ inventory_hostname }} answered at {{ ansible_host | default('its address') }},
+      but its hostname is {{ ansible_facts['hostname'] }}, not
+      {{ zabbix_proxy_expected_hostname | default('<unset>') }}. Nothing was changed.
+  when: zabbix_proxy_check_hostname | bool
+
+- name: Validate non-secret proxy parameters
+  ansible.builtin.assert:
+    that:
+      - zabbix_proxy_server is defined
+      - zabbix_proxy_server is string
+      - zabbix_proxy_server | trim | length > 0
+      - zabbix_proxy_server is not search('[\s]')
+      - zabbix_proxy_server is not search('[;,]')
+      - zabbix_proxy_hostname is defined
+      - zabbix_proxy_hostname is string
+      - zabbix_proxy_hostname | trim | length > 0
+      - zabbix_proxy_hostname is not search('[\s]')
+      - zabbix_proxy_server_port is not boolean
+      - (zabbix_proxy_server_port | string) is match('^[0-9]+\Z')
+      - (zabbix_proxy_server_port | int) >= 1 and (zabbix_proxy_server_port | int) <= 65535
+      - zabbix_proxy_mode is not boolean
+      - (zabbix_proxy_mode | string) == '0'
+      - zabbix_proxy_buffer_mode == 'disk'
+      - zabbix_proxy_offline_buffer is not boolean
+      - (zabbix_proxy_offline_buffer | string) is match('^[0-9]+\Z')
+      - (zabbix_proxy_offline_buffer | int) >= 1 and (zabbix_proxy_offline_buffer | int) <= 720
+      - zabbix_proxy_config_frequency is not boolean
+      - (zabbix_proxy_config_frequency | string) is match('^[0-9]+\Z')
+      - (zabbix_proxy_config_frequency | int) >= 1 and (zabbix_proxy_config_frequency | int) <= 604800
+      - zabbix_proxy_data_sender_frequency is not boolean
+      - (zabbix_proxy_data_sender_frequency | string) is match('^[0-9]+\Z')
+      - (zabbix_proxy_data_sender_frequency | int) >= 1 and (zabbix_proxy_data_sender_frequency | int) <= 3600
+      - zabbix_proxy_timeout is not boolean
+      - (zabbix_proxy_timeout | string) is match('^[0-9]+\Z')
+      - (zabbix_proxy_timeout | int) >= 1 and (zabbix_proxy_timeout | int) <= 30
+      - zabbix_proxy_debug_level is not boolean
+      - (zabbix_proxy_debug_level | string) is match('^[0-9]+\Z')
+      - (zabbix_proxy_debug_level | int) >= 0 and (zabbix_proxy_debug_level | int) <= 5
+      - zabbix_proxy_log_file_size is not boolean
+      - (zabbix_proxy_log_file_size | string) is match('^[0-9]+\Z')
+      - (zabbix_proxy_log_file_size | int) >= 0 and (zabbix_proxy_log_file_size | int) <= 1024
+      - (zabbix_proxy_source_ip | default('', true) | string) is not search('[\s]')
+      - zabbix_proxy_stats_allowed_ip is string
+      - zabbix_proxy_stats_allowed_ip | trim | length > 0
+      - zabbix_proxy_stats_allowed_ip is not search('[\s]')
+      - zabbix_proxy_tls_connect in ['psk', 'unencrypted']
+    fail_msg: >-
+      One or more Zabbix proxy parameters are missing or invalid. Expected a single
+      zabbix_proxy_server and zabbix_proxy_hostname (no whitespace, ';', or ','),
+      port 1..65535, active mode only (zabbix_proxy_mode=0), zabbix_proxy_buffer_mode=disk,
+      zabbix_proxy_offline_buffer 1..720, config_frequency 1..604800,
+      data_sender_frequency 1..3600, timeout 1..30, debug_level 0..5, log_file_size
+      0..1024, whitespace-free source/stats IPs, and zabbix_proxy_tls_connect in
+      [psk, unencrypted]. Nothing was changed.
+    quiet: true
+
+# Materialize PSK values once under no_log so lazy 1Password Connect lookups are
+# never re-evaluated inconsistently between preflight, key file, and config render.
+- name: Materialize proxy TLS-PSK inputs once
+  ansible.builtin.set_fact:
+    _zabbix_proxy_psk_identity: "{{ zabbix_proxy_tls_psk_identity }}"
+    _zabbix_proxy_psk_key: "{{ zabbix_proxy_tls_psk_key }}"
+  no_log: true
+  when: zabbix_proxy_tls_connect == 'psk'
+
+# Booleans are computed under no_log so a refusal never prints the identity or key.
+- name: Check the shape of the proxy TLS-PSK inputs
+  ansible.builtin.set_fact:
+    zabbix_proxy_psk_identity_ok: >-
+      {{ _zabbix_proxy_psk_identity is defined
+         and _zabbix_proxy_psk_identity is string
+         and (_zabbix_proxy_psk_identity is match('^[0-9A-Za-z_.:-]{1,128}\Z')) }}
+    zabbix_proxy_psk_key_ok: >-
+      {{ _zabbix_proxy_psk_key is defined
+         and _zabbix_proxy_psk_key is string
+         and (_zabbix_proxy_psk_key is match('^[0-9A-Fa-f]{32,512}\Z'))
+         and ((_zabbix_proxy_psk_key | length) % 2 == 0) }}
+  no_log: true
+  when: zabbix_proxy_tls_connect == 'psk'
+
+- name: Refuse invalid proxy TLS-PSK inputs
+  ansible.builtin.assert:
+    that:
+      - zabbix_proxy_psk_identity_ok | bool
+      - zabbix_proxy_psk_key_ok | bool
+    fail_msg: >-
+      When zabbix_proxy_tls_connect is psk, zabbix_proxy_tls_psk_identity must be
+      1-128 characters from [0-9A-Za-z_.:-] and zabbix_proxy_tls_psk_key must be
+      an even-length hex string of 32-512 characters. Nothing was changed.
+    quiet: true
+  when: zabbix_proxy_tls_connect == 'psk'

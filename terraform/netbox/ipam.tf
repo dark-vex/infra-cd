@@ -513,6 +513,13 @@ resource "netbox_ip_address" "gozzi_mon_lug_lxc" {
   virtual_machine_interface_id = netbox_virtual_machine_interface.gozzi_mon_lug_lxc_eth0.id
 }
 
+# Zabbix active proxy at LGU (CODE-167, terraform/proxmox/gozzi-hpelvisor/zabbix-proxy-lxc.tf)
+resource "netbox_ip_address" "gozzi_zabbix_proxy_lgu_eth0" {
+  ip_address                   = local.ips.vms.zabbix_proxy_lgu
+  status                       = "active"
+  virtual_machine_interface_id = netbox_virtual_machine_interface.gozzi_zabbix_proxy_lgu_eth0.id
+}
+
 resource "netbox_ip_address" "hpelvisor_dolibarr_test_lxc" {
   ip_address                   = local.ips.vms.dolibarr_test
   status                       = "active"
