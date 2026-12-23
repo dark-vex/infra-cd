@@ -131,6 +131,74 @@
     - name: Import the handlers
       ansible.builtin.import_tasks: ../../handlers/main.yml
 
+- name: Repair a partial SQLite database missing dbversion
+  hosts: proxy-debian13
+  become: true
+  gather_facts: true
+  force_handlers: true
+
+  vars:
+    zabbix_proxy_server: 192.0.2.10
+    zabbix_proxy_hostname: "{{ inventory_hostname }}"
+    zabbix_proxy_expected_hostname: "{{ inventory_hostname }}"
+    zabbix_proxy_tls_psk_identity: psk-molecule-lgu-rot1
+    zabbix_proxy_tls_psk_key: "{{ 'fedcba9876543210' * 4 }}"
+
+  vars_files:
+    - ../../group_vars/all.yml
+
+  pre_tasks:
+    - name: Configure Molecule paths and keep PSK enabled
+      ansible.builtin.set_fact:
+        zabbix_proxy_repo_version: ""
+        zabbix_proxy_tls_connect: psk
+        zabbix_proxy_templates_dir: "{{ playbook_dir }}/../../templates"
+
+    - name: Stop zabbix-proxy before simulating partial DB init
+      ansible.builtin.service:
+        name: zabbix-proxy
+        state: stopped
+
+    - name: Replace database with a non-empty partial SQLite file lacking dbversion
+      ansible.builtin.shell: |
+        set -euo pipefail
+        rm -f /var/lib/zabbix/zabbix_proxy.db /var/lib/zabbix/zabbix_proxy.db-wal /var/lib/zabbix/zabbix_proxy.db-shm /var/lib/zabbix/zabbix_proxy.db-journal
+        sqlite3 /var/lib/zabbix/zabbix_proxy.db "CREATE TABLE partial_init(id INT);"
+        chown zabbix:zabbix /var/lib/zabbix/zabbix_proxy.db
+        chmod 0640 /var/lib/zabbix/zabbix_proxy.db
+      args:
+        executable: /bin/bash
+      changed_when: true
+
+  tasks:
+    - name: Re-apply Zabbix proxy tasks to repair partial SQLite DB
+      ansible.builtin.import_tasks: ../../tasks/main.yml
+
+  post_tasks:
+    - name: Confirm dbversion is populated after repair
+      ansible.builtin.command:
+        argv:
+          - sqlite3
+          - /var/lib/zabbix/zabbix_proxy.db
+          - "SELECT count(*) FROM dbversion;"
+      register: repaired_dbversion
+      changed_when: false
+
+    - name: Check zabbix-proxy is active after DB repair
+      ansible.builtin.command: systemctl is-active zabbix-proxy  # noqa: command-instead-of-module
+      register: repaired_service_state
+      changed_when: false
+
+    - name: Assert partial DB was repaired and service started cleanly
+      ansible.builtin.assert:
+        that:
+          - (repaired_dbversion.stdout | trim | int) > 0
+          - repaired_service_state.stdout | trim == 'active'
+
+  handlers:
+    - name: Import the handlers
+      ansible.builtin.import_tasks: ../../handlers/main.yml
+
 - name: Verify preflight refusals do not accept unsafe inputs
   hosts: proxy-debian13
   become: true
