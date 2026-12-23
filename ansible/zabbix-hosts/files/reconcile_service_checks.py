@@ -1,18 +1,33 @@
 #!/usr/bin/env python3
-"""Additively reconcile declarative Zabbix service checks via JSON-RPC API.
+"""Reconcile declarative Zabbix service checks via JSON-RPC API.
 
 Reads JSON configuration (including API credentials and private host/URL specs)
 from stdin so no secret, FQDN, or URL ever appears on the command line.
 Supports --check (read-only: calls only *.get and user.login when no Bearer
-token is supplied; never calls host.massadd, *.create, or *.update).
+token is supplied; never calls host.massadd, host.massremove, *.create, or
+*.update).
 
-Strictly additive:
-  - Links missing templates via host.massadd (never unlinks existing ones).
-  - Creates/updates declared non-inherited items (matched by key_).
-  - Creates/updates declared non-inherited web scenarios (matched by name).
-  - Creates/updates declared non-inherited triggers (matched by description,
-    expanding {HOST} in expressions to the target host's technical name).
-  - Never deletes unmanaged templates, items, web scenarios, or triggers.
+Two-pass execution:
+  1. Read-only preflight validates every host entry, enforces strict list types,
+     rejects duplicate host declarations across entries, resolves templates, and
+     checks templates vs unlink_templates conflicts (including name/host aliases)
+     before any write RPC is sent.
+  2. Apply reconciles each validated plan:
+     - Optionally unlinks and clears explicitly listed DIRECTLY linked templates
+       via host.massremove (templateids_clear) BEFORE linking additions so
+       replacement templates with overlapping item keys do not collide.
+       WARNING: templateids_clear irreversibly deletes inherited items,
+       triggers, graphs, LLD rules, inherited web scenarios, and their history
+       on that host. Absent templates in unlink_templates are a safe no-op;
+       indirectly linked templates are not touched. Unlink-before-link is not
+       atomic; if a later step fails, re-running converges.
+     - Links missing templates via host.massadd.
+     - Creates/updates declared non-inherited items (matched by key_).
+     - Creates/updates declared non-inherited web scenarios (matched by name).
+     - Creates/updates declared non-inherited triggers (matched by description,
+       expanding {HOST} in expressions to the target host's technical name).
+     - Never deletes unmanaged direct templates or host-owned items, web
+       scenarios, or triggers.
 
 Outputs a single JSON line: {"changed": bool, "changes": [...]}.
 Never prints API tokens, passwords, host FQDNs, scenario URLs, or expressions.
@@ -25,7 +40,7 @@ import ssl
 import sys
 import urllib.error
 import urllib.request
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 INTERFACE_ITEM_TYPES = {"0", "12", "16", "20"}  # agent, IPMI, JMX, SNMP
 
@@ -44,6 +59,16 @@ class NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 def die(msg: str) -> None:
     print(json.dumps({"changed": False, "error": msg}))
     sys.exit(1)
+
+
+def require_list_field(mapping: Dict[str, Any], key: str, label: str) -> List[Any]:
+    """Return mapping[key] if list; [] only if omitted or None; else fail closed."""
+    if key not in mapping or mapping[key] is None:
+        return []
+    val = mapping[key]
+    if not isinstance(val, list):
+        die(f"{label}: {key} must be a list")
+    return val
 
 
 class ZabbixClient:
@@ -155,7 +180,13 @@ def format_step_payload(step: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def resolve_template_id(client: ZabbixClient, tname: str, label: str) -> str:
+def resolve_template_id(
+    client: ZabbixClient,
+    tname: str,
+    label: str,
+    *,
+    required: bool = True,
+) -> Optional[str]:
     res = client.call(
         "template.get",
         {
@@ -163,7 +194,7 @@ def resolve_template_id(client: ZabbixClient, tname: str, label: str) -> str:
             "filter": {"name": [tname]},
         },
     )
-    if not res:
+    if isinstance(res, list) and not res:
         res = client.call(
             "template.get",
             {
@@ -171,8 +202,14 @@ def resolve_template_id(client: ZabbixClient, tname: str, label: str) -> str:
                 "filter": {"host": [tname]},
             },
         )
-    if not isinstance(res, list) or len(res) != 1:
-        die(f"{label}: template '{tname}' not found or ambiguous (matches={len(res) if isinstance(res, list) else 'invalid'})")
+    if not isinstance(res, list):
+        die(f"{label}: template '{tname}' lookup returned invalid response")
+    if len(res) == 0:
+        if not required:
+            return None
+        die(f"{label}: template '{tname}' not found")
+    if len(res) > 1:
+        die(f"{label}: template '{tname}' is ambiguous (matches={len(res)})")
     return str(res[0]["templateid"])
 
 
@@ -185,13 +222,63 @@ def select_agent_interface_id(interfaces: List[Dict[str, Any]], label: str) -> s
     return str(chosen["interfaceid"])
 
 
-def reconcile_host(
+def _validate_items(items: List[Any], label: str) -> List[Dict[str, Any]]:
+    validated: List[Dict[str, Any]] = []
+    for idx, item in enumerate(items):
+        if not isinstance(item, dict):
+            die(f"{label}: items[{idx}] must be a mapping")
+        if not isinstance(item.get("key"), str) or not item["key"].strip():
+            die(f"{label}: items[{idx}] missing required 'key' field")
+        if not isinstance(item.get("name"), str) or not item["name"].strip():
+            die(f"{label}: items[{idx}] missing required 'name' field")
+        validated.append(item)
+    return validated
+
+
+def _validate_scenarios(scenarios: List[Any], label: str) -> List[Dict[str, Any]]:
+    validated: List[Dict[str, Any]] = []
+    for idx, sc in enumerate(scenarios):
+        if not isinstance(sc, dict):
+            die(f"{label}: web_scenarios[{idx}] must be a mapping")
+        sc_name = sc.get("name")
+        if not isinstance(sc_name, str) or not sc_name.strip():
+            die(f"{label}: web_scenarios[{idx}] missing required 'name' field")
+        raw_steps = require_list_field(sc, "steps", f"{label}: web_scenarios[{idx}]")
+        if not raw_steps:
+            die(f"{label}: web scenario '{sc_name}' has no steps")
+        for sidx, step in enumerate(raw_steps):
+            if not isinstance(step, dict):
+                die(f"{label}: web_scenarios[{idx}].steps[{sidx}] must be a mapping")
+            if "step_no" not in step and "no" not in step:
+                die(f"{label}: web_scenarios[{idx}].steps[{sidx}] missing step_no")
+            if not isinstance(step.get("name"), str) or not step["name"].strip():
+                die(f"{label}: web_scenarios[{idx}].steps[{sidx}] missing required 'name' field")
+            if not isinstance(step.get("url"), str) or not step["url"].strip():
+                die(f"{label}: web_scenarios[{idx}].steps[{sidx}] missing required 'url' field")
+        validated.append(sc)
+    return validated
+
+
+def _validate_triggers(triggers: List[Any], label: str) -> List[Dict[str, Any]]:
+    validated: List[Dict[str, Any]] = []
+    for idx, tr in enumerate(triggers):
+        if not isinstance(tr, dict):
+            die(f"{label}: triggers[{idx}] must be a mapping")
+        if not isinstance(tr.get("description"), str) or not tr["description"].strip():
+            die(f"{label}: triggers[{idx}] missing required 'description' field")
+        if not isinstance(tr.get("expression"), str) or not tr["expression"].strip():
+            die(f"{label}: triggers[{idx}] missing required 'expression' field")
+        validated.append(tr)
+    return validated
+
+
+def plan_host(
     client: ZabbixClient,
     spec: Dict[str, Any],
     label: str,
-    check_mode: bool,
-    changes: List[str],
-) -> None:
+    seen_hostids: Set[str],
+) -> Dict[str, Any]:
+    """Read-only Pass 1: validate and resolve a host spec before any writes."""
     host_name = spec.get("host")
     if not isinstance(host_name, str) or not host_name.strip():
         die(f"{label}: missing required 'host' field")
@@ -206,21 +293,101 @@ def reconcile_host(
         },
     )
     if not isinstance(hosts, list) or len(hosts) != 1:
-        die(f"{label}: host lookup returned {len(hosts) if isinstance(hosts, list) else 'invalid'} matches (expected 1)")
+        count = len(hosts) if isinstance(hosts, list) else "invalid"
+        die(f"{label}: host lookup returned {count} matches (expected 1)")
 
     host_obj = hosts[0]
     hostid = str(host_obj["hostid"])
+    if hostid in seen_hostids:
+        die(f"{label}: duplicate host declaration in service_checks")
+    seen_hostids.add(hostid)
+
     tech_host = str(host_obj["host"])
     linked_ids = {str(t["templateid"]) for t in (host_obj.get("parentTemplates") or [])}
     interfaces = host_obj.get("interfaces") or []
 
-    # 1. Templates (strictly additive via host.massadd)
-    desired_templates = spec.get("templates") or []
-    missing_template_ids: List[str] = []
+    desired_templates = require_list_field(spec, "templates", label)
+    unlink_templates = require_list_field(spec, "unlink_templates", label)
+
+    resolved_desired: List[Tuple[str, str]] = []
+    desired_ids: Set[str] = set()
     for tname in desired_templates:
         if not isinstance(tname, str) or not tname.strip():
             die(f"{label}: invalid template entry")
-        tid = resolve_template_id(client, tname, label)
+        tid = resolve_template_id(client, tname, label, required=True)
+        assert tid is not None
+        if tid not in desired_ids:
+            desired_ids.add(tid)
+            resolved_desired.append((tid, tname))
+
+    resolved_unlink: List[Tuple[str, str]] = []
+    unlink_ids: Set[str] = set()
+    for tname in unlink_templates:
+        if not isinstance(tname, str) or not tname.strip():
+            die(f"{label}: invalid unlink_templates entry")
+        # Absent templates in unlink_templates are a safe no-op; ambiguity still fails closed.
+        tid = resolve_template_id(client, tname, label, required=False)
+        if tid is not None and tid not in unlink_ids:
+            unlink_ids.add(tid)
+            resolved_unlink.append((tid, tname))
+
+    overlap = desired_ids & unlink_ids
+    if overlap:
+        conflicts = sorted(tname for tid, tname in resolved_unlink if tid in overlap)
+        die(
+            f"{label}: template(s) cannot appear in both templates and unlink_templates: "
+            f"{', '.join(conflicts)}"
+        )
+
+    items = _validate_items(require_list_field(spec, "items", label), label)
+    scenarios = _validate_scenarios(require_list_field(spec, "web_scenarios", label), label)
+    triggers = _validate_triggers(require_list_field(spec, "triggers", label), label)
+
+    return {
+        "label": label,
+        "hostid": hostid,
+        "tech_host": tech_host,
+        "linked_ids": linked_ids,
+        "interfaces": interfaces,
+        "resolved_desired": resolved_desired,
+        "resolved_unlink": resolved_unlink,
+        "items": items,
+        "web_scenarios": scenarios,
+        "triggers": triggers,
+    }
+
+
+def apply_host(
+    client: ZabbixClient,
+    plan: Dict[str, Any],
+    check_mode: bool,
+    changes: List[str],
+) -> None:
+    """Pass 2: apply a validated host plan (no writes when check_mode is True)."""
+    label: str = plan["label"]
+    hostid: str = plan["hostid"]
+    tech_host: str = plan["tech_host"]
+    linked_ids: Set[str] = plan["linked_ids"]
+    interfaces: List[Dict[str, Any]] = plan["interfaces"]
+
+    # 1a. Opt-in unlink+clear BEFORE linking additions (avoids duplicate-key collisions on swaps).
+    to_unlink_ids: List[str] = []
+    for tid, tname in plan["resolved_unlink"]:
+        if tid in linked_ids:
+            to_unlink_ids.append(tid)
+            changes.append(f"{label}: unlink_clear_template {tname}")
+    if to_unlink_ids and not check_mode:
+        client.call(
+            "host.massremove",
+            {
+                "hostids": [hostid],
+                "templateids_clear": to_unlink_ids,
+            },
+        )
+
+    # 1b. Additive template links via host.massadd.
+    missing_template_ids: List[str] = []
+    for tid, tname in plan["resolved_desired"]:
         if tid not in linked_ids:
             missing_template_ids.append(tid)
             changes.append(f"{label}: link_template {tname}")
@@ -234,7 +401,7 @@ def reconcile_host(
         )
 
     # 2. Items (matched by key_, non-inherited only)
-    desired_items = spec.get("items") or []
+    desired_items: List[Dict[str, Any]] = plan["items"]
     if desired_items:
         existing_items_raw = client.call(
             "item.get",
@@ -308,7 +475,7 @@ def reconcile_host(
                         client.call("item.update", params)
 
     # 3. Web scenarios (matched by name, non-inherited only)
-    desired_scenarios = spec.get("web_scenarios") or []
+    desired_scenarios: List[Dict[str, Any]] = plan["web_scenarios"]
     if desired_scenarios:
         existing_ht_raw = client.call(
             "httptest.get",
@@ -344,9 +511,7 @@ def reconcile_host(
             verify_peer = int(sc.get("verify_peer", 1))
             verify_host = int(sc.get("verify_host", 1))
             status = int(sc.get("status", 0))
-            raw_steps = sc.get("steps") or []
-            if not raw_steps:
-                die(f"{label}: web scenario '{sc_name}' has no steps")
+            raw_steps = sc["steps"]
             desired_steps_payload = sorted(
                 (format_step_payload(s) for s in raw_steps),
                 key=lambda s: s["no"],
@@ -399,7 +564,7 @@ def reconcile_host(
                         )
 
     # 4. Triggers (matched by description, non-inherited only)
-    desired_triggers = spec.get("triggers") or []
+    desired_triggers: List[Dict[str, Any]] = plan["triggers"]
     if desired_triggers:
         existing_tr_raw = client.call(
             "trigger.get",
@@ -473,14 +638,14 @@ def _run() -> None:
         cfg = json.loads(raw_cfg)
     except json.JSONDecodeError:
         die("invalid JSON configuration")
+    if not isinstance(cfg, dict):
+        die("configuration must be a JSON object")
 
     check_mode = cli_check or bool(cfg.get("check_mode", False))
     api_url = cfg.get("api_url")
     if not isinstance(api_url, str) or not api_url.strip():
         die("missing api_url")
-    service_checks = cfg.get("service_checks") or []
-    if not isinstance(service_checks, list):
-        die("service_checks must be a list")
+    service_checks = require_list_field(cfg, "service_checks", "config")
 
     client = ZabbixClient(
         api_url=api_url.strip(),
@@ -489,12 +654,20 @@ def _run() -> None:
         password=cfg.get("password"),
         validate_certs=bool(cfg.get("validate_certs", True)),
     )
-    changes: List[str] = []
+
+    # Pass 1: validate and resolve ALL hosts/templates before any write RPC.
+    plans: List[Dict[str, Any]] = []
+    seen_hostids: Set[str] = set()
     for idx, spec in enumerate(service_checks):
         if not isinstance(spec, dict):
             die(f"host[{idx}]: entry must be a mapping")
         label = str(spec.get("label") or f"host[{idx}]")
-        reconcile_host(client, spec, label, check_mode, changes)
+        plans.append(plan_host(client, spec, label, seen_hostids))
+
+    # Pass 2: apply validated plans (read-only when check_mode is True).
+    changes: List[str] = []
+    for plan in plans:
+        apply_host(client, plan, check_mode, changes)
 
     print(json.dumps({"changed": bool(changes), "changes": changes}))
 
