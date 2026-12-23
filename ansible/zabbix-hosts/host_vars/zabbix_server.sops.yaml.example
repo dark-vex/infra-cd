@@ -6,13 +6,24 @@ ansible_host: zabbix.example.invalid          # API host name, no scheme
 ansible_httpapi_port: 443
 ansible_zabbix_url_path: ""                  # web root of the frontend; "zabbix" if it lives under /zabbix
 ansible_zabbix_auth_key: REPLACE_WITH_API_TOKEN
-# Optional: declarative additive service checks (CODE-173)
+# Optional: declarative service checks (CODE-173)
 # zabbix_hosts_service_checks:
 #   - label: web1-bio
 #     host: web1.example.invalid
-#     templates:
+#     # templates: []               # additive template links (host.massadd)
+#     # WARNING: unlink_templates uses host.massremove (templateids_clear) on
+#     # directly linked templates only. Clearing irreversibly deletes inherited
+#     # items, triggers, graphs, LLD rules, inherited web scenarios, and their
+#     # history on that host. Absent templates are a safe no-op. Always run
+#     # AWX zabbix-hosts-check and inspect planned changes before applying.
+#     unlink_templates:
 #       - Template App HTTPS Service
 #     items:
+#       - name: Apache HTTPS listener (port 443)
+#         key: net.tcp.listen[443]
+#         type: 0
+#         value_type: 3
+#         delay: 1m
 #       - name: SOGo loopback listener (port 20000)
 #         key: net.tcp.listen[20000]
 #         type: 0
@@ -32,6 +43,9 @@ ansible_zabbix_auth_key: REPLACE_WITH_API_TOKEN
 #             follow_redirects: 1
 #             timeout: 15s
 #     triggers:
+#       - description: Apache HTTPS listener is down on {HOST.NAME}
+#         expression: "max(/{HOST}/net.tcp.listen[443],#3)=0"
+#         priority: 3
 #       - description: SOGo loopback listener is down on {HOST.NAME}
 #         expression: "max(/{HOST}/net.tcp.listen[20000],#3)=0"
 #         priority: 3

@@ -777,7 +777,7 @@
           params:
             hostids: ["{{ sc_host.json.result[0].hostid }}"]
             inherited: false
-            output: [key_, name, type, value_type, delay, status]
+            output: [itemid, key_, name, type, value_type, delay, status]
       delegate_to: localhost
       register: sc_items
       no_log: true
@@ -805,7 +805,7 @@
           params:
             hostids: ["{{ sc_host.json.result[0].hostid }}"]
             inherited: false
-            output: [name, delay, retries, verify_peer, verify_host, status]
+            output: [httptestid, name, delay, retries, verify_peer, verify_host, status]
             selectSteps: [name, url, status_codes, follow_redirects, timeout, 'no']
       delegate_to: localhost
       register: sc_ht
@@ -836,7 +836,7 @@
             hostids: ["{{ sc_host.json.result[0].hostid }}"]
             inherited: false
             expandExpression: true
-            output: [description, expression, priority, status]
+            output: [triggerid, description, expression, priority, status]
       delegate_to: localhost
       register: sc_tr
       no_log: true
@@ -857,4 +857,251 @@
              | selectattr('description', 'equalto', 'SOGo webmail HTTPS check failed on {HOST.NAME}')
              | first).expression == 'min(/legacy-host/web.test.fail[SOGo Webmail HTTPS],#3)>0'
           - "(sc_tr.json.result | selectattr('priority', 'equalto', '3') | list | length) == 3"
+        quiet: true
+
+    - name: Legacy-host currently inherits net.tcp.service[https] from Test HTTPS Template
+      ansible.builtin.uri:
+        url: http://127.0.0.1:18080/api_jsonrpc.php
+        method: POST
+        headers:
+          Authorization: "Bearer {{ sc_login.json.result }}"
+        body_format: json
+        body:
+          jsonrpc: "2.0"
+          id: 1
+          method: item.get
+          params:
+            hostids: ["{{ sc_host.json.result[0].hostid }}"]
+            filter: {key_: ["net.tcp.service[https]"]}
+            output: [itemid, key_, templateid]
+      delegate_to: localhost
+      register: sc_inherited_before
+      no_log: true
+
+    - name: Inherited HTTPS simple-check item is present before unlink
+      ansible.builtin.assert:
+        that:
+          - sc_inherited_before.json.result | length == 1
+          - sc_inherited_before.json.result[0].templateid != '0'
+        quiet: true
+
+    - name: Snapshot custom object IDs before unlink and update
+      ansible.builtin.set_fact:
+        sc_before_item_ids: "{{ sc_items.json.result | map(attribute='itemid') | list }}"
+        sc_before_ht_ids: "{{ sc_ht.json.result | map(attribute='httptestid') | list }}"
+        sc_before_tr_ids: "{{ sc_tr.json.result | map(attribute='triggerid') | list }}"
+
+    - name: Build reusable unlink spec matching production shape for legacy-host
+      ansible.builtin.set_fact:
+        sc_unlink_spec:
+          - label: legacy-host
+            host: legacy-host
+            unlink_templates: [Test HTTPS Template]
+            items:
+              - name: Apache HTTPS listener (port 443)
+                key: net.tcp.listen[443]
+                type: 0
+                value_type: 3
+                delay: 1m
+              - name: SOGo loopback listener (port 20000)
+                key: net.tcp.listen[20000]
+                type: 0
+                value_type: 3
+                delay: 1m
+              - name: SOGo daemon processes (sogod)
+                key: proc.num[sogod]
+                type: 0
+                value_type: 3
+                delay: 1m
+            web_scenarios:
+              - name: SOGo Webmail HTTPS
+                delay: 1m
+                retries: 2
+                verify_peer: 0
+                verify_host: 0
+                steps:
+                  - step_no: 1
+                    name: SOGo login page
+                    url: http://127.0.0.1:18080/
+                    status_codes: "200"
+                    follow_redirects: 1
+                    timeout: 15s
+            triggers:
+              - description: SOGo loopback listener is down on {HOST.NAME}
+                expression: "max(/{HOST}/net.tcp.listen[20000],#3)=0"
+                priority: 3
+              - description: No sogod processes running on {HOST.NAME}
+                expression: "max(/{HOST}/proc.num[sogod],#3)=0"
+                priority: 3
+              - description: SOGo webmail HTTPS check failed on {HOST.NAME}
+                expression: "min(/{HOST}/web.test.fail[SOGo Webmail HTTPS],#3)>0"
+                priority: 3
+              - description: Apache HTTPS listener is down on {HOST.NAME}
+                expression: "max(/{HOST}/net.tcp.listen[443],#3)=0"
+                priority: 3
+
+    - name: Plan opt-in unlink and clear of Test HTTPS Template in dry-run mode
+      ansible.builtin.include_tasks: ../../tasks/service_checks.yml
+      vars:
+        zabbix_hosts_api_url: http://127.0.0.1:18080/api_jsonrpc.php
+        ansible_user: Admin
+        ansible_httpapi_pass: zabbix
+        ansible_httpapi_validate_certs: false
+        zabbix_hosts_files_dir: "{{ playbook_dir }}/../../files"
+        zabbix_hosts_service_checks: "{{ sc_unlink_spec }}"
+        zabbix_hosts_service_checks_dry_run_override: true
+
+    - name: Dry-run reported exact planned changes
+      ansible.builtin.assert:
+        that:
+          - zabbix_hosts_service_checks_result.changed
+          - >-
+            (zabbix_hosts_service_checks_result.stdout | from_json).changes == [
+              'legacy-host: unlink_clear_template Test HTTPS Template',
+              'legacy-host: create_item net.tcp.listen[443]',
+              'legacy-host: create_trigger Apache HTTPS listener is down on {HOST.NAME}'
+            ]
+        quiet: true
+
+    - name: Confirm Test HTTPS Template and inherited item are still present after dry-run
+      ansible.builtin.uri:
+        url: http://127.0.0.1:18080/api_jsonrpc.php
+        method: POST
+        headers:
+          Authorization: "Bearer {{ sc_login.json.result }}"
+        body_format: json
+        body: "{{ item }}"
+      delegate_to: localhost
+      register: sc_after_check
+      no_log: true
+      loop:
+        - jsonrpc: "2.0"
+          id: 1
+          method: host.get
+          params:
+            output: [hostid]
+            filter: {host: [legacy-host]}
+            selectParentTemplates: [name]
+        - jsonrpc: "2.0"
+          id: 2
+          method: item.get
+          params:
+            hostids: ["{{ sc_host.json.result[0].hostid }}"]
+            filter: {key_: ["net.tcp.service[https]"]}
+            output: [itemid]
+      loop_control:
+        label: "{{ item.method }}"
+
+    - name: Dry-run did not unlink template or clear inherited item
+      ansible.builtin.assert:
+        that:
+          - "'Test HTTPS Template' in (sc_after_check.results[0].json.result[0].parentTemplates | map(attribute='name') | list)"
+          - sc_after_check.results[1].json.result | length == 1
+        quiet: true
+
+    - name: Apply opt-in unlink and clear of Test HTTPS Template
+      ansible.builtin.include_tasks: ../../tasks/service_checks.yml
+      vars:
+        zabbix_hosts_api_url: http://127.0.0.1:18080/api_jsonrpc.php
+        ansible_user: Admin
+        ansible_httpapi_pass: zabbix
+        ansible_httpapi_validate_certs: false
+        zabbix_hosts_files_dir: "{{ playbook_dir }}/../../files"
+        zabbix_hosts_service_checks: "{{ sc_unlink_spec }}"
+        zabbix_hosts_service_checks_dry_run_override: false
+
+    - name: Apply reported exact changes
+      ansible.builtin.assert:
+        that:
+          - zabbix_hosts_service_checks_result.changed
+          - >-
+            (zabbix_hosts_service_checks_result.stdout | from_json).changes == [
+              'legacy-host: unlink_clear_template Test HTTPS Template',
+              'legacy-host: create_item net.tcp.listen[443]',
+              'legacy-host: create_trigger Apache HTTPS listener is down on {HOST.NAME}'
+            ]
+        quiet: true
+
+    - name: Fetch legacy-host state after unlink and clear
+      ansible.builtin.uri:
+        url: http://127.0.0.1:18080/api_jsonrpc.php
+        method: POST
+        headers:
+          Authorization: "Bearer {{ sc_login.json.result }}"
+        body_format: json
+        body: "{{ item }}"
+      delegate_to: localhost
+      register: sc_after_unlink
+      no_log: true
+      loop:
+        - jsonrpc: "2.0"
+          id: 1
+          method: host.get
+          params:
+            output: [hostid]
+            filter: {host: [legacy-host]}
+            selectParentTemplates: [name]
+        - jsonrpc: "2.0"
+          id: 2
+          method: item.get
+          params:
+            hostids: ["{{ sc_host.json.result[0].hostid }}"]
+            filter: {key_: ["net.tcp.service[https]"]}
+            output: [itemid, key_]
+        - jsonrpc: "2.0"
+          id: 3
+          method: item.get
+          params:
+            hostids: ["{{ sc_host.json.result[0].hostid }}"]
+            inherited: false
+            output: [itemid, key_]
+        - jsonrpc: "2.0"
+          id: 4
+          method: httptest.get
+          params:
+            hostids: ["{{ sc_host.json.result[0].hostid }}"]
+            inherited: false
+            output: [httptestid, name]
+        - jsonrpc: "2.0"
+          id: 5
+          method: trigger.get
+          params:
+            hostids: ["{{ sc_host.json.result[0].hostid }}"]
+            inherited: false
+            output: [triggerid, description, priority]
+      loop_control:
+        label: "{{ item.method }}"
+
+    - name: Template was unlinked and cleared while unmanaged template and custom object IDs remain
+      ansible.builtin.assert:
+        that:
+          - "'Test HTTPS Template' not in (sc_after_unlink.results[0].json.result[0].parentTemplates | map(attribute='name') | list)"
+          - "'Linux by Zabbix agent' in (sc_after_unlink.results[0].json.result[0].parentTemplates | map(attribute='name') | list)"
+          - sc_after_unlink.results[1].json.result | length == 0
+          - sc_before_item_ids is subset(sc_after_unlink.results[2].json.result | map(attribute='itemid') | list)
+          - "'net.tcp.listen[443]' in (sc_after_unlink.results[2].json.result | map(attribute='key_') | list)"
+          - sc_after_unlink.results[2].json.result | length == 3
+          - sc_before_ht_ids is subset(sc_after_unlink.results[3].json.result | map(attribute='httptestid') | list)
+          - sc_after_unlink.results[3].json.result | length == 1
+          - sc_before_tr_ids is subset(sc_after_unlink.results[4].json.result | map(attribute='triggerid') | list)
+          - sc_after_unlink.results[4].json.result | length == 4
+          - "'Apache HTTPS listener is down on {HOST.NAME}' in (sc_after_unlink.results[4].json.result | map(attribute='description') | list)"
+        quiet: true
+
+    - name: Re-run unlink to verify idempotence
+      ansible.builtin.include_tasks: ../../tasks/service_checks.yml
+      vars:
+        zabbix_hosts_api_url: http://127.0.0.1:18080/api_jsonrpc.php
+        ansible_user: Admin
+        ansible_httpapi_pass: zabbix
+        ansible_httpapi_validate_certs: false
+        zabbix_hosts_files_dir: "{{ playbook_dir }}/../../files"
+        zabbix_hosts_service_checks: "{{ sc_unlink_spec }}"
+        zabbix_hosts_service_checks_dry_run_override: false
+
+    - name: Second unlink run is idempotent
+      ansible.builtin.assert:
+        that:
+          - not zabbix_hosts_service_checks_result.changed
+          - (zabbix_hosts_service_checks_result.stdout | from_json).changes == []
         quiet: true
