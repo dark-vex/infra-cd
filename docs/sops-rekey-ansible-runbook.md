@@ -16,6 +16,7 @@ different for them. Everything that touches a private key is done by the owner o
    |---|---|---|---|---|
    | `ansible-conn` | `ansible/.*\.sops\.(yaml\|yml\|json)$` | 19 | the owner key `O` | the new owner key `N` |
    | `ansible-zabbix` | the folded `age: >-` rule for the Zabbix files | 6 | `O` and the AWX key `W` | `N` and the new AWX key `V` |
+   | `ansible-ops` | the per-role rule for the `host_vars` the AWX ops templates read (CODE-170; today `pve-host-netmon`) | 1 | `O` and the AWX ops key `P` | `N` and `P` |
 
    The 19 are connection data (`ansible_host`, users, service maps, an endpoint, one email list). The 6 hold
    real secrets (the Zabbix Super Admin API token and the TLS-PSK master) and server addresses.
@@ -99,8 +100,8 @@ each old key really is a recipient of the area's files and stops otherwise.
 ## Step 1: the new keys
 
 ```sh
-age-keygen -o "$K/ansible-new.txt"          # N
-age-keygen -o "$K/awx-new.txt"              # V
+age-keygen -pq=false -o "$K/ansible-new.txt"          # N
+age-keygen -pq=false -o "$K/awx-new.txt"              # V
 ```
 Store each private key in a **new** 1Password item in your Private vault (for example the titles `SOPS age key
 ansible 2026-12` and `SOPS age key awx-zabbix 2026-12`: no parentheses), never in the old `SOPS Keys` note.
@@ -115,15 +116,18 @@ rm -P "$K/verify.tmp"
 ```
 Do the same for `V` (`awx-new.txt`).
 
-## Step 2: phase A, add the new recipients (both areas, one PR, two clean commits)
+## Step 2: phase A, add the new recipients (three areas, one PR, three clean commits)
 
 `sops-rekey-area.py` requires a clean working tree (or changes only in `.sops.yaml` and the selected area), so
-commit `ansible-conn` on the branch before running `ansible-zabbix` — both commits go into the same phase A PR:
+commit each area on the branch before running the next (`ansible-conn`, `ansible-ops`, `ansible-zabbix`) — all the commits go into the same phase A PR. `ansible-ops` also needs the AWX ops key `P` as `$K/awx-ops.txt` (generated with `age-keygen -pq=false`); it is never rotated here, only kept:
 ```sh
 # in the clean worktree of step 0, on the branch chore/sops-rekey-ansible-phase-a
 python3 scripts/sops-rekey-area.py a ansible-conn      # K must be exported
 git diff --name-only -z -- .sops.yaml ansible/ | xargs -0 git add --
 git commit -s -m "chore(sops): add new owner recipient to ansible-conn (CODE-139, phase A)"
+python3 scripts/sops-rekey-area.py a ansible-ops
+git diff --name-only -z -- .sops.yaml ansible/ | xargs -0 git add --
+git commit -s -m "chore(sops): add new owner recipient to ansible-ops (CODE-139, phase A)"
 python3 scripts/sops-rekey-area.py a ansible-zabbix
 git diff --name-only -z -- .sops.yaml ansible/ | xargs -0 git add --
 git commit -s -m "chore(sops): add new recipients to ansible-zabbix (CODE-139, phase A)"
@@ -234,14 +238,17 @@ jobs that are queued.
    - **Merge the fail-closed bootstrap PR now** (step 7's change replacing the `op read` default of
      `zabbix_awx_sops_age_key` with a required extra var, verified with `ansible-lint`).
 
-## Step 6: phase B, remove the old recipients (both areas, one PR, two clean commits)
+## Step 6: phase B, remove the old recipients (three areas, one PR, three clean commits)
 
-Only after the step 5.6 gate is complete. As in step 2, commit `ansible-conn` before running `ansible-zabbix`:
+Only after the step 5.6 gate is complete. As in step 2, commit each area before running the next:
 ```sh
 git fetch origin main && git switch -c chore/sops-rekey-ansible-phase-b origin/main   # the clean worktree of step 0
 python3 scripts/sops-rekey-area.py b ansible-conn
 git diff --name-only -z -- .sops.yaml ansible/ | xargs -0 git add --
 git commit -s -m "chore(sops): remove old owner recipient from ansible-conn (CODE-139, phase B)"
+python3 scripts/sops-rekey-area.py b ansible-ops
+git diff --name-only -z -- .sops.yaml ansible/ | xargs -0 git add --
+git commit -s -m "chore(sops): remove old owner recipient from ansible-ops (CODE-139, phase B)"
 python3 scripts/sops-rekey-area.py b ansible-zabbix
 git diff --name-only -z -- .sops.yaml ansible/ | xargs -0 git add --
 git commit -s -m "chore(sops): remove old recipients from ansible-zabbix (CODE-139, phase B)"

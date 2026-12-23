@@ -93,7 +93,7 @@ recipient of the stack's file, and stops otherwise.
 ### Step 1: the new key
 
 ```sh
-age-keygen -o "$K/$stack-new.txt"
+age-keygen -pq=false -o "$K/$stack-new.txt"
 age-keygen -y "$K/$stack-new.txt"                     # public key, safe to print
 ```
 Store the private key in a **new** 1Password item (for example `SOPS age key $stack (2026-12)`) in a vault that

@@ -76,6 +76,16 @@ creation_rules:
       age14ke474etv30yfzqdmxrpka8jt3mcu26junmh7za9re585tzaes4sdkx9es,
       age1cfwym5xepw6z9p80rssg7ejt877u323hq8k6wgpsekrpayhz2ycqd7xje3
 
+  # ansible/ — host_vars the AWX OPS job templates (CODE-170) must decrypt. The second
+  # recipient is the dedicated AWX ops age key (credential infra-cd-sops-ops), a different
+  # key from the Zabbix one above so the TLS-PSK master and the Zabbix API token stay out
+  # of its reach. MUST stay above the shared ansible/ rule below (first match wins).
+  # One role per rule entry on purpose: extend path_regex only when a role is onboarded.
+  - path_regex: ansible/pve-host-netmon/host_vars/[A-Za-z0-9-]+\.sops\.yaml$
+    age: >-
+      age14ke474etv30yfzqdmxrpka8jt3mcu26junmh7za9re585tzaes4sdkx9es,
+      age1n06yuugkyqaet6g6hz7vjryktvd6e7jan92m5n73x7nvr3frty3ssz9pdy
+
   # ansible/ — Teleport host connection details (VM IPs/hostnames)
   - path_regex: ansible/.*\.sops\.(yaml|yml|json)$
     age: age14ke474etv30yfzqdmxrpka8jt3mcu26junmh7za9re585tzaes4sdkx9es

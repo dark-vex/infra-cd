@@ -98,7 +98,7 @@ Env vars (never committed, never passed as CLI flags):
 ### Prerequisites Before First Live Run of `ops-playbook.yml` Templates
 
 1. Create a dedicated `op-token-awx` 1Password Connect token (CODE-22) and verify AWX pods can reach `OP_CONNECT_HOST`.
-2. Generate a dedicated AWX ops SOPS age keypair, add a `.sops.yaml` rule for the ops `host_vars/*.sops.yaml` files (keeping Zabbix's `tls-psk.sops.yaml` and `zabbix_server.sops.yaml` isolated under the existing Zabbix rule), and re-key those files.
+2. Generate a dedicated AWX ops SOPS age keypair, add a `.sops.yaml` rule for the ops `host_vars/*.sops.yaml` files (keeping Zabbix's `tls-psk.sops.yaml` and `zabbix_server.sops.yaml` isolated under the existing Zabbix rule), and re-key those files. **Done for `pve-host-netmon` only** (a per-role rule above the shared one: owner key plus the ops key); every other role needs its `path_regex` added to an ops rule and its files re-keyed (`sops rotate -i --add-age <ops pubkey> <file>`) before its AWX templates can run. Generate the key with `age-keygen -pq=false` (age 1.3+ defaults to a post-quantum key that the guardrail and the bootstrap reject).
 3. Onboard `awx-ansible` onto each target host with `ansible/awx-guest-access` (workstation bootstrap, once per host).
 4. Migrate `ansible/graylog-cert-renewal/host_vars/graylog.sops.yaml` off its workstation Teleport SSH alias before launching `graylog-cert-renewal-*` or `graylog-alerting-*` from AWX.
 5. Create a scoped AWX service user and OAuth2 PAT, and store its `url` and `token` in 1Password for `scripts/awx-run.py`.
