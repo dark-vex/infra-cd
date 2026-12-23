@@ -3,3 +3,4 @@
   ansible.builtin.systemd:
     name: alloy
     state: restarted
+  when: not ansible_check_mode or (graylog_alloy_unit_stat.stat.exists | default(false))
