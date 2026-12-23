@@ -721,3 +721,140 @@
       ansible.builtin.assert:
         that: zabbix_hosts_tls_changed == ['test-a']
         quiet: true
+
+# --- Declarative service checks (CODE-173) ----------------------------------------------
+- name: Verify declarative service checks on legacy-host
+  hosts: zabbix_server
+  gather_facts: false
+  tasks:
+    - name: Log in to the throwaway Zabbix API
+      ansible.builtin.uri:
+        url: http://127.0.0.1:18080/api_jsonrpc.php
+        method: POST
+        body_format: json
+        body: {jsonrpc: "2.0", id: 1, method: user.login, params: {username: Admin, password: zabbix}}
+      delegate_to: localhost
+      register: sc_login
+      no_log: true
+
+    - name: Fetch legacy-host templates
+      ansible.builtin.uri:
+        url: http://127.0.0.1:18080/api_jsonrpc.php
+        method: POST
+        headers:
+          Authorization: "Bearer {{ sc_login.json.result }}"
+        body_format: json
+        body:
+          jsonrpc: "2.0"
+          id: 1
+          method: host.get
+          params:
+            output: [hostid, host]
+            filter: {host: [legacy-host]}
+            selectParentTemplates: [name]
+      delegate_to: localhost
+      register: sc_host
+      no_log: true
+
+    - name: Both the original and added templates remain linked
+      ansible.builtin.assert:
+        that:
+          - "'Linux by Zabbix agent' in (sc_host.json.result[0].parentTemplates | map(attribute='name') | list)"
+          - "'Test HTTPS Template' in (sc_host.json.result[0].parentTemplates | map(attribute='name') | list)"
+        quiet: true
+
+    - name: Fetch non-inherited items on legacy-host
+      ansible.builtin.uri:
+        url: http://127.0.0.1:18080/api_jsonrpc.php
+        method: POST
+        headers:
+          Authorization: "Bearer {{ sc_login.json.result }}"
+        body_format: json
+        body:
+          jsonrpc: "2.0"
+          id: 1
+          method: item.get
+          params:
+            hostids: ["{{ sc_host.json.result[0].hostid }}"]
+            inherited: false
+            output: [key_, name, type, value_type, delay, status]
+      delegate_to: localhost
+      register: sc_items
+      no_log: true
+
+    - name: Both passive SOGo items exist with expected config
+      ansible.builtin.assert:
+        that:
+          - "'net.tcp.listen[20000]' in (sc_items.json.result | map(attribute='key_') | list)"
+          - "'proc.num[sogod]' in (sc_items.json.result | map(attribute='key_') | list)"
+          - "(sc_items.json.result | selectattr('key_', 'equalto', 'net.tcp.listen[20000]') | first).delay == '1m'"
+          - "(sc_items.json.result | selectattr('key_', 'equalto', 'proc.num[sogod]') | first).type == '0'"
+        quiet: true
+
+    - name: Fetch non-inherited web scenarios on legacy-host
+      ansible.builtin.uri:
+        url: http://127.0.0.1:18080/api_jsonrpc.php
+        method: POST
+        headers:
+          Authorization: "Bearer {{ sc_login.json.result }}"
+        body_format: json
+        body:
+          jsonrpc: "2.0"
+          id: 1
+          method: httptest.get
+          params:
+            hostids: ["{{ sc_host.json.result[0].hostid }}"]
+            inherited: false
+            output: [name, delay, retries, verify_peer, verify_host, status]
+            selectSteps: [name, url, status_codes, follow_redirects, timeout, 'no']
+      delegate_to: localhost
+      register: sc_ht
+      no_log: true
+
+    - name: SOGo Webmail HTTPS web scenario exists with expected step config
+      ansible.builtin.assert:
+        that:
+          - sc_ht.json.result | length == 1
+          - sc_ht.json.result[0].name == 'SOGo Webmail HTTPS'
+          - sc_ht.json.result[0].delay == '1m'
+          - sc_ht.json.result[0].retries == '2'
+          - sc_ht.json.result[0].steps[0].status_codes == '200'
+        quiet: true
+
+    - name: Fetch non-inherited triggers on legacy-host
+      ansible.builtin.uri:
+        url: http://127.0.0.1:18080/api_jsonrpc.php
+        method: POST
+        headers:
+          Authorization: "Bearer {{ sc_login.json.result }}"
+        body_format: json
+        body:
+          jsonrpc: "2.0"
+          id: 1
+          method: trigger.get
+          params:
+            hostids: ["{{ sc_host.json.result[0].hostid }}"]
+            inherited: false
+            expandExpression: true
+            output: [description, expression, priority, status]
+      delegate_to: localhost
+      register: sc_tr
+      no_log: true
+
+    - name: All three SOGo triggers exist with expanded expressions and priority Average
+      ansible.builtin.assert:
+        that:
+          - >-
+            (sc_tr.json.result
+             | selectattr('description', 'equalto', 'SOGo loopback listener is down on {HOST.NAME}')
+             | first).expression == 'max(/legacy-host/net.tcp.listen[20000],#3)=0'
+          - >-
+            (sc_tr.json.result
+             | selectattr('description', 'equalto', 'No sogod processes running on {HOST.NAME}')
+             | first).expression == 'max(/legacy-host/proc.num[sogod],#3)=0'
+          - >-
+            (sc_tr.json.result
+             | selectattr('description', 'equalto', 'SOGo webmail HTTPS check failed on {HOST.NAME}')
+             | first).expression == 'min(/legacy-host/web.test.fail[SOGo Webmail HTTPS],#3)>0'
+          - "(sc_tr.json.result | selectattr('priority', 'equalto', '3') | list | length) == 3"
+        quiet: true

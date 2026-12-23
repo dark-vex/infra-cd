@@ -6,3 +6,32 @@ ansible_host: zabbix.example.invalid          # API host name, no scheme
 ansible_httpapi_port: 443
 ansible_zabbix_url_path: ""                  # web root of the frontend; "zabbix" if it lives under /zabbix
 ansible_zabbix_auth_key: REPLACE_WITH_API_TOKEN
+# Optional: declarative additive service checks (CODE-173)
+# zabbix_hosts_service_checks:
+#   - label: web1-bio
+#     host: web1.example.invalid
+#     templates:
+#       - Template App HTTPS Service
+#     items:
+#       - name: SOGo loopback listener (port 20000)
+#         key: net.tcp.listen[20000]
+#         type: 0
+#         value_type: 3
+#         delay: 1m
+#     web_scenarios:
+#       - name: SOGo Webmail HTTPS
+#         delay: 1m
+#         retries: 2
+#         verify_peer: 1
+#         verify_host: 1
+#         steps:
+#           - step_no: 1
+#             name: SOGo login page
+#             url: https://webmail.example.invalid/SOGo/
+#             status_codes: "200"
+#             follow_redirects: 1
+#             timeout: 15s
+#     triggers:
+#       - description: SOGo loopback listener is down on {HOST.NAME}
+#         expression: "max(/{HOST}/net.tcp.listen[20000],#3)=0"
+#         priority: 3

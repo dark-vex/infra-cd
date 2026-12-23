@@ -139,3 +139,11 @@ zabbix_hosts_proxy_psk_mode: mixed
 zabbix_hosts_proxy_psk_force: false
 zabbix_hosts_proxy_psk_identity: "{{ lookup('env', 'ZBX_PROXY_PSK_IDENTITY') }}"
 zabbix_hosts_proxy_psk_key: "{{ lookup('env', 'ZBX_PROXY_PSK_KEY') }}"
+
+# --- Declarative service checks (CODE-173) ----------------------------------------------
+# Additively links templates (via host.massadd), creates/updates passive agent items,
+# server-side web scenarios, and triggers via files/reconcile_service_checks.py.
+# Empty by default; real entries live in host_vars/zabbix_server.sops.yaml because they
+# carry technical host FQDNs and web scenario URLs.
+zabbix_hosts_files_dir: "{{ playbook_dir }}/files"
+zabbix_hosts_service_checks: []
