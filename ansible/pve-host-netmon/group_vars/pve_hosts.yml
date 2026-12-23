@@ -10,3 +10,13 @@ netmon_device_include: "^(eno1|eno2)$"
 # Host this role is expected to run against — checked by tasks/preflight.yml
 # before anything is installed (see CODE-32).
 netmon_expected_hostname: rabbit-01-psp
+
+# 1Password Connect item coordinates (fetched in playbook.yml only, never in
+# Molecule). Dedicated item in vault k8s_secrets (UUID 66qfxcmgwlhutunx6slav6fyve)
+# holding a metrics-write-only Grafana Cloud token (`password`), plain unquoted
+# `metrics-username`, and full https:// `prometheus_url`.
+netmon_1password_vault: k8s_secrets
+netmon_1password_item: Grafana_Cloud_pve_netmon
+netmon_1password_api_key_field: password
+netmon_1password_metrics_username_field: metrics-username
+netmon_1password_prometheus_url_field: prometheus_url

@@ -47,7 +47,7 @@ Optional env vars: `AWX_ORG`, `AWX_CA_BUNDLE`, `AWX_POLL_INTERVAL`, `AWX_TIMEOUT
 Use local `ansible-playbook` only for:
 1. Bootstrap before AWX access exists (`awx-guest-access` initial onboarding, `seaweedfs/bootstrap.yml`, `github-runner`, `iredmail/deploy/iredmail.yml`, `awx-zabbix-bootstrap`).
 2. Hosts AWX cannot reach (Teleport-only hosts like `graylog` until migrated, firewalled/isolated hosts without an AWX route, break-glass recovery, SSH key rotation/lockout recovery).
-3. Unmigrated or workstation-only operations (`pve-host-netmon`, `pve-monitoring`, `falco`, `iredmail/iredapd`, Zabbix proxy moves/proxy PSK, first-time `zabbix-agent` TLS-PSK transitions).
+3. Unmigrated or workstation-only operations (`pve-monitoring`, `falco`, `iredmail/iredapd`, Zabbix proxy moves/proxy PSK, first-time `zabbix-agent` TLS-PSK transitions).
 4. Local verification (`molecule test`, `ansible-lint`, `--syntax-check`, `ansible-inventory --graph`). Never dump decrypted inventory to disk.
 
 ## How to invoke the container (Molecule, lint, exceptions)

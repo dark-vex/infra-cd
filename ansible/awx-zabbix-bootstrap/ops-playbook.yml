@@ -8,13 +8,13 @@
 #     OP_CONNECT_TOKEN);
 #   - credential `infra-cd-sops-ops` (separate AWX ops SOPS age key so Zabbix's
 #     TLS-PSK master and Super Admin API token stay isolated);
-#   - twelve static-inventory inventories with SCM inventory sources reading
+#   - thirteen static-inventory inventories with SCM inventory sources reading
 #     `ansible/<role>/inventory.yml` (NO SOPS credential and NO `infra-cd-ee` on
 #     sync, so SOPS files are never decrypted into AWX's database);
-#   - twenty-four job templates (`<role>-check` and `<role>-apply` for each role);
+#   - twenty-six job templates (`<role>-check` and `<role>-apply` for each role);
 #   - the `Infrastructure operators` team with Execute on the 20 non-admin-only
-#     templates (`k3s-embedded-registry-*` and `teleport-server-*` receive no
-#     operators Execute grant).
+#     templates (`k3s-embedded-registry-*`, `teleport-server-*`, and
+#     `pve-host-netmon-*` receive no operators Execute grant).
 #
 # Prerequisite (run first):
 #   ansible/awx-zabbix-bootstrap/playbook.yml must already have created the
@@ -102,9 +102,9 @@
     # awx_ops_sops_age_key, awx_ops_op_connect_host and awx_ops_op_connect_token
     # have NO defaults (fail-closed): supply them via a mode-600 extra-vars file.
 
-    # Operational roles managed by this playbook (24 templates: check + apply).
-    # `operators_execute: false` keeps break-glass/cluster-wide roles admin-only
-    # (no Execute grant created for `Infrastructure operators`).
+    # Operational roles managed by this playbook (26 templates: check + apply).
+    # `operators_execute: false` keeps break-glass/cluster-wide/hypervisor roles
+    # admin-only (no Execute grant created for `Infrastructure operators`).
     awx_ops_playbooks:
       - name: graylog
         become: true
@@ -171,6 +171,12 @@
         ask_limit: false
         op_connect: true
         operators_execute: true
+        timeout: 1800
+      - name: pve-host-netmon
+        become: true
+        ask_limit: false
+        op_connect: true
+        operators_execute: false
         timeout: 1800
       - name: zabbix-proxy
         become: true

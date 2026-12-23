@@ -90,7 +90,7 @@
 
     - name: Check config contains remote_write URL stub
       ansible.builtin.command:
-        cmd: grep -q "prometheus-prod-01.grafana.net" /etc/alloy/config.alloy
+        cmd: grep -q "metrics.example.invalid" /etc/alloy/config.alloy
       changed_when: false
 
     - name: Check config contains prometheus.exporter.unix block
@@ -102,6 +102,33 @@
       ansible.builtin.command:
         cmd: grep -q "prometheus.relabel" /etc/alloy/config.alloy
       changed_when: false
+
+    - name: Validate the Alloy config syntax
+      ansible.builtin.command:
+        cmd: alloy fmt /etc/alloy/config.alloy
+      changed_when: false
+
+    - name: Validate the Alloy config component schema and references
+      ansible.builtin.command:
+        cmd: alloy validate /etc/alloy/config.alloy
+      changed_when: false
+
+    - name: Assert playbook.yml wires 1Password Connect item/field variables without secrets.yml or quote-stripping
+      ansible.builtin.assert:
+        that:
+          - "'community.general.onepassword' in playbook_text"
+          - "'netmon_1password_item' in playbook_text"
+          - "'netmon_1password_vault' in playbook_text"
+          - "'netmon_1password_api_key_field' in playbook_text"
+          - "'netmon_1password_metrics_username_field' in playbook_text"
+          - "'netmon_1password_prometheus_url_field' in playbook_text"
+          - "'secrets.yml' not in playbook_text"
+          - "'regex_replace' not in playbook_text"
+        fail_msg: >-
+          playbook.yml must reference the 1Password Connect lookup and all item/field
+          variables, must not reference secrets.yml, and must not strip quotes.
+      vars:
+        playbook_text: "{{ lookup('ansible.builtin.file', playbook_dir + '/../../playbook.yml') }}"
 
     # -------------------------------------------------------------------------
     # /etc/default/alloy
@@ -194,3 +221,369 @@
             fail_msg: >-
               preflight.yml failed, but not for the expected reason
               (got: {{ ansible_failed_result.msg | default('no message') }})
+
+- name: Verify preflight guardrail rejects missing or malformed Grafana Cloud variables
+  hosts: all
+  become: true
+  gather_facts: false
+
+  vars:
+    ansible_facts:
+      virtualization_type: docker
+      hostname: pve-host-netmon-test
+    netmon_expected_hostname: pve-host-netmon-test
+    valid_url: "https://metrics.example.invalid/api/prom/push"
+    valid_user: "test-metrics-user"
+    valid_key: "test-stub-grafana-key"
+
+  tasks:
+    - name: Verify empty grafana_api_key fails visibly
+      block:
+        - name: Import preflight tasks with empty API key (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            grafana_prometheus_url: "{{ valid_url }}"
+            grafana_metrics_username: "{{ valid_user }}"
+            grafana_api_key: ""
+
+        - name: Fail if preflight allowed an empty grafana_api_key
+          ansible.builtin.fail:
+            msg: "SENTINEL: preflight.yml did not fail on empty grafana_api_key"
+      rescue:
+        - name: Assert visible fail_msg for empty API key
+          ansible.builtin.assert:
+            that:
+              - "'SENTINEL:' not in (ansible_failed_result.msg | default(''))"
+              - "'grafana_api_key' in ansible_failed_result.msg"
+              - "'password' in ansible_failed_result.msg"
+            fail_msg: "Unexpected failure message: {{ ansible_failed_result.msg | default('no message') }}"
+
+    - name: Verify non-HTTPS grafana_prometheus_url fails visibly
+      block:
+        - name: Import preflight tasks with HTTP URL (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            grafana_prometheus_url: "http://metrics.example.invalid/api/prom/push"
+            grafana_metrics_username: "{{ valid_user }}"
+            grafana_api_key: "{{ valid_key }}"
+
+        - name: Fail if preflight allowed a non-HTTPS grafana_prometheus_url
+          ansible.builtin.fail:
+            msg: "SENTINEL: preflight.yml did not fail on non-HTTPS grafana_prometheus_url"
+      rescue:
+        - name: Assert visible fail_msg for non-HTTPS URL
+          ansible.builtin.assert:
+            that:
+              - "'SENTINEL:' not in (ansible_failed_result.msg | default(''))"
+              - "'grafana_prometheus_url' in ansible_failed_result.msg"
+              - "'prometheus_url' in ansible_failed_result.msg"
+            fail_msg: "Unexpected failure message: {{ ansible_failed_result.msg | default('no message') }}"
+
+    - name: Verify empty grafana_prometheus_url (missing field state) fails visibly
+      block:
+        - name: Import preflight tasks with empty URL (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            grafana_prometheus_url: ""
+            grafana_metrics_username: "{{ valid_user }}"
+            grafana_api_key: "{{ valid_key }}"
+
+        - name: Fail if preflight allowed an empty grafana_prometheus_url
+          ansible.builtin.fail:
+            msg: "SENTINEL: preflight.yml did not fail on empty grafana_prometheus_url"
+      rescue:
+        - name: Assert visible fail_msg for empty URL
+          ansible.builtin.assert:
+            that:
+              - "'SENTINEL:' not in (ansible_failed_result.msg | default(''))"
+              - "'grafana_prometheus_url' in ansible_failed_result.msg"
+              - "'prometheus_url' in ansible_failed_result.msg"
+            fail_msg: "Unexpected failure message: {{ ansible_failed_result.msg | default('no message') }}"
+
+    - name: Verify https URL without host fails visibly
+      block:
+        - name: Import preflight tasks with hostless URL (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            grafana_prometheus_url: "https:///api/prom/push"
+            grafana_metrics_username: "{{ valid_user }}"
+            grafana_api_key: "{{ valid_key }}"
+
+        - name: Fail if preflight allowed a hostless grafana_prometheus_url
+          ansible.builtin.fail:
+            msg: "SENTINEL: preflight.yml did not fail on hostless grafana_prometheus_url"
+      rescue:
+        - name: Assert visible fail_msg for hostless URL
+          ansible.builtin.assert:
+            that:
+              - "'SENTINEL:' not in (ansible_failed_result.msg | default(''))"
+              - "'grafana_prometheus_url' in ansible_failed_result.msg"
+              - "'prometheus_url' in ansible_failed_result.msg"
+            fail_msg: "Unexpected failure message: {{ ansible_failed_result.msg | default('no message') }}"
+
+    - name: Verify quoted grafana_metrics_username fails visibly
+      block:
+        - name: Import preflight tasks with quoted username (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            grafana_prometheus_url: "{{ valid_url }}"
+            grafana_metrics_username: '"test-metrics-user"'
+            grafana_api_key: "{{ valid_key }}"
+
+        - name: Fail if preflight allowed a quoted grafana_metrics_username
+          ansible.builtin.fail:
+            msg: "SENTINEL: preflight.yml did not fail on quoted grafana_metrics_username"
+      rescue:
+        - name: Assert visible fail_msg for quoted username
+          ansible.builtin.assert:
+            that:
+              - "'SENTINEL:' not in (ansible_failed_result.msg | default(''))"
+              - "'grafana_metrics_username' in ansible_failed_result.msg"
+              - "'wrapped in quotes' in ansible_failed_result.msg"
+              - "'metrics-username' in ansible_failed_result.msg"
+            fail_msg: "Unexpected failure message: {{ ansible_failed_result.msg | default('no message') }}"
+
+    - name: Verify value with backslash fails visibly
+      block:
+        - name: Import preflight tasks with backslash in API key (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            grafana_prometheus_url: "{{ valid_url }}"
+            grafana_metrics_username: "{{ valid_user }}"
+            grafana_api_key: 'bad\stub-key'
+
+        - name: Fail if preflight allowed a backslash in grafana_api_key
+          ansible.builtin.fail:
+            msg: "SENTINEL: preflight.yml did not fail on backslash in grafana_api_key"
+      rescue:
+        - name: Assert visible fail_msg for backslash in API key
+          ansible.builtin.assert:
+            that:
+              - "'SENTINEL:' not in (ansible_failed_result.msg | default(''))"
+              - "'grafana_api_key' in ansible_failed_result.msg"
+              - "'password' in ansible_failed_result.msg"
+            fail_msg: "Unexpected failure message: {{ ansible_failed_result.msg | default('no message') }}"
+
+    - name: Verify undefined grafana_prometheus_url fails visibly
+      block:
+        - name: Import preflight tasks with undefined URL (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            grafana_metrics_username: "{{ valid_user }}"
+            grafana_api_key: "{{ valid_key }}"
+
+        - name: Fail if preflight allowed an undefined grafana_prometheus_url
+          ansible.builtin.fail:
+            msg: "SENTINEL: preflight.yml did not fail on undefined grafana_prometheus_url"
+      rescue:
+        - name: Assert visible fail_msg for undefined URL
+          ansible.builtin.assert:
+            that:
+              - "'SENTINEL:' not in (ansible_failed_result.msg | default(''))"
+              - "'grafana_prometheus_url' in ansible_failed_result.msg"
+              - "'prometheus_url' in ansible_failed_result.msg"
+            fail_msg: "Unexpected failure message: {{ ansible_failed_result.msg | default('no message') }}"
+
+    - name: Verify value with newline fails visibly
+      block:
+        - name: Import preflight tasks with newline in API key (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            grafana_prometheus_url: "{{ valid_url }}"
+            grafana_metrics_username: "{{ valid_user }}"
+            grafana_api_key: "line1\nline2"
+
+        - name: Fail if preflight allowed a newline in grafana_api_key
+          ansible.builtin.fail:
+            msg: "SENTINEL: preflight.yml did not fail on newline in grafana_api_key"
+      rescue:
+        - name: Assert visible fail_msg for newline in API key
+          ansible.builtin.assert:
+            that:
+              - "'SENTINEL:' not in (ansible_failed_result.msg | default(''))"
+              - "'grafana_api_key' in ansible_failed_result.msg"
+              - "'password' in ansible_failed_result.msg"
+            fail_msg: "Unexpected failure message: {{ ansible_failed_result.msg | default('no message') }}"
+
+    - name: Verify out-of-range port in grafana_prometheus_url fails visibly
+      block:
+        - name: Import preflight tasks with out-of-range port (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            grafana_prometheus_url: "https://metrics.example.invalid:99999/api/prom/push"
+            grafana_metrics_username: "{{ valid_user }}"
+            grafana_api_key: "{{ valid_key }}"
+
+        - name: Fail if preflight allowed an out-of-range port in grafana_prometheus_url
+          ansible.builtin.fail:
+            msg: "SENTINEL: preflight.yml did not fail on out-of-range port in grafana_prometheus_url"
+      rescue:
+        - name: Assert visible fail_msg for out-of-range port
+          ansible.builtin.assert:
+            that:
+              - "'SENTINEL:' not in (ansible_failed_result.msg | default(''))"
+              - "'grafana_prometheus_url' in ansible_failed_result.msg"
+              - "'prometheus_url' in ansible_failed_result.msg"
+            fail_msg: "Unexpected failure message: {{ ansible_failed_result.msg | default('no message') }}"
+
+- name: Verify partial-install check mode skips Restart alloy handler when unit is absent
+  hosts: all
+  become: true
+  gather_facts: true
+
+  tasks:
+    # Run real `ansible-playbook --check` via the controller so ansible_check_mode
+    # is genuinely True (play-level `check_mode: true` leaves the magic variable
+    # False in ansible-core 2.21). Verify the handler is notified by a changed
+    # config template and skipped because alloy.service is absent.
+    - name: Assert target is the single expected Molecule docker instance before any mutation
+      ansible.builtin.assert:
+        that:
+          - ansible_play_hosts_all == ['pve-host-netmon-test']
+          - inventory_hostname == 'pve-host-netmon-test'
+          - ansible_connection is search('docker')
+          - ansible_facts['virtualization_type'] == 'docker'
+          - (lookup('env', 'MOLECULE_INVENTORY_FILE') | length) > 0
+        fail_msg: >-
+          Refusing to move alloy.service: partial-install test must run only against
+          the single Molecule docker instance 'pve-host-netmon-test' with
+          MOLECULE_INVENTORY_FILE set.
+
+    - name: Record alloy.service checksum before partial-install simulation
+      ansible.builtin.stat:
+        path: /lib/systemd/system/alloy.service
+        checksum_algorithm: sha256
+      register: alloy_unit_before
+
+    - name: Assert alloy.service exists with a checksum before move
+      ansible.builtin.assert:
+        that:
+          - alloy_unit_before.stat.exists
+          - (alloy_unit_before.stat.checksum | default('') | length) > 0
+        fail_msg: "/lib/systemd/system/alloy.service missing before partial-install test"
+
+    - name: Create unique backup directory inside the container
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: netmon-unit-bak.
+      register: unit_bak_dir
+
+    - name: Create unique wrapper playbook tempfile on controller
+      ansible.builtin.tempfile:
+        state: file
+        prefix: netmon-partial-check.
+        suffix: .yml
+      delegate_to: localhost
+      become: false
+      register: wrapper_tmp
+
+    - name: Simulate partial install (alloy user present, unit file absent) and run real --check
+      block:
+        - name: Temporarily hide alloy.service unit file
+          ansible.builtin.command:
+            argv:
+              - mv
+              - /lib/systemd/system/alloy.service
+              - "{{ unit_bak_dir.path }}/alloy.service"
+          register: unit_move_result
+          changed_when: false
+
+        - name: Write temporary partial-install check wrapper playbook on controller
+          ansible.builtin.copy:
+            dest: "{{ wrapper_tmp.path }}"
+            mode: "0600"
+            content: |
+              ---
+              - name: Partial-install check
+                hosts: all
+                become: true
+                gather_facts: true
+                vars:
+                  netmon_templates_dir: "{{ role_dir }}/templates"
+                  grafana_api_key: "test-stub-grafana-key"
+                  grafana_metrics_username: "test-metrics-user"
+                  grafana_prometheus_url: "https://metrics.example.invalid/api/prom/push"
+                vars_files:
+                  - "{{ role_dir }}/group_vars/pve_hosts.yml"
+                pre_tasks:
+                  - name: Self-match expected hostname and force template change for partial-install check
+                    ansible.builtin.set_fact:
+                      netmon_expected_hostname: "{% raw %}{{ ansible_facts['hostname'] }}{% endraw %}"
+                      netmon_scrape_interval: "30s"
+                tasks:
+                  - name: Run host netmon tasks
+                    ansible.builtin.import_tasks: "{{ role_dir }}/tasks/main.yml"
+                  - name: Flush handlers
+                    ansible.builtin.meta: flush_handlers
+                handlers:
+                  - name: Import handlers
+                    ansible.builtin.import_tasks: "{{ role_dir }}/handlers/main.yml"
+          vars:
+            role_dir: "{{ playbook_dir }}/../.."
+          delegate_to: localhost
+          become: false
+
+        - name: Run partial-install check via ansible-playbook --check
+          ansible.builtin.command:
+            argv:
+              - ansible-playbook
+              - --check
+              - --limit
+              - "{{ inventory_hostname }}"
+              - -i
+              - "{{ lookup('env', 'MOLECULE_INVENTORY_FILE') }}"
+              - "{{ wrapper_tmp.path }}"
+          delegate_to: localhost
+          become: false
+          register: partial_check_out
+          changed_when: false
+
+        - name: Assert Deploy Alloy configuration notified Restart alloy and unit tasks/handler were skipped
+          ansible.builtin.assert:
+            that:
+              - partial_check_out.rc == 0
+              - "'failed=0' in partial_check_out.stdout"
+              - "'changed: [' ~ inventory_hostname ~ ']' in partial_check_out.stdout.split('TASK [Deploy Alloy configuration]')[1].split('TASK [Configure Alloy to use custom config path]')[0]"
+              - "'RUNNING HANDLER [Restart alloy]' in partial_check_out.stdout"
+              - "'skipping: [' ~ inventory_hostname ~ ']' in partial_check_out.stdout.split('RUNNING HANDLER [Restart alloy]')[1].split('PLAY RECAP')[0]"
+              - "'skipping: [' ~ inventory_hostname ~ ']' in partial_check_out.stdout.split('TASK [Enable Alloy service]')[1].split('TASK [Start Alloy service]')[0]"
+              - "'skipping: [' ~ inventory_hostname ~ ']' in partial_check_out.stdout.split('TASK [Start Alloy service]')[1].split('TASK [Flush handlers]')[0]"
+            fail_msg: "Partial-install --check did not notify and skip Restart alloy handler as expected:\n{{ partial_check_out.stdout }}"
+      always:
+        - name: Restore alloy.service unit file when move succeeded
+          ansible.builtin.command:
+            argv:
+              - mv
+              - "{{ unit_bak_dir.path }}/alloy.service"
+              - /lib/systemd/system/alloy.service
+          when: unit_move_result is defined and (unit_move_result.rc | default(1)) == 0
+          changed_when: false
+
+        - name: Stat restored alloy.service unit file
+          ansible.builtin.stat:
+            path: /lib/systemd/system/alloy.service
+            checksum_algorithm: sha256
+          register: alloy_unit_after
+          when: unit_move_result is defined and (unit_move_result.rc | default(1)) == 0
+
+        - name: Assert alloy.service was restored with original checksum
+          ansible.builtin.assert:
+            that:
+              - alloy_unit_after.stat.exists
+              - alloy_unit_after.stat.checksum == alloy_unit_before.stat.checksum
+            fail_msg: "alloy.service failed to restore intact with original checksum"
+          when: unit_move_result is defined and (unit_move_result.rc | default(1)) == 0
+
+        - name: Remove temporary backup directory inside the container
+          ansible.builtin.file:
+            path: "{{ unit_bak_dir.path }}"
+            state: absent
+          when: unit_bak_dir is defined and unit_bak_dir.path is defined
+
+        - name: Remove temporary partial-install check wrapper playbook
+          ansible.builtin.file:
+            path: "{{ wrapper_tmp.path }}"
+            state: absent
+          when: wrapper_tmp is defined and wrapper_tmp.path is defined
+          delegate_to: localhost
+          become: false
