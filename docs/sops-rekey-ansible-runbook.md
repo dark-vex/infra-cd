@@ -99,8 +99,8 @@ each old key really is a recipient of the area's files and stops otherwise.
 ## Step 1: the new keys
 
 ```sh
-age-keygen -o "$K/ansible-new.txt"          # N
-age-keygen -o "$K/awx-new.txt"              # V
+age-keygen -pq=false -o "$K/ansible-new.txt"          # N
+age-keygen -pq=false -o "$K/awx-new.txt"              # V
 ```
 Store each private key in a **new** 1Password item in your Private vault (for example the titles `SOPS age key
 ansible 2026-12` and `SOPS age key awx-zabbix 2026-12`: no parentheses), never in the old `SOPS Keys` note.
