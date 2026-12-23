@@ -98,7 +98,8 @@ zabbix_hosts_tls_derivation_file: "{{ playbook_dir }}/../zabbix-agent/vars/tls_d
 # created needs must already exist in Zabbix; the run checks that before it writes anything
 # and refuses otherwise. This only decides where a NEW record is monitored from: an existing
 # host is never moved by a routine run.
-zabbix_hosts_site_proxies: {}
+zabbix_hosts_site_proxies:
+  ddlns-lgu: zabbix-proxy-lgu
 
 # --- Moving EXISTING hosts to or from a proxy (CODE-124 step 2, Track B3) ---------------
 # Off by default and workstation-only (no AWX template sets it): a routine or unattended run
