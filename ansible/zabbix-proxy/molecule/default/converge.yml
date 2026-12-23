@@ -1,0 +1,44 @@
+---
+# Never invokes the 1Password lookup: stub values replace playbook.yml's lookups.
+- name: Converge
+  hosts: all
+  become: true
+  gather_facts: true
+  force_handlers: true
+
+  vars:
+    zabbix_proxy_server: 192.0.2.10
+    zabbix_proxy_hostname: "{{ inventory_hostname }}"
+    zabbix_proxy_expected_hostname: "{{ inventory_hostname }}"
+    zabbix_proxy_tls_psk_identity: psk-molecule-lgu
+    zabbix_proxy_tls_psk_key: "{{ '0123456789abcdef' * 4 }}"
+
+  vars_files:
+    - ../../group_vars/all.yml
+
+  pre_tasks:
+    - name: Use the Debian 13 distribution package for proxy-debian13
+      ansible.builtin.set_fact:
+        zabbix_proxy_repo_version: ""
+      when: inventory_hostname == 'proxy-debian13'
+
+    - name: Point the templates dir at the role
+      ansible.builtin.set_fact:
+        zabbix_proxy_templates_dir: "{{ playbook_dir }}/../../templates"
+
+  tasks:
+    - name: Run the Zabbix proxy tasks
+      block:
+        - name: Import proxy tasks
+          ansible.builtin.import_tasks: ../../tasks/main.yml
+      rescue:
+        - name: Only Ubuntu 24.04 on non-amd64 may stop for a missing repo package
+          ansible.builtin.assert:
+            that:
+              - inventory_hostname == 'proxy-ubuntu2404-repo'
+              - ansible_facts['architecture'] != 'x86_64'
+              - "'is not available on' in ansible_failed_result.msg"
+
+  handlers:
+    - name: Import the handlers
+      ansible.builtin.import_tasks: ../../handlers/main.yml

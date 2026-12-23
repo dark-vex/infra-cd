@@ -199,6 +199,11 @@ resource "netbox_primary_ip" "gozzi_mon_lug_lxc" {
   virtual_machine_id = netbox_virtual_machine.gozzi_mon_lug_lxc.id
 }
 
+resource "netbox_primary_ip" "gozzi_zabbix_proxy_lgu" {
+  ip_address_id      = netbox_ip_address.gozzi_zabbix_proxy_lgu_eth0.id
+  virtual_machine_id = netbox_virtual_machine.gozzi_zabbix_proxy_lgu.id
+}
+
 resource "netbox_primary_ip" "hpelvisor_dolibarr_test_lxc" {
   ip_address_id      = netbox_ip_address.hpelvisor_dolibarr_test_lxc.id
   virtual_machine_id = netbox_virtual_machine.hpelvisor_dolibarr_test_lxc.id

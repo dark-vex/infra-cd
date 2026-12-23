@@ -1,0 +1,219 @@
+---
+# Verify playbook wiring and secret-lookup isolation on localhost.
+- name: Verify real playbook wiring and lookup isolation
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Confirm playbook wires tasks, handlers, and 1Password lookups
+      ansible.builtin.assert:
+        that:
+          - "'tasks/main.yml' in lookup('ansible.builtin.file', playbook_dir ~ '/../../playbook.yml')"
+          - "'handlers/main.yml' in lookup('ansible.builtin.file', playbook_dir ~ '/../../playbook.yml')"
+          - "'community.general.onepassword' in lookup('ansible.builtin.file', playbook_dir ~ '/../../playbook.yml')"
+
+    - name: Confirm 1Password lookups stay out of tasks, group_vars, and templates
+      ansible.builtin.assert:
+        that:
+          - "'onepassword' not in lookup('ansible.builtin.file', playbook_dir ~ '/../../tasks/main.yml')"
+          - "'onepassword' not in lookup('ansible.builtin.file', playbook_dir ~ '/../../tasks/preflight.yml')"
+          - "'onepassword' not in lookup('ansible.builtin.file', playbook_dir ~ '/../../group_vars/all.yml')"
+          - "'onepassword' not in lookup('ansible.builtin.file', playbook_dir ~ '/../../templates/zabbix_proxy.conf.j2')"
+
+- name: Verify Zabbix proxy host on Debian 13
+  hosts: proxy-debian13
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Validate proxy configuration with zabbix_proxy -T
+      ansible.builtin.command: /usr/sbin/zabbix_proxy -T -c /etc/zabbix/zabbix_proxy.conf
+      changed_when: false
+
+    - name: Stat PSK file, config file, DB dir, log dir, and fping
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /etc/zabbix/zabbix_proxy.psk
+        - /etc/zabbix/zabbix_proxy.conf
+        - /var/lib/zabbix
+        - /var/log/zabbix
+        - /usr/bin/fping
+      register: proxy_stats
+
+    - name: Assert ownership, permissions, and existence
+      ansible.builtin.assert:
+        that:
+          - proxy_stats.results[0].stat.exists
+          - proxy_stats.results[0].stat.mode == '0400'
+          - proxy_stats.results[0].stat.pw_name == 'zabbix'
+          - proxy_stats.results[0].stat.gr_name == 'zabbix'
+          - proxy_stats.results[1].stat.exists
+          - proxy_stats.results[1].stat.mode == '0640'
+          - proxy_stats.results[1].stat.pw_name == 'root'
+          - proxy_stats.results[1].stat.gr_name == 'zabbix'
+          - proxy_stats.results[2].stat.isdir
+          - proxy_stats.results[2].stat.mode == '0750'
+          - proxy_stats.results[2].stat.pw_name == 'zabbix'
+          - proxy_stats.results[2].stat.gr_name == 'zabbix'
+          - proxy_stats.results[3].stat.isdir
+          - proxy_stats.results[3].stat.mode == '0750'
+          - proxy_stats.results[3].stat.pw_name == 'zabbix'
+          - proxy_stats.results[3].stat.gr_name == 'zabbix'
+          - proxy_stats.results[4].stat.exists
+          - proxy_stats.results[4].stat.executable
+
+    - name: Read rotated PSK file without logging content
+      ansible.builtin.slurp:
+        src: /etc/zabbix/zabbix_proxy.psk
+      register: psk_content
+      no_log: true
+
+    - name: Assert rotated PSK matches expected key
+      ansible.builtin.assert:
+        that:
+          - (psk_content.content | b64decode | trim) == ('fedcba9876543210' * 4)
+        quiet: true
+      no_log: true
+
+    - name: Read managed proxy configuration
+      ansible.builtin.slurp:
+        src: /etc/zabbix/zabbix_proxy.conf
+      register: conf
+
+    - name: Assert Zabbix 7.0 active proxy configuration
+      ansible.builtin.assert:
+        that:
+          - "'Managed by ansible/zabbix-proxy (CODE-167).' in (conf.content | b64decode)"
+          - "'ProxyMode=0' in (conf.content | b64decode).splitlines()"
+          - "'Server=192.0.2.10:10051' in (conf.content | b64decode).splitlines()"
+          - "(conf.content | b64decode).splitlines() | select('search', 'ServerPort') | list | length == 0"
+          - "('Hostname=' ~ inventory_hostname) in (conf.content | b64decode).splitlines()"
+          - "'DBName=/var/lib/zabbix/zabbix_proxy.db' in (conf.content | b64decode).splitlines()"
+          - "'ProxyBufferMode=disk' in (conf.content | b64decode).splitlines()"
+          - "'ProxyOfflineBuffer=24' in (conf.content | b64decode).splitlines()"
+          - "'ProxyConfigFrequency=10' in (conf.content | b64decode).splitlines()"
+          - "'DataSenderFrequency=1' in (conf.content | b64decode).splitlines()"
+          - "'TLSConnect=psk' in (conf.content | b64decode).splitlines()"
+          - "'TLSPSKIdentity=psk-molecule-lgu-rot1' in (conf.content | b64decode).splitlines()"
+          - "'TLSPSKFile=/etc/zabbix/zabbix_proxy.psk' in (conf.content | b64decode).splitlines()"
+          - "'FpingLocation=/usr/bin/fping' in (conf.content | b64decode).splitlines()"
+          - "'StatsAllowedIP=127.0.0.1' in (conf.content | b64decode).splitlines()"
+          - "'Timeout=10' in (conf.content | b64decode).splitlines()"
+
+    - name: Gather systemd service facts
+      ansible.builtin.service_facts:
+
+    - name: Assert zabbix-proxy service is enabled and running
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.services['zabbix-proxy.service'].state == 'running'
+          - ansible_facts.services['zabbix-proxy.service'].status == 'enabled'
+
+    - name: Stat SQLite database file
+      ansible.builtin.stat:
+        path: /var/lib/zabbix/zabbix_proxy.db
+      register: proxy_db_stat
+
+    - name: Count tables in Zabbix proxy SQLite database
+      ansible.builtin.command:
+        argv:
+          - sqlite3
+          - /var/lib/zabbix/zabbix_proxy.db
+          - "SELECT count(*) FROM sqlite_master WHERE type='table';"
+      register: proxy_db_tables
+      changed_when: false
+
+    - name: Assert SQLite database is initialized and populated
+      ansible.builtin.assert:
+        that:
+          - proxy_db_stat.stat.exists
+          - proxy_db_stat.stat.size > 0
+          - (proxy_db_tables.stdout | trim | int) > 0
+
+    - name: Capture initial zabbix-proxy NRestarts count
+      ansible.builtin.command: systemctl show -p NRestarts --value zabbix-proxy  # noqa: command-instead-of-module
+      register: proxy_restarts_before
+      changed_when: false
+
+    - name: Wait briefly to confirm zabbix-proxy stays running without crash-looping
+      ansible.builtin.pause:
+        seconds: 5
+
+    - name: Check zabbix-proxy active state and NRestarts after pause
+      ansible.builtin.command: "{{ item }}"  # noqa: command-instead-of-module
+      loop:
+        - systemctl is-active zabbix-proxy
+        - systemctl show -p NRestarts --value zabbix-proxy
+      register: proxy_stability
+      changed_when: false
+
+    - name: Assert zabbix-proxy remained active with unchanged NRestarts
+      ansible.builtin.assert:
+        that:
+          - proxy_stability.results[0].stdout | trim == 'active'
+          - proxy_stability.results[1].stdout | trim == proxy_restarts_before.stdout | trim
+
+    - name: Read Zabbix proxy log
+      ansible.builtin.slurp:
+        src: /var/log/zabbix/zabbix_proxy.log
+      register: proxy_log
+
+    - name: Assert Zabbix proxy started cleanly without database errors
+      ansible.builtin.assert:
+        that:
+          - "'Starting Zabbix Proxy' in (proxy_log.content | b64decode)"
+          - "'cannot open database' not in (proxy_log.content | b64decode)"
+          - "'database is down' not in (proxy_log.content | b64decode)"
+          - "(proxy_log.content | b64decode) is not search('Current database version.*UNKNOWN')"
+
+- name: Verify official Zabbix 7.0 repository setup on Ubuntu 24.04
+  hosts: proxy-ubuntu2404-repo
+  become: true
+  gather_facts: true
+  tasks:
+    - name: Read key file and deb822 sources file
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        checksum_algorithm: sha256
+      loop:
+        - /etc/apt/keyrings/zabbix-official-repo.asc
+        - /etc/apt/sources.list.d/zabbix.sources
+      register: repo_files
+
+    - name: Assert pinned GPG key and sources file exist
+      ansible.builtin.assert:
+        that:
+          - repo_files.results | map(attribute='stat.exists') | list == [true, true]
+          - repo_files.results[0].stat.checksum == '99780bf6013838c95a7f42405ab5c29ba2f7baf6085ff56f0f0fca2fa002be30'
+
+    - name: Read deb822 sources content
+      ansible.builtin.slurp:
+        src: /etc/apt/sources.list.d/zabbix.sources
+      register: sources_content
+
+    - name: Assert deb822 sources file uses managed Zabbix 7.0 repo
+      ansible.builtin.assert:
+        that:
+          - "'Managed by ansible/zabbix-proxy (CODE-167).' in (sources_content.content | b64decode)"
+          - "'URIs: https://repo.zabbix.com/zabbix/7.0/ubuntu' in (sources_content.content | b64decode).splitlines()"
+          - "'Signed-By: /etc/apt/keyrings/zabbix-official-repo.asc' in (sources_content.content | b64decode).splitlines()"
+
+    - name: Find apt package indexes from repo.zabbix.com
+      ansible.builtin.find:
+        paths: /var/lib/apt/lists
+        patterns: "repo.zabbix.com_zabbix_7.0_ubuntu*"
+      register: repo_lists
+
+    - name: Assert apt accepted the repository signature and fetched indexes
+      ansible.builtin.assert:
+        that: repo_lists.matched > 0
+
+    - name: Stat proxy config (absent on non-amd64 where arm64 package is missing)
+      ansible.builtin.stat:
+        path: /etc/zabbix/zabbix_proxy.conf
+      register: ubuntu_conf
+
+    - name: Assert expected package presence by architecture
+      ansible.builtin.assert:
+        that:
+          - (not ubuntu_conf.stat.exists) if ansible_facts['architecture'] != 'x86_64' else ubuntu_conf.stat.exists

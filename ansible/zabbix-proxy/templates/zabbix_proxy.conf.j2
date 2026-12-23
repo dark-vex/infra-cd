@@ -1,0 +1,35 @@
+# Managed by ansible/zabbix-proxy (CODE-167). Do not edit by hand.
+{% set _srv = zabbix_proxy_server | string | trim %}
+{% if _srv.startswith('[') %}
+{% set _server_endpoint = _srv if ']:' in _srv else (_srv ~ ':' ~ zabbix_proxy_server_port) %}
+{% elif _srv.split(':') | length > 2 %}
+{% set _server_endpoint = '[' ~ _srv ~ ']:' ~ zabbix_proxy_server_port %}
+{% elif ':' in _srv %}
+{% set _server_endpoint = _srv %}
+{% else %}
+{% set _server_endpoint = _srv ~ ':' ~ zabbix_proxy_server_port %}
+{% endif %}
+ProxyMode={{ zabbix_proxy_mode }}
+Server={{ _server_endpoint }}
+Hostname={{ zabbix_proxy_hostname }}
+DBName={{ zabbix_proxy_db_path }}
+ProxyBufferMode={{ zabbix_proxy_buffer_mode }}
+ProxyOfflineBuffer={{ zabbix_proxy_offline_buffer }}
+ProxyConfigFrequency={{ zabbix_proxy_config_frequency }}
+DataSenderFrequency={{ zabbix_proxy_data_sender_frequency }}
+TLSConnect={{ zabbix_proxy_tls_connect }}
+{% if zabbix_proxy_tls_connect == 'psk' %}
+TLSPSKIdentity={{ _zabbix_proxy_psk_identity | default(zabbix_proxy_tls_psk_identity) }}
+TLSPSKFile={{ zabbix_proxy_tls_psk_file }}
+{% endif %}
+{% if zabbix_proxy_source_ip | default('', true) | length > 0 %}
+SourceIP={{ zabbix_proxy_source_ip }}
+{% endif %}
+FpingLocation={{ zabbix_proxy_fping_location }}
+StatsAllowedIP={{ zabbix_proxy_stats_allowed_ip }}
+LogType=file
+LogFile={{ zabbix_proxy_log_file }}
+LogFileSize={{ zabbix_proxy_log_file_size }}
+DebugLevel={{ zabbix_proxy_debug_level }}
+PidFile={{ zabbix_proxy_pid_file }}
+Timeout={{ zabbix_proxy_timeout }}

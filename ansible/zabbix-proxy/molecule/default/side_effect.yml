@@ -1,0 +1,243 @@
+---
+# Side effects exercised on proxy-debian13:
+#   1. Config drift repair (Timeout=5 -> Timeout=10)
+#   2. Unencrypted rollback (removes /etc/zabbix/zabbix_proxy.psk)
+#   3. PSK rotation / re-enable (restores PSK 0400 with rotated identity & key)
+#   4. Preflight refusals (invalid identity, non-hex key, odd-length key,
+#      invalid mode, hostname mismatch)
+- name: Repair configuration drift on a managed proxy
+  hosts: proxy-debian13
+  become: true
+  gather_facts: true
+  force_handlers: true
+
+  vars:
+    zabbix_proxy_server: 192.0.2.10
+    zabbix_proxy_hostname: "{{ inventory_hostname }}"
+    zabbix_proxy_expected_hostname: "{{ inventory_hostname }}"
+    zabbix_proxy_tls_psk_identity: psk-molecule-lgu
+    zabbix_proxy_tls_psk_key: "{{ '0123456789abcdef' * 4 }}"
+
+  vars_files:
+    - ../../group_vars/all.yml
+
+  pre_tasks:
+    - name: Configure Molecule paths and disable external repo
+      ansible.builtin.set_fact:
+        zabbix_proxy_repo_version: ""
+        zabbix_proxy_templates_dir: "{{ playbook_dir }}/../../templates"
+
+    - name: Introduce Timeout drift in managed config
+      ansible.builtin.lineinfile:
+        path: /etc/zabbix/zabbix_proxy.conf
+        regexp: "^Timeout="
+        line: "Timeout=5"
+
+  tasks:
+    - name: Re-apply Zabbix proxy tasks to repair drift
+      ansible.builtin.import_tasks: ../../tasks/main.yml
+
+  post_tasks:
+    - name: Read repaired configuration
+      ansible.builtin.slurp:
+        src: /etc/zabbix/zabbix_proxy.conf
+      register: repaired_conf
+
+    - name: Assert Timeout drift was repaired
+      ansible.builtin.assert:
+        that:
+          - "'Timeout=10' in (repaired_conf.content | b64decode).splitlines()"
+
+  handlers:
+    - name: Import the handlers
+      ansible.builtin.import_tasks: ../../handlers/main.yml
+
+- name: Roll back to unencrypted transport and remove PSK file
+  hosts: proxy-debian13
+  become: true
+  gather_facts: true
+  force_handlers: true
+
+  vars:
+    zabbix_proxy_server: 192.0.2.10
+    zabbix_proxy_hostname: "{{ inventory_hostname }}"
+    zabbix_proxy_expected_hostname: "{{ inventory_hostname }}"
+    zabbix_proxy_tls_connect: unencrypted
+
+  vars_files:
+    - ../../group_vars/all.yml
+
+  pre_tasks:
+    - name: Configure Molecule paths and disable external repo
+      ansible.builtin.set_fact:
+        zabbix_proxy_repo_version: ""
+        zabbix_proxy_tls_connect: unencrypted
+        zabbix_proxy_templates_dir: "{{ playbook_dir }}/../../templates"
+
+  tasks:
+    - name: Run Zabbix proxy tasks in unencrypted mode
+      ansible.builtin.import_tasks: ../../tasks/main.yml
+
+  post_tasks:
+    - name: Stat PSK file after rollback
+      ansible.builtin.stat:
+        path: /etc/zabbix/zabbix_proxy.psk
+      register: psk_after_rollback
+
+    - name: Read unencrypted configuration
+      ansible.builtin.slurp:
+        src: /etc/zabbix/zabbix_proxy.conf
+      register: unenc_conf
+
+    - name: Assert PSK file removed and config switched to unencrypted
+      ansible.builtin.assert:
+        that:
+          - not psk_after_rollback.stat.exists
+          - "'TLSConnect=unencrypted' in (unenc_conf.content | b64decode).splitlines()"
+          - "(unenc_conf.content | b64decode).splitlines() | select('match', '^TLSPSK') | list | length == 0"
+
+  handlers:
+    - name: Import the handlers
+      ansible.builtin.import_tasks: ../../handlers/main.yml
+
+- name: Rotate PSK identity and key and re-enable TLS-PSK
+  hosts: proxy-debian13
+  become: true
+  gather_facts: true
+  force_handlers: true
+
+  vars:
+    zabbix_proxy_server: 192.0.2.10
+    zabbix_proxy_hostname: "{{ inventory_hostname }}"
+    zabbix_proxy_expected_hostname: "{{ inventory_hostname }}"
+    zabbix_proxy_tls_psk_identity: psk-molecule-lgu-rot1
+    zabbix_proxy_tls_psk_key: "{{ 'fedcba9876543210' * 4 }}"
+
+  vars_files:
+    - ../../group_vars/all.yml
+
+  pre_tasks:
+    - name: Configure Molecule paths and re-enable PSK
+      ansible.builtin.set_fact:
+        zabbix_proxy_repo_version: ""
+        zabbix_proxy_tls_connect: psk
+        zabbix_proxy_templates_dir: "{{ playbook_dir }}/../../templates"
+
+  tasks:
+    - name: Re-apply Zabbix proxy tasks with rotated PSK
+      ansible.builtin.import_tasks: ../../tasks/main.yml
+
+  handlers:
+    - name: Import the handlers
+      ansible.builtin.import_tasks: ../../handlers/main.yml
+
+- name: Verify preflight refusals do not accept unsafe inputs
+  hosts: proxy-debian13
+  become: true
+  gather_facts: true
+
+  vars:
+    zabbix_proxy_server: 192.0.2.10
+    zabbix_proxy_hostname: "{{ inventory_hostname }}"
+    zabbix_proxy_expected_hostname: "{{ inventory_hostname }}"
+    zabbix_proxy_tls_psk_identity: psk-molecule-lgu-rot1
+    zabbix_proxy_tls_psk_key: "{{ 'fedcba9876543210' * 4 }}"
+
+  vars_files:
+    - ../../group_vars/all.yml
+
+  pre_tasks:
+    - name: Restore PSK mode for preflight refusal checks
+      ansible.builtin.set_fact:
+        zabbix_proxy_tls_connect: psk
+
+  tasks:
+    - name: Refuse invalid PSK identity
+      block:
+        - name: Run preflight with invalid identity
+          ansible.builtin.include_tasks: ../../tasks/preflight.yml
+          vars:
+            zabbix_proxy_tls_psk_identity: "bad identity!"
+        - name: Fail if invalid identity was accepted
+          ansible.builtin.fail:
+            msg: Preflight accepted an invalid PSK identity.
+      rescue:
+        - name: Assert refusal message mentions PSK shape
+          ansible.builtin.assert:
+            that:
+              - "'zabbix_proxy_tls_psk_identity' in ansible_failed_result.msg"
+
+    - name: Refuse non-hex PSK key
+      block:
+        - name: Run preflight with non-hex key
+          ansible.builtin.include_tasks: ../../tasks/preflight.yml
+          vars:
+            zabbix_proxy_tls_psk_key: "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+        - name: Fail if non-hex key was accepted
+          ansible.builtin.fail:
+            msg: Preflight accepted a non-hex PSK key.
+      rescue:
+        - name: Assert refusal message mentions PSK key shape
+          ansible.builtin.assert:
+            that:
+              - "'zabbix_proxy_tls_psk_key' in ansible_failed_result.msg"
+
+    - name: Refuse odd-length PSK key
+      block:
+        - name: Run preflight with odd-length hex key
+          ansible.builtin.include_tasks: ../../tasks/preflight.yml
+          vars:
+            zabbix_proxy_tls_psk_key: "{{ ('0123456789abcdef' * 2) ~ '0' }}"
+        - name: Fail if odd-length key was accepted
+          ansible.builtin.fail:
+            msg: Preflight accepted an odd-length PSK key.
+      rescue:
+        - name: Assert refusal message mentions even-length hex key
+          ansible.builtin.assert:
+            that:
+              - "'even-length hex string' in ansible_failed_result.msg"
+
+    - name: Refuse unsupported memory buffer mode
+      block:
+        - name: Run preflight with memory buffer mode
+          ansible.builtin.include_tasks: ../../tasks/preflight.yml
+          vars:
+            zabbix_proxy_buffer_mode: memory
+        - name: Fail if memory buffer mode was accepted
+          ansible.builtin.fail:
+            msg: Preflight accepted unsupported memory buffer mode.
+      rescue:
+        - name: Assert refusal message mentions disk buffer mode
+          ansible.builtin.assert:
+            that:
+              - "'zabbix_proxy_buffer_mode=disk' in ansible_failed_result.msg"
+
+    - name: Refuse passive proxy mode
+      block:
+        - name: Run preflight with passive mode
+          ansible.builtin.include_tasks: ../../tasks/preflight.yml
+          vars:
+            zabbix_proxy_mode: 1
+        - name: Fail if passive mode was accepted
+          ansible.builtin.fail:
+            msg: Preflight accepted passive proxy mode.
+      rescue:
+        - name: Assert refusal message mentions active mode
+          ansible.builtin.assert:
+            that:
+              - "'zabbix_proxy_mode=0' in ansible_failed_result.msg"
+
+    - name: Refuse hostname mismatch
+      block:
+        - name: Run preflight with wrong expected hostname
+          ansible.builtin.include_tasks: ../../tasks/preflight.yml
+          vars:
+            zabbix_proxy_expected_hostname: wrong-host
+        - name: Fail if hostname mismatch was accepted
+          ansible.builtin.fail:
+            msg: Preflight accepted a hostname mismatch.
+      rescue:
+        - name: Assert refusal message names expected hostname
+          ansible.builtin.assert:
+            that:
+              - "'wrong-host' in ansible_failed_result.msg"
