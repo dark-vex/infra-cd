@@ -1,13 +1,18 @@
 ---
-# Additively reconciles declarative Zabbix service checks (template links,
-# passive agent items, server-side web scenarios, and triggers) via a local
-# Python 3 stdlib JSON-RPC helper. Credentials, host FQDNs, and web scenario
-# URLs are passed on stdin with no_log: true; the helper prints only sanitized
-# labels and object names.
-- name: Capture play check mode before running the API helper
-  ansible.builtin.set_fact:
-    zabbix_hosts_service_checks_dry_run: "{{ ansible_check_mode | bool }}"
-
+# Reconciles declarative Zabbix service checks (template links, opt-in
+# unlink_templates with templateids_clear, passive agent items, server-side web
+# scenarios, and triggers) via a local Python 3 stdlib JSON-RPC helper.
+#
+# WARNING: unlink_templates uses host.massremove (templateids_clear) on
+# directly linked templates only — it irreversibly deletes inherited items,
+# triggers, graphs, LLD rules, inherited web scenarios, and their history on
+# that host. Always run zabbix-hosts-check and review the planned changes first.
+#
+# Credentials, host FQDNs, and web scenario URLs are passed on stdin with
+# no_log: true; the helper prints only sanitized labels and object names.
+# check_mode is computed inline from ansible_check_mode so no extra var can
+# bypass CLI --check; zabbix_hosts_service_checks_dry_run_override can only
+# force dry-run mode (used by Molecule verify.yml).
 - name: Reconcile Zabbix service checks
   ansible.builtin.command:
     argv:
@@ -21,7 +26,7 @@
           'username': ansible_user | default(''),
           'password': ansible_httpapi_pass | default(''),
           'validate_certs': ansible_httpapi_validate_certs | default(true) | bool,
-          'check_mode': zabbix_hosts_service_checks_dry_run | bool,
+          'check_mode': ((ansible_check_mode | bool) or (zabbix_hosts_service_checks_dry_run_override | default(false) | bool)),
           'service_checks': zabbix_hosts_service_checks
         } | to_json
       }}
@@ -44,9 +49,7 @@
         else (
           'reconcile_service_checks.py failed (rc='
           ~ (zabbix_hosts_service_checks_result.rc | string)
-          ~ ', msg='
-          ~ (zabbix_hosts_service_checks_result.msg | default('') | truncate(120))
-          ~ ')'
+          ~ ') with non-JSON output'
         )
       }}
   when: zabbix_hosts_service_checks_result.rc != 0

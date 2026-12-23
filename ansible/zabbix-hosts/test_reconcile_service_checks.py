@@ -15,7 +15,9 @@ from typing import Any, Dict, List
 SCRIPT = Path(__file__).resolve().parent / "files" / "reconcile_service_checks.py"
 FAKE_TOKEN = "test-zbx-secret-token-value"
 SECRET_HOST = "web1-secret.example.invalid"
+SECRET_HOST_2 = "web2-secret.example.invalid"
 SECRET_URL = "https://webmail-secret.example.invalid/SOGo/"
+READ_ONLY_METHODS = {"user.login", "host.get", "template.get", "item.get", "httptest.get", "trigger.get"}
 
 
 class _StubZabbix:
@@ -30,6 +32,21 @@ class _StubZabbix:
                 "host": "Template App HTTPS Service",
                 "name": "Template App HTTPS Service",
             },
+            {
+                "templateid": "10096",
+                "host": "Template App Alias Technical",
+                "name": "Template App Alias Display",
+            },
+            {
+                "templateid": "10097",
+                "host": "Template App Ambiguous",
+                "name": "Ambiguous Template",
+            },
+            {
+                "templateid": "10098",
+                "host": "Template App Ambiguous 2",
+                "name": "Ambiguous Template",
+            },
         ]
         self.hosts: Dict[str, Dict[str, Any]] = {
             "10113": {
@@ -37,7 +54,13 @@ class _StubZabbix:
                 "host": SECRET_HOST,
                 "parentTemplates": [{"templateid": "10001", "host": "Template OS Linux", "name": "Template OS Linux"}],
                 "interfaces": [{"interfaceid": "9", "type": "1", "main": "1"}],
-            }
+            },
+            "10114": {
+                "hostid": "10114",
+                "host": SECRET_HOST_2,
+                "parentTemplates": [{"templateid": "10001", "host": "Template OS Linux", "name": "Template OS Linux"}],
+                "interfaces": [{"interfaceid": "10", "type": "1", "main": "1"}],
+            },
         }
         self.items: Dict[str, Dict[str, Any]] = {}
         self.httptests: Dict[str, Dict[str, Any]] = {}
@@ -76,21 +99,37 @@ class _StubZabbix:
                 ]
                 return {"jsonrpc": "2.0", "result": res, "id": 1}
             if method == "host.massadd":
+                hostids: List[str] = []
                 for href in params.get("hosts") or []:
-                    host = self.hosts[str(href["hostid"])]
+                    hid = str(href["hostid"])
+                    hostids.append(hid)
+                    host = self.hosts[hid]
                     existing = {str(t["templateid"]) for t in host["parentTemplates"]}
                     for tref in params.get("templates") or []:
                         tid = str(tref["templateid"])
                         if tid not in existing:
                             tpl = next(t for t in self.templates if t["templateid"] == tid)
                             host["parentTemplates"].append(tpl)
-                return {"jsonrpc": "2.0", "result": {"hostids": ["10113"]}, "id": 1}
+                return {"jsonrpc": "2.0", "result": {"hostids": hostids}, "id": 1}
+            if method == "host.massremove":
+                # Note: inherited-entity clearing (templateids_clear) is verified against real Zabbix 7.0 in Molecule.
+                hostids = [str(hid) for hid in (params.get("hostids") or [])]
+                clear_ids = {str(tid) for tid in (params.get("templateids_clear") or [])}
+                for hid in hostids:
+                    host = self.hosts[hid]
+                    host["parentTemplates"] = [
+                        t for t in host["parentTemplates"] if str(t["templateid"]) not in clear_ids
+                    ]
+                return {"jsonrpc": "2.0", "result": {"hostids": hostids}, "id": 1}
             if method == "item.get":
-                return {"jsonrpc": "2.0", "result": list(self.items.values()), "id": 1}
+                hids = {str(h) for h in (params.get("hostids") or [])}
+                items = [it for it in self.items.values() if not hids or it["hostid"] in hids]
+                return {"jsonrpc": "2.0", "result": items, "id": 1}
             if method == "item.create":
                 iid = self._new_id()
                 obj = {
                     "itemid": iid,
+                    "hostid": str(params["hostid"]),
                     "name": params["name"],
                     "key_": params["key_"],
                     "type": str(params["type"]),
@@ -108,7 +147,9 @@ class _StubZabbix:
                         obj[k] = str(params[k])
                 return {"jsonrpc": "2.0", "result": {"itemids": [obj["itemid"]]}, "id": 1}
             if method == "httptest.get":
-                return {"jsonrpc": "2.0", "result": list(self.httptests.values()), "id": 1}
+                hids = {str(h) for h in (params.get("hostids") or [])}
+                hts = [ht for ht in self.httptests.values() if not hids or ht["hostid"] in hids]
+                return {"jsonrpc": "2.0", "result": hts, "id": 1}
             if method == "httptest.create":
                 hid = self._new_id()
                 steps = [
@@ -125,6 +166,7 @@ class _StubZabbix:
                 ]
                 self.httptests[hid] = {
                     "httptestid": hid,
+                    "hostid": str(params["hostid"]),
                     "name": params["name"],
                     "delay": str(params["delay"]),
                     "retries": str(params["retries"]),
@@ -152,11 +194,15 @@ class _StubZabbix:
                 ]
                 return {"jsonrpc": "2.0", "result": {"httptestids": [obj["httptestid"]]}, "id": 1}
             if method == "trigger.get":
-                return {"jsonrpc": "2.0", "result": list(self.triggers.values()), "id": 1}
+                hids = {str(h) for h in (params.get("hostids") or [])}
+                trs = [tr for tr in self.triggers.values() if not hids or tr.get("hostid") in hids]
+                return {"jsonrpc": "2.0", "result": trs, "id": 1}
             if method == "trigger.create":
                 tid = self._new_id()
+                hostid = "10114" if SECRET_HOST_2 in params["expression"] else "10113"
                 self.triggers[tid] = {
                     "triggerid": tid,
+                    "hostid": hostid,
                     "description": params["description"],
                     "expression": params["expression"],
                     "priority": str(params["priority"]),
@@ -278,15 +324,18 @@ class ReconcileServiceChecksTests(unittest.TestCase):
         self,
         *,
         check: bool = False,
-        service_checks: List[Dict[str, Any]] | None = None,
+        service_checks: Any = None,
         token: str = FAKE_TOKEN,
     ) -> tuple[int, Dict[str, Any], str]:
-        cfg = {
+        cfg: Dict[str, Any] = {
             "api_url": self.api_url,
             "auth_token": token,
             "validate_certs": False,
-            "service_checks": _sample_checks() if service_checks is None else service_checks,
         }
+        if service_checks is None:
+            cfg["service_checks"] = _sample_checks()
+        else:
+            cfg["service_checks"] = service_checks
         args = [sys.executable, str(SCRIPT)] + (["--check"] if check else [])
         proc = subprocess.run(
             args,
@@ -298,6 +347,11 @@ class ReconcileServiceChecksTests(unittest.TestCase):
         parsed = json.loads(proc.stdout) if proc.stdout.strip() else {}
         return proc.returncode, parsed, proc.stdout + proc.stderr
 
+    def _assert_read_only_calls(self) -> None:
+        methods = [c[0] for c in self.state.calls]
+        unexpected = [m for m in methods if m not in READ_ONLY_METHODS]
+        self.assertEqual(unexpected, [], f"unexpected write RPCs: {unexpected}")
+
     def test_check_apply_idempotence_and_no_secret_leakage(self) -> None:
         rc, out, raw = self._run(check=True)
         self.assertEqual(rc, 0, raw)
@@ -305,10 +359,7 @@ class ReconcileServiceChecksTests(unittest.TestCase):
         self.assertEqual(len(out["changes"]), 7)
         for forbidden in (FAKE_TOKEN, SECRET_HOST, SECRET_URL):
             self.assertNotIn(forbidden, raw)
-        # No write RPCs during --check
-        methods = [c[0] for c in self.state.calls]
-        for write_m in ("host.massadd", "item.create", "item.update", "httptest.create", "httptest.update", "trigger.create", "trigger.update"):
-            self.assertNotIn(write_m, methods)
+        self._assert_read_only_calls()
 
         # Apply
         rc, out, raw = self._run(check=False)
@@ -325,10 +376,12 @@ class ReconcileServiceChecksTests(unittest.TestCase):
             self.assertNotIn(forbidden, raw)
 
         # Idempotent re-run
+        self.state.calls.clear()
         rc, out, raw = self._run(check=False)
         self.assertEqual(rc, 0, raw)
         self.assertFalse(out["changed"])
         self.assertEqual(out["changes"], [])
+        self._assert_read_only_calls()
 
     def test_drift_detection_and_repair(self) -> None:
         rc, _, raw = self._run()
@@ -337,10 +390,12 @@ class ReconcileServiceChecksTests(unittest.TestCase):
         next(iter(self.state.httptests.values()))["steps"][0]["status_codes"] = "302"
         next(iter(self.state.triggers.values()))["priority"] = "2"
 
+        self.state.calls.clear()
         rc, out, raw = self._run(check=True)
         self.assertEqual(rc, 0, raw)
         self.assertTrue(out["changed"])
         self.assertEqual(len(out["changes"]), 3)
+        self._assert_read_only_calls()
 
         rc, out, raw = self._run(check=False)
         self.assertEqual(rc, 0, raw)
@@ -369,6 +424,188 @@ class ReconcileServiceChecksTests(unittest.TestCase):
         rc, out, raw = self._run(service_checks=bad_tpl)
         self.assertNotEqual(rc, 0)
         self.assertIn("No Such Template", out.get("error", ""))
+
+    def test_unlink_templates_check_apply_idempotence_absent_and_ambiguous(self) -> None:
+        # Unlinking an already-unlinked template is a no-op from the start
+        unlink_spec = _sample_checks()
+        unlink_spec[0]["templates"] = []
+        unlink_spec[0]["unlink_templates"] = ["Template App HTTPS Service"]
+        unlink_spec[0]["items"] = []
+        unlink_spec[0]["web_scenarios"] = []
+        unlink_spec[0]["triggers"] = []
+        rc, out, raw = self._run(check=False, service_checks=unlink_spec)
+        self.assertEqual(rc, 0, raw)
+        self.assertFalse(out["changed"])
+        self._assert_read_only_calls()
+
+        # Absent template in unlink_templates is a safe no-op (e.g. retired template deleted in Zabbix)
+        self.state.calls.clear()
+        absent_unlink = [{"label": "web1-bio", "host": SECRET_HOST, "unlink_templates": ["Deleted Legacy Template"]}]
+        rc, out, raw = self._run(check=False, service_checks=absent_unlink)
+        self.assertEqual(rc, 0, raw)
+        self.assertFalse(out["changed"])
+        self._assert_read_only_calls()
+
+        # Ambiguous template match in unlink_templates fails closed
+        self.state.calls.clear()
+        ambiguous_unlink = [{"label": "web1-bio", "host": SECRET_HOST, "unlink_templates": ["Ambiguous Template"]}]
+        rc, out, raw = self._run(check=False, service_checks=ambiguous_unlink)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("ambiguous", out.get("error", ""))
+        self._assert_read_only_calls()
+
+        # First link Template App HTTPS Service alongside Template OS Linux
+        rc, _, raw = self._run()
+        self.assertEqual(rc, 0, raw)
+        self.assertEqual(len(self.state.hosts["10113"]["parentTemplates"]), 2)
+        self.state.calls.clear()
+
+        full_unlink = _sample_checks()
+        full_unlink[0]["templates"] = []
+        full_unlink[0]["unlink_templates"] = ["Template App HTTPS Service"]
+
+        # Check mode: reports planned unlink, read-only allowlist enforced, leaves templates intact
+        rc, out, raw = self._run(check=True, service_checks=full_unlink)
+        self.assertEqual(rc, 0, raw)
+        self.assertTrue(out["changed"])
+        self.assertEqual(out["changes"], ["web1-bio: unlink_clear_template Template App HTTPS Service"])
+        for forbidden in (FAKE_TOKEN, SECRET_HOST, SECRET_URL):
+            self.assertNotIn(forbidden, raw)
+        self._assert_read_only_calls()
+        self.assertEqual(len(self.state.hosts["10113"]["parentTemplates"]), 2)
+
+        # Apply: calls host.massremove with templateids_clear, preserves OS template & custom checks
+        self.state.calls.clear()
+        rc, out, raw = self._run(check=False, service_checks=full_unlink)
+        self.assertEqual(rc, 0, raw)
+        self.assertTrue(out["changed"])
+        self.assertEqual(out["changes"], ["web1-bio: unlink_clear_template Template App HTTPS Service"])
+        massremove_calls = [c[1] for c in self.state.calls if c[0] == "host.massremove"]
+        self.assertEqual(massremove_calls, [{"hostids": ["10113"], "templateids_clear": ["10095"]}])
+        remaining = [t["name"] for t in self.state.hosts["10113"]["parentTemplates"]]
+        self.assertEqual(remaining, ["Template OS Linux"])
+        self.assertEqual(len(self.state.items), 2)
+        self.assertEqual(len(self.state.httptests), 1)
+        self.assertEqual(len(self.state.triggers), 3)
+
+        # Idempotent re-run
+        self.state.calls.clear()
+        rc, out, raw = self._run(check=False, service_checks=full_unlink)
+        self.assertEqual(rc, 0, raw)
+        self.assertFalse(out["changed"])
+        self.assertEqual(out["changes"], [])
+        self._assert_read_only_calls()
+
+    def test_unlink_alias_conflict_dedup_and_unlink_before_link_order(self) -> None:
+        # Conflict by alias: visible name in templates, technical host name in unlink_templates
+        self.state.calls.clear()
+        alias_conflict = [
+            {
+                "label": "web1-bio",
+                "host": SECRET_HOST,
+                "templates": ["Template App Alias Display"],
+                "unlink_templates": ["Template App Alias Technical"],
+            }
+        ]
+        rc, out, raw = self._run(check=False, service_checks=alias_conflict)
+        self.assertNotEqual(rc, 0)
+        self.assertIn("both templates and unlink_templates", out.get("error", ""))
+        self.assertIn("Template App Alias Technical", out.get("error", ""))
+        self._assert_read_only_calls()
+
+        # Duplicate entries (same string and visible/technical aliases) emit a single ID
+        self.state.hosts["10113"]["parentTemplates"].append(
+            {"templateid": "10096", "host": "Template App Alias Technical", "name": "Template App Alias Display"}
+        )
+        self.state.calls.clear()
+        swap_spec = [
+            {
+                "label": "web1-bio",
+                "host": SECRET_HOST,
+                "templates": ["Template App HTTPS Service"],
+                "unlink_templates": [
+                    "Template App Alias Display",
+                    "Template App Alias Display",
+                    "Template App Alias Technical",
+                ],
+            }
+        ]
+        rc, out, raw = self._run(check=False, service_checks=swap_spec)
+        self.assertEqual(rc, 0, raw)
+        self.assertTrue(out["changed"])
+        methods = [c[0] for c in self.state.calls]
+        self.assertIn("host.massremove", methods)
+        self.assertIn("host.massadd", methods)
+        self.assertLess(methods.index("host.massremove"), methods.index("host.massadd"))
+        massremove_calls = [c[1] for c in self.state.calls if c[0] == "host.massremove"]
+        massadd_calls = [c[1] for c in self.state.calls if c[0] == "host.massadd"]
+        self.assertEqual(massremove_calls, [{"hostids": ["10113"], "templateids_clear": ["10096"]}])
+        self.assertEqual(
+            massadd_calls,
+            [{"hosts": [{"hostid": "10113"}], "templates": [{"templateid": "10095"}]}],
+        )
+
+    def test_two_pass_preflight_blocks_duplicate_hosts_and_late_conflicts(self) -> None:
+        self.state.hosts["10113"]["parentTemplates"].append(
+            {"templateid": "10095", "host": "Template App HTTPS Service", "name": "Template App HTTPS Service"}
+        )
+        # Duplicate host: unlink first, link second
+        for first, second in (
+            ({"unlink_templates": ["Template App HTTPS Service"]}, {"templates": ["Template App HTTPS Service"]}),
+            ({"templates": ["Template App HTTPS Service"]}, {"unlink_templates": ["Template App HTTPS Service"]}),
+        ):
+            self.state.calls.clear()
+            dup_spec = [
+                {"label": "web1-a", "host": SECRET_HOST, **first},
+                {"label": "web1-b", "host": SECRET_HOST, **second},
+            ]
+            rc, out, raw = self._run(check=False, service_checks=dup_spec)
+            self.assertNotEqual(rc, 0, raw)
+            self.assertIn("duplicate host declaration", out.get("error", ""))
+            self._assert_read_only_calls()
+
+        # Valid host 1 + conflicting host 2: ZERO writes across the entire run
+        self.state.calls.clear()
+        mixed_spec = [
+            {"label": "web1-bio", "host": SECRET_HOST, "unlink_templates": ["Template App HTTPS Service"]},
+            {
+                "label": "web2-bio",
+                "host": SECRET_HOST_2,
+                "templates": ["Template App HTTPS Service"],
+                "unlink_templates": ["Template App HTTPS Service"],
+            },
+        ]
+        rc, out, raw = self._run(check=False, service_checks=mixed_spec)
+        self.assertNotEqual(rc, 0, raw)
+        self.assertIn("both templates and unlink_templates", out.get("error", ""))
+        self._assert_read_only_calls()
+
+    def test_strict_list_and_entry_validation(self) -> None:
+        # Top-level service_checks rejects falsy and non-list values
+        for bad in ("", {}, False, 0, "web1"):
+            self.state.calls.clear()
+            rc, out, _ = self._run(service_checks=bad)
+            self.assertNotEqual(rc, 0)
+            self.assertIn("service_checks must be a list", out.get("error", ""))
+            self._assert_read_only_calls()
+
+        # Per-host templates / unlink_templates reject falsy non-lists, scalars, and invalid entries
+        for field in ("templates", "unlink_templates"):
+            for bad in ("", {}, False, 0, "Template App HTTPS Service"):
+                self.state.calls.clear()
+                spec = [{"label": "web1-bio", "host": SECRET_HOST, field: bad}]
+                rc, out, _ = self._run(service_checks=spec)
+                self.assertNotEqual(rc, 0)
+                self.assertIn(f"{field} must be a list", out.get("error", ""))
+                self._assert_read_only_calls()
+
+            for bad_entry in ([""], ["   "], [123]):
+                self.state.calls.clear()
+                spec = [{"label": "web1-bio", "host": SECRET_HOST, field: bad_entry}]
+                rc, out, _ = self._run(service_checks=spec)
+                self.assertNotEqual(rc, 0)
+                self.assertIn("invalid", out.get("error", ""))
+                self._assert_read_only_calls()
 
 
 if __name__ == "__main__":
