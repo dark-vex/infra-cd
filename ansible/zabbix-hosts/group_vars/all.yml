@@ -148,3 +148,13 @@ zabbix_hosts_proxy_psk_key: "{{ lookup('env', 'ZBX_PROXY_PSK_KEY') }}"
 # carry technical host FQDNs and web scenario URLs.
 zabbix_hosts_files_dir: "{{ playbook_dir }}/files"
 zabbix_hosts_service_checks: []
+
+# --- Agent hostname identity trigger (CODE-124) -----------------------------------------
+# Reconciles a per-host trigger comparing agent.hostname against the host's technical name
+# (Zabbix 7.0 does not expand {HOST.HOST} inside trigger expression constants or
+# preprocessing). Runs on every routine apply at priority High (4) for every ordinary host
+# (flags=0) carrying an enabled agent.hostname item; hosts without that item (e.g.
+# SNMP-only) are skipped. Disabling the trigger in the UI is reverted on the next apply
+# unless the host carries tag `zabbix-identity-trigger: skip`.
+zabbix_hosts_identity_trigger_enable: true
+zabbix_hosts_identity_trigger_priority: 4

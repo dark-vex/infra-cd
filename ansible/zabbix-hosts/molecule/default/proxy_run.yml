@@ -27,6 +27,7 @@
             zabbix_hosts_new_psk: false
             zabbix_hosts_renames: {}
             zabbix_hosts_templates: [Linux by Zabbix agent]
+            zabbix_hosts_files_dir: "{{ playbook_dir }}/../../files"
     - name: "Not reached when a refusal is expected ({{ run.name }})"
       ansible.builtin.fail:
         msg: "{{ run.name }}: the role did not refuse"
