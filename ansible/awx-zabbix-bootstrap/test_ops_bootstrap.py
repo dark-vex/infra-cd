@@ -663,8 +663,9 @@ class OpsBootstrapTests(unittest.TestCase):
         for suffix in ("check", "apply"):
             pvemon_tpl = self.state.find_by_name("job_templates", f"pve-monitoring-{suffix}")
             self.assertIsNotNone(pvemon_tpl)
-            self.assertFalse(pvemon_tpl["ask_limit_on_launch"])
-            self.assertEqual(pvemon_tpl["limit"], "")
+            # Two monitoring hosts (LUG and BGY): a launch needs an explicit limit.
+            self.assertTrue(pvemon_tpl["ask_limit_on_launch"])
+            self.assertEqual(pvemon_tpl["limit"], "__limit_required__")
             self.assertTrue(pvemon_tpl["become_enabled"])
             self.assertEqual(set(pvemon_tpl["_credentials"]), sogo_expected_creds)
             rid = pvemon_tpl["summary_fields"]["object_roles"]["execute_role"]["id"]

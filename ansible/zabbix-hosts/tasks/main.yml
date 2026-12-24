@@ -274,3 +274,7 @@
 - name: Reconcile declarative Zabbix service checks (templates, items, web scenarios, triggers)
   ansible.builtin.include_tasks: service_checks.yml
   when: (zabbix_hosts_service_checks | default([])) | length > 0
+
+- name: Reconcile Zabbix agent.hostname identity triggers (CODE-124)
+  ansible.builtin.include_tasks: identity_triggers.yml
+  when: zabbix_hosts_identity_trigger_enable | bool

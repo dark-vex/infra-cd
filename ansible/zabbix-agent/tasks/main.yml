@@ -3,14 +3,27 @@
 # created in Zabbix. Hostname is inventory_hostname, which is the NetBox name and
 # therefore the technical name Zabbix has for the host. A host that already has an
 # agent is left alone (zabbix_agent_skip_if_installed).
-- name: Refuse to run without the Zabbix server address
+- name: Refuse a malformed zabbix_agent_server_by_subnet type
   ansible.builtin.assert:
     that:
-      - zabbix_agent_server is defined
-      - zabbix_agent_server | length > 0
+      - zabbix_agent_server_by_subnet is not defined
+        or (zabbix_agent_server_by_subnet is sequence
+            and zabbix_agent_server_by_subnet is not string
+            and zabbix_agent_server_by_subnet is not mapping)
     fail_msg: >-
-      zabbix_agent_server is not set. Put it in group_vars/all.sops.yaml (see the
-      .example next to it) and make sure SOPS_AGE_KEY_FILE is exported.
+      zabbix_agent_server_by_subnet must be a list of {cidr, servers} mappings (not null,
+      string, boolean, number, or mapping); nothing was changed on {{ inventory_hostname }}.
+    quiet: true
+
+- name: Refuse to run without the Zabbix server address
+  ansible.builtin.assert:
+    that: >-
+      (zabbix_agent_server is defined and zabbix_agent_server | length > 0)
+      or (zabbix_agent_server_by_subnet is defined and zabbix_agent_server_by_subnet | length > 0)
+    fail_msg: >-
+      Neither zabbix_agent_server nor zabbix_agent_server_by_subnet is set. Put it in
+      group_vars/all.sops.yaml (see the .example next to it) and make sure
+      SOPS_AGE_KEY_FILE is exported.
 
 - name: Refuse an unsupported operating system
   ansible.builtin.assert:
@@ -89,6 +102,225 @@
 - name: Skip the host that has an agent of its own
   ansible.builtin.meta: end_host
   when: zabbix_agent_foreign and zabbix_agent_skip_if_installed
+
+# Resolve effective Server= (CODE-175). Fail closed on null/non-list types; when
+# zabbix_agent_server_by_subnet is non-empty, validate every entry (CIDRs incl. /32 and
+# /128, refusing /0 and host bits; server tokens must be canonical non-wildcard IPs,
+# non-/0 canonical CIDRs, or strict DNS hostnames) and require the host's canonical
+# primary IP to match EXACTLY one entry (no silent fallback on invalid explicit vars).
+- name: Check whether per-subnet Server= mapping is configured
+  ansible.builtin.set_fact:
+    zabbix_agent_use_subnet_servers: >-
+      {{ zabbix_agent_server_by_subnet is defined
+         and (zabbix_agent_server_by_subnet | length > 0) }}
+
+- name: Refuse a malformed zabbix_agent_server_by_subnet configuration
+  ansible.builtin.assert:
+    that:
+      - zabbix_agent_server_by_subnet | reject('mapping') | list | length == 0
+    fail_msg: >-
+      zabbix_agent_server_by_subnet must be a list of {cidr, servers} mappings; nothing
+      was changed on {{ inventory_hostname }}.
+    quiet: true
+  when: zabbix_agent_use_subnet_servers | bool
+
+- name: Validate every zabbix_agent_server_by_subnet entry (value-free)
+  ansible.builtin.set_fact:
+    zabbix_agent_subnet_bad_count: >-
+      {% set ns = namespace(bad=0) -%}
+      {% for entry in zabbix_agent_server_by_subnet -%}
+      {% set cidr = entry.get('cidr') -%}
+      {% set servers = entry.get('servers') -%}
+      {% set cidr_ok = (cidr is string)
+         and ('/' in cidr)
+         and (cidr is match('^[0-9a-fA-F:./]+\Z'))
+         and (not (cidr is search('/0+\Z')))
+         and ((cidr | ansible.utils.ipaddr('network/prefix')) == cidr) -%}
+      {% set srv_list = [servers] if servers is string
+         else (servers if (servers is sequence and servers is not mapping) else []) -%}
+      {% set srv_type_ok = (servers is string and servers | trim | length > 0)
+         or (servers is sequence
+             and servers is not string
+             and servers is not mapping
+             and servers | length > 0
+             and servers | reject('string') | list | length == 0) -%}
+      {% set srv_ns = namespace(ok=srv_type_ok) -%}
+      {% if srv_type_ok -%}
+      {% for tok in srv_list -%}
+      {% set is_ip = (tok == tok | trim)
+         and (tok is match('^[0-9a-fA-F:.]+\Z'))
+         and ((tok | ansible.utils.ipaddr('address')) == tok)
+         and (tok not in ['0.0.0.0', '::']) -%}
+      {% set is_cidr = (tok == tok | trim)
+         and ('/' in tok)
+         and (tok is match('^[0-9a-fA-F:./]+\Z'))
+         and (not (tok is search('/0+\Z')))
+         and ((tok | ansible.utils.ipaddr('network/prefix')) == tok) -%}
+      {% set is_dns = (tok == tok | trim)
+         and (tok | length <= 253)
+         and (tok is match('^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\Z'))
+         and (not (tok is match('^[0-9.]+\Z'))) -%}
+      {% if not (is_ip or is_cidr or is_dns) -%}{% set srv_ns.ok = false -%}{% endif -%}
+      {% endfor -%}
+      {% endif -%}
+      {% if not (cidr_ok and srv_ns.ok) -%}{% set ns.bad = ns.bad + 1 -%}{% endif -%}
+      {% endfor -%}
+      {{ ns.bad }}
+  no_log: true
+  when: zabbix_agent_use_subnet_servers | bool
+
+- name: Refuse invalid zabbix_agent_server_by_subnet entries
+  ansible.builtin.assert:
+    that: (zabbix_agent_subnet_bad_count | int) == 0
+    fail_msg: >-
+      Invalid entry in zabbix_agent_server_by_subnet: cidr must be a canonical non-/0
+      network CIDR (zero host bits; /32 and /128 allowed) and servers must be a non-empty
+      string or list containing only canonical non-wildcard IPs, non-/0 canonical CIDRs,
+      or strict DNS hostnames; nothing was changed on {{ inventory_hostname }}.
+    quiet: true
+  when: zabbix_agent_use_subnet_servers | bool
+
+# Precedence: zabbix_agent_primary_ip (if defined) -> ansible_host (if defined) ->
+# default_ipv4.address (only when neither is defined). Invalid explicit values fail closed.
+- name: Select the host IP used to match zabbix_agent_server_by_subnet
+  ansible.builtin.set_fact:
+    zabbix_agent_subnet_match_ip: >-
+      {{ zabbix_agent_primary_ip
+         if zabbix_agent_primary_ip is defined
+         else (ansible_host
+               if ansible_host is defined
+               else (ansible_facts['default_ipv4']['address'] | default(''))) }}
+  no_log: true
+  when: zabbix_agent_use_subnet_servers | bool
+
+- name: Refuse a host with no canonical IP to match zabbix_agent_server_by_subnet
+  ansible.builtin.assert:
+    that:
+      - zabbix_agent_subnet_match_ip is string
+      - zabbix_agent_subnet_match_ip | length > 0
+      - zabbix_agent_subnet_match_ip is match('^[0-9a-fA-F:.]+\Z')
+      - (zabbix_agent_subnet_match_ip | ansible.utils.ipaddr('address')) == zabbix_agent_subnet_match_ip
+      - zabbix_agent_subnet_match_ip not in ['0.0.0.0', '::']
+    fail_msg: >-
+      {{ inventory_hostname }} has no canonical non-wildcard IPv4/IPv6 address
+      (zabbix_agent_primary_ip, ansible_host, or default_ipv4.address) to match
+      zabbix_agent_server_by_subnet; nothing was changed.
+    quiet: true
+  when: zabbix_agent_use_subnet_servers | bool
+
+- name: Match the host IP against zabbix_agent_server_by_subnet
+  ansible.builtin.set_fact:
+    zabbix_agent_subnet_matches: >-
+      {% set hits = [] -%}
+      {% for entry in zabbix_agent_server_by_subnet -%}
+      {% if zabbix_agent_subnet_match_ip | ansible.utils.ipaddr(entry.cidr) -%}
+      {% set _ = hits.append(entry) -%}
+      {% endif -%}
+      {% endfor -%}
+      {{ hits }}
+  no_log: true
+  when: zabbix_agent_use_subnet_servers | bool
+
+- name: Refuse zero or overlapping zabbix_agent_server_by_subnet matches
+  ansible.builtin.assert:
+    that: zabbix_agent_subnet_matches | length == 1
+    fail_msg: >-
+      {{ inventory_hostname }} matched {{ zabbix_agent_subnet_matches | length }} entries
+      in zabbix_agent_server_by_subnet (expected exactly 1); nothing was changed.
+    quiet: true
+  when: zabbix_agent_use_subnet_servers | bool
+
+- name: Set effective Zabbix Server list from the matched subnet
+  ansible.builtin.set_fact:
+    zabbix_agent_effective_server: "{{ (zabbix_agent_subnet_matches | first).servers }}"
+  no_log: true
+  when: zabbix_agent_use_subnet_servers | bool
+
+- name: Use zabbix_agent_server when no per-subnet mapping is configured
+  ansible.builtin.set_fact:
+    zabbix_agent_effective_server: "{{ zabbix_agent_server }}"
+  no_log: true
+  when: not (zabbix_agent_use_subnet_servers | bool)
+
+# Resolve and validate ListenIP (CODE-175). Fail closed on null/non-string types so a
+# bad value can never silently expose all interfaces. Empty string binds all interfaces;
+# "ansible_host" binds strictly to zabbix_agent_primary_ip (if defined) else ansible_host;
+# explicit CSV lists canonical IPs. Every bound IP must exist on the host (or be loopback).
+- name: Refuse a non-string zabbix_agent_listen_ip
+  ansible.builtin.assert:
+    that:
+      - zabbix_agent_listen_ip is not defined or zabbix_agent_listen_ip is string
+    fail_msg: >-
+      zabbix_agent_listen_ip on {{ inventory_hostname }} must be a string (empty,
+      "ansible_host", or comma-separated canonical IPs), not null/bool/number/list;
+      nothing was changed.
+    quiet: true
+
+- name: Normalize zabbix_agent_listen_ip input
+  ansible.builtin.set_fact:
+    zabbix_agent_listen_ip_raw: "{{ (zabbix_agent_listen_ip | default('')) | trim }}"
+
+- name: Refuse ansible_host ListenIP when primary IP is missing or not a canonical IP
+  ansible.builtin.assert:
+    that:
+      - zabbix_agent_candidate_ip is string
+      - zabbix_agent_candidate_ip is match('^[0-9a-fA-F:.]+\Z')
+      - (zabbix_agent_candidate_ip | ansible.utils.ipaddr('address')) == zabbix_agent_candidate_ip
+      - zabbix_agent_candidate_ip not in ['0.0.0.0', '::']
+    fail_msg: >-
+      zabbix_agent_listen_ip is "ansible_host", but the primary IP (zabbix_agent_primary_ip
+      or ansible_host) on {{ inventory_hostname }} is missing, a wildcard, or not a
+      canonical IP address; nothing was changed.
+    quiet: true
+  vars:
+    zabbix_agent_candidate_ip: "{{ zabbix_agent_primary_ip if zabbix_agent_primary_ip is defined else (ansible_host | default('')) }}"
+  when: zabbix_agent_listen_ip_raw == 'ansible_host'
+
+- name: Build candidate ListenIP list
+  ansible.builtin.set_fact:
+    zabbix_agent_listen_ip_list: >-
+      {{ [] if zabbix_agent_listen_ip_raw | length == 0
+         else ([zabbix_agent_candidate_ip] if zabbix_agent_listen_ip_raw == 'ansible_host'
+               else (zabbix_agent_listen_ip_raw.split(',') | map('trim') | list)) }}
+  vars:
+    zabbix_agent_candidate_ip: "{{ zabbix_agent_primary_ip if zabbix_agent_primary_ip is defined else (ansible_host | default('')) }}"
+  no_log: true
+
+- name: Validate every candidate ListenIP entry
+  ansible.builtin.assert:
+    that:
+      - zabbix_agent_listen_ip_list | length > 0
+      - zabbix_agent_listen_ip_list | unique | length == zabbix_agent_listen_ip_list | length
+      - zabbix_agent_listen_ip_list | reject('match', '^[0-9a-fA-F:.]+\Z') | list | length == 0
+      - >-
+        zabbix_agent_listen_ip_list
+        | map('ansible.utils.ipaddr', 'address')
+        | list == zabbix_agent_listen_ip_list
+      - zabbix_agent_listen_ip_list | intersect(['0.0.0.0', '::']) | length == 0
+    fail_msg: >-
+      zabbix_agent_listen_ip on {{ inventory_hostname }} must be empty, "ansible_host",
+      or a duplicate-free comma-separated list of canonical non-wildcard IP addresses;
+      nothing was changed.
+    quiet: true
+  when: zabbix_agent_listen_ip_list | length > 0
+
+- name: Refuse ListenIP addresses not assigned to this host
+  ansible.builtin.assert:
+    that: (zabbix_agent_listen_ip_list | difference(zabbix_agent_local_ips) | length) == 0
+    fail_msg: >-
+      zabbix_agent_listen_ip on {{ inventory_hostname }} contains an address not present
+      on any local interface (possible stale NetBox IP or typo); nothing was changed.
+    quiet: true
+  vars:
+    zabbix_agent_local_ips: >-
+      {{ (ansible_facts['all_ipv4_addresses'] | default([]))
+         + (ansible_facts['all_ipv6_addresses'] | default([]))
+         + ['127.0.0.1', '::1'] }}
+  when: zabbix_agent_listen_ip_list | length > 0
+
+- name: Set effective ListenIP string
+  ansible.builtin.set_fact:
+    zabbix_agent_effective_listen_ip: "{{ zabbix_agent_listen_ip_list | join(',') }}"
 
 # TLS-PSK (CODE-124). Placed after the foreign-agent end_host so a host this role does not
 # own is never validated, guarded or given a key. The mode is checked in every run (a
