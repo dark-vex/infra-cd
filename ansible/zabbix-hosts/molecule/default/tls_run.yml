@@ -30,6 +30,7 @@
             zabbix_hosts_tls_cache_wait_seconds: 0
             zabbix_hosts_tls_derivation_file: "{{ playbook_dir }}/../../../zabbix-agent/vars/tls_derivation.yml"
             zabbix_hosts_templates: [Linux by Zabbix agent]
+            zabbix_hosts_files_dir: "{{ playbook_dir }}/../../files"
     - name: "Not reached when a refusal is expected ({{ run.name }})"
       ansible.builtin.fail:
         msg: "{{ run.name }}: the role did not refuse"
