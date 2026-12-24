@@ -35,8 +35,8 @@ module "gozzi_mon_lug_lxc" {
   password     = data.onepassword_item.lxc_access.password
   unprivileged = true
 
-  started       = false
-  start_on_boot = false
+  started       = true
+  start_on_boot = true
 
   manage_user_account = true
 
