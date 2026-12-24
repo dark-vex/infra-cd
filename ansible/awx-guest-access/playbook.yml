@@ -11,6 +11,10 @@
 # The trailing comma makes -i an inline host list, so no inventory file (and no
 # hostname in the repo) is needed. The DMZ hosts that need a different address
 # are reached the same way, by giving that address as the host.
+# ALWAYS add --limit '<the same host>' too, and read the PLAY RECAP of the --check run
+# before the real one: an inventory source from your environment or a wrapper (a NetBox
+# dynamic inventory, for example) can be merged with the inline list, so the run would
+# also rewrite from= on every host that source lists (a check run once listed 19).
 #
 # Two decisions are mandatory on every run (the role refuses without them):
 #   -e '{"awx_access_from": ["<address-or-cidr>"]}'  where the guests see AWX connect
