@@ -4,12 +4,12 @@
 Runs real `ansible-playbook` using the `awx.awx` collection against a stateful
 in-memory HTTP stub of the AWX REST API v2 on 127.0.0.1:0. Proves:
   1. Creation of credential type (with literal Jinja-escaped injectors),
-     credentials, 13 inventories, 13 SCM inventory sources (no SOPS cred or EE),
-     26 job templates (with __limit_required__ sentinels on limit-prompting
+     credentials, 14 inventories, 14 SCM inventory sources (no SOPS cred or EE),
+     28 job templates (with __limit_required__ sentinels on limit-prompting
      templates), and Infrastructure operators team grants (20 templates only).
   2. Active revocation of pre-existing operator team Execute grants on
      admin-only templates (k3s-embedded-registry-*, teleport-server-*,
-     pve-host-netmon-*), plus
+     pve-host-netmon-*, pve-monitoring-*), plus
      live API verification of zero team and zero direct user Execute grants.
   3. Idempotency: a second run reports changed=0 and failed=0.
   4. Fail-closed preflight assertions (missing age key, typo in update_secrets).
@@ -600,16 +600,16 @@ class OpsBootstrapTests(unittest.TestCase):
         self.assertIsNotNone(self.state.find_by_name("credentials", "infra-cd-op-connect"))
         self.assertIsNotNone(self.state.find_by_name("credentials", "infra-cd-sops-ops"))
 
-        # 13 inventories + 13 SCM inventory sources with no SOPS cred or EE.
-        self.assertEqual(len(self.state.resources["inventories"]), 13)
-        self.assertEqual(len(self.state.resources["inventory_sources"]), 13)
+        # 14 inventories + 14 SCM inventory sources with no SOPS cred or EE.
+        self.assertEqual(len(self.state.resources["inventories"]), 14)
+        self.assertEqual(len(self.state.resources["inventory_sources"]), 14)
         for src in self.state.resources["inventory_sources"].values():
             self.assertEqual(src["name"], "repo")
             self.assertIsNone(src.get("credential"))
             self.assertIsNone(src.get("execution_environment"))
 
-        # 26 job templates with __limit_required__ on limit-prompting ones.
-        self.assertEqual(len(self.state.resources["job_templates"]), 26)
+        # 28 job templates with __limit_required__ on limit-prompting ones.
+        self.assertEqual(len(self.state.resources["job_templates"]), 28)
         ops_team = self.state.find_by_name("teams", "Infrastructure operators")
         self.assertIsNotNone(ops_team)
 
@@ -637,6 +637,16 @@ class OpsBootstrapTests(unittest.TestCase):
             rid = netmon_tpl["summary_fields"]["object_roles"]["execute_role"]["id"]
             self.assertEqual(self.state.role_teams[rid], set())
             self.assertEqual(self.state.role_users[rid], set())
+        for suffix in ("check", "apply"):
+            pvemon_tpl = self.state.find_by_name("job_templates", f"pve-monitoring-{suffix}")
+            self.assertIsNotNone(pvemon_tpl)
+            self.assertFalse(pvemon_tpl["ask_limit_on_launch"])
+            self.assertEqual(pvemon_tpl["limit"], "")
+            self.assertTrue(pvemon_tpl["become_enabled"])
+            self.assertEqual(set(pvemon_tpl["_credentials"]), sogo_expected_creds)
+            rid = pvemon_tpl["summary_fields"]["object_roles"]["execute_role"]["id"]
+            self.assertEqual(self.state.role_teams[rid], set())
+            self.assertEqual(self.state.role_users[rid], set())
         zabbix_proxy_expected_creds = {
             self.state.find_by_name("credentials", name)["id"]
             for name in ("infra-cd-sops-ops", "awx-guest-ssh", "infra-cd-op-connect")
@@ -651,6 +661,7 @@ class OpsBootstrapTests(unittest.TestCase):
             rid = zp_tpl["summary_fields"]["object_roles"]["execute_role"]["id"]
             self.assertIn(ops_team["id"], self.state.role_teams[rid])
 
+        operator_exec_count = 0
         for pb in self.playbooks:
             for suffix in ("check", "apply"):
                 tpl_name = f"{pb['name']}-{suffix}"
@@ -666,10 +677,13 @@ class OpsBootstrapTests(unittest.TestCase):
                 rid = tpl["summary_fields"]["object_roles"]["execute_role"]["id"]
                 if pb["operators_execute"]:
                     self.assertIn(ops_team["id"], self.state.role_teams[rid], tpl_name)
+                    operator_exec_count += 1
                 else:
                     # Admin-only: zero team and zero user Execute grants.
                     self.assertEqual(self.state.role_teams[rid], set(), tpl_name)
                     self.assertEqual(self.state.role_users[rid], set(), tpl_name)
+
+        self.assertEqual(operator_exec_count, 20)
 
         # Second run must be idempotent (changed=0, failed=0).
         run2 = self._run_tasks(base_vars)

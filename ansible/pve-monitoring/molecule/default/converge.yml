@@ -1,6 +1,7 @@
 ---
-# Molecule converge: runs the pve-monitoring tasks against the test container.
-# Stub secrets are set inline — never use real values here.
+# Test-only Molecule converge: runs the pve-monitoring tasks against the test
+# container. Never invokes the 1Password Connect lookup — stub values are
+# synthetic and match the names playbook.yml populates at runtime.
 - name: Converge
   hosts: all
   become: true
@@ -9,18 +10,23 @@
   vars:
     # Template base dir — resolves to ansible/pve-monitoring/templates/ from molecule/default/
     pve_templates_dir: "{{ playbook_dir }}/../../templates"
-    # Stub values — templates render but no real PVE/Grafana is contacted
-    pve_token_secret: "test-token-value"
-    grafana_api_key: "test-grafana-key"
-    grafana_metrics_username: "123456"
-    grafana_prometheus_url: "https://prometheus-prod-01.grafana.net/api/prom/push"
+    # Test-only synthetic values (never real credentials or hostnames)
+    pve_token_secret: "test-stub-pve-token-value"
+    grafana_api_key: "test-stub-grafana-key"
+    grafana_metrics_username: "test-metrics-user"
+    grafana_prometheus_url: "https://metrics.example.invalid/api/prom/push"
 
   vars_files:
     - ../../group_vars/monitoring.yml
 
   tasks:
+    - name: Self-match expected hostname for Molecule
+      ansible.builtin.set_fact:
+        pve_monitoring_expected_hostname: "{{ ansible_facts['hostname'] }}"
+
     - name: Run monitoring tasks
       ansible.builtin.import_tasks: ../../tasks/main.yml
 
   handlers:
-    - import_tasks: ../../handlers/main.yml
+    - name: Import handlers
+      ansible.builtin.import_tasks: ../../handlers/main.yml

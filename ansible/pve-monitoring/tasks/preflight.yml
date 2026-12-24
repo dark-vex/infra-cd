@@ -1,0 +1,226 @@
+---
+# Fail loud, before installing anything, if the target OS/hostname, inventory
+# inputs, or 1Password-sourced credentials are missing or malformed. Never
+# prints secret values.
+#
+# URL validation scope: grafana_prometheus_url checks a DNS name with optional
+# port 1-65535 and a required path starting with '/'. Empty/leading/trailing dot
+# labels, malformed percent-escapes, trailing single quotes, and bracketed IPv6
+# literals are rejected. This is not full RFC 3986 validation.
+
+- name: Run host OS and mandatory expected-hostname checks
+  ansible.builtin.import_tasks: preflight_host.yml
+
+- name: Assert pve_targets is a non-empty list of valid target strings
+  ansible.builtin.assert:
+    that:
+      - pve_targets is defined
+      - pve_targets is sequence
+      - pve_targets is not string
+      - pve_targets is not mapping
+      - (pve_targets | length) > 0
+      - (pve_targets | reject('string') | list | length) == 0
+      - (pve_targets | select('equalto', '') | list | length) == 0
+      - >-
+        (pve_targets | map('trim') | list) == pve_targets
+      - >-
+        (pve_targets | map('split') | map('length') | reject('equalto', 1) | list | length) == 0
+      - >-
+        pve_mon_dquote not in (pve_targets | join(''))
+      - >-
+        pve_mon_backslash not in (pve_targets | join(''))
+      - >-
+        (pve_targets | select('match', "^'") | list | length) == 0
+      - >-
+        (pve_targets | select('search', "'$") | list | length) == 0
+    fail_msg: >-
+      pve_targets must be a non-empty list of non-empty unquoted target strings
+      with no whitespace, newlines, double quotes, or backslashes.
+    quiet: true
+  vars:
+    pve_mon_backslash: '\'
+    pve_mon_dquote: '"'
+
+- name: Assert pve_token_id is valid
+  ansible.builtin.assert:
+    that:
+      - pve_token_id is defined
+      - pve_token_id is string
+      - (pve_token_id | length) > 0
+      - (pve_token_id | trim) == pve_token_id
+      - (pve_token_id.split() | length) == 1
+      - pve_mon_dquote not in pve_token_id
+      - pve_mon_backslash not in pve_token_id
+      - not (pve_token_id.startswith(pve_mon_squote) or pve_token_id.endswith(pve_mon_squote))
+    fail_msg: >-
+      pve_token_id is missing, empty, or malformed (must be a non-empty unquoted
+      string with no whitespace, newlines, double quotes, or backslashes).
+    quiet: true
+  vars:
+    pve_mon_backslash: '\'
+    pve_mon_dquote: '"'
+    pve_mon_squote: "'"
+
+- name: Assert pve_node_label is valid
+  ansible.builtin.assert:
+    that:
+      - pve_node_label is defined
+      - pve_node_label is string
+      - (pve_node_label | length) > 0
+      - (pve_node_label | trim) == pve_node_label
+      - (pve_node_label.split() | length) == 1
+      - pve_mon_dquote not in pve_node_label
+      - pve_mon_backslash not in pve_node_label
+      - not (pve_node_label.startswith(pve_mon_squote) or pve_node_label.endswith(pve_mon_squote))
+    fail_msg: >-
+      pve_node_label is missing, empty, or malformed (must be a non-empty unquoted
+      string with no whitespace, newlines, double quotes, or backslashes).
+    quiet: true
+  vars:
+    pve_mon_backslash: '\'
+    pve_mon_dquote: '"'
+    pve_mon_squote: "'"
+
+- name: Evaluate monitoring credentials and remote_write variable validity without logging values
+  ansible.builtin.set_fact:
+    pve_mon_url_ok: >-
+      {%- set _url_basic = (grafana_prometheus_url is defined)
+          and (grafana_prometheus_url is string)
+          and ((grafana_prometheus_url | length) > 0)
+          and ((grafana_prometheus_url | trim) == grafana_prometheus_url)
+          and ((grafana_prometheus_url.split() | length) == 1)
+          and (pve_mon_dquote not in grafana_prometheus_url)
+          and (pve_mon_backslash not in grafana_prometheus_url)
+          and (not grafana_prometheus_url.endswith(pve_mon_squote))
+          and (not (grafana_prometheus_url is search('%(?![0-9A-Fa-f]{2})')))
+          and (grafana_prometheus_url is match('^https://[^/?#:@\[\]]+(?::[0-9]{1,5})?/.*\Z')) -%}
+      {%- set _auth = grafana_prometheus_url[8:].split('/')[0] if _url_basic else '' -%}
+      {%- set _host = _auth.split(':')[0] if _url_basic else '' -%}
+      {%- set _host_dots_ok = (not _host.startswith('.'))
+          and (not _host.endswith('.'))
+          and ('..' not in _host) -%}
+      {%- set _port_ok = (':' not in _auth) or (1 <= (_auth.split(':')[1] | int) <= 65535) -%}
+      {{ _url_basic
+         and _host_dots_ok
+         and _port_ok
+         and ((grafana_prometheus_url | ansible.builtin.urlsplit('scheme')) == 'https')
+         and (((grafana_prometheus_url | ansible.builtin.urlsplit('hostname')) | default('', true) | length) > 0) }}
+    pve_mon_user_quoted: >-
+      {{ (grafana_metrics_username is defined)
+         and (grafana_metrics_username is string)
+         and (((grafana_metrics_username | trim)[:1] in [pve_mon_dquote, pve_mon_squote])
+              or ((grafana_metrics_username | trim)[-1:] in [pve_mon_dquote, pve_mon_squote])) }}
+    pve_mon_user_ok: >-
+      {{ (grafana_metrics_username is defined)
+         and (grafana_metrics_username is string)
+         and ((grafana_metrics_username | length) > 0)
+         and ((grafana_metrics_username | trim) == grafana_metrics_username)
+         and ((grafana_metrics_username.split() | length) == 1)
+         and (pve_mon_dquote not in grafana_metrics_username)
+         and (pve_mon_backslash not in grafana_metrics_username)
+         and not (grafana_metrics_username.startswith(pve_mon_squote)
+                  or grafana_metrics_username.endswith(pve_mon_squote)) }}
+    pve_mon_key_quoted: >-
+      {{ (grafana_api_key is defined)
+         and (grafana_api_key is string)
+         and (((grafana_api_key | trim)[:1] in [pve_mon_dquote, pve_mon_squote])
+              or ((grafana_api_key | trim)[-1:] in [pve_mon_dquote, pve_mon_squote])) }}
+    pve_mon_key_ok: >-
+      {{ (grafana_api_key is defined)
+         and (grafana_api_key is string)
+         and ((grafana_api_key | length) > 0)
+         and ((grafana_api_key | trim) == grafana_api_key)
+         and ((grafana_api_key.split() | length) == 1)
+         and (pve_mon_dquote not in grafana_api_key)
+         and (pve_mon_backslash not in grafana_api_key)
+         and not (grafana_api_key.startswith(pve_mon_squote)
+                  or grafana_api_key.endswith(pve_mon_squote)) }}
+    pve_mon_token_quoted: >-
+      {{ (pve_token_secret is defined)
+         and (pve_token_secret is string)
+         and (((pve_token_secret | trim)[:1] in [pve_mon_dquote, pve_mon_squote])
+              or ((pve_token_secret | trim)[-1:] in [pve_mon_dquote, pve_mon_squote])) }}
+    pve_mon_token_ok: >-
+      {{ (pve_token_secret is defined)
+         and (pve_token_secret is string)
+         and ((pve_token_secret | length) > 0)
+         and ((pve_token_secret | trim) == pve_token_secret)
+         and ((pve_token_secret.split() | length) == 1)
+         and (pve_mon_dquote not in pve_token_secret)
+         and (pve_mon_backslash not in pve_token_secret)
+         and not (pve_token_secret.startswith(pve_mon_squote)
+                  or pve_token_secret.endswith(pve_mon_squote)) }}
+  vars:
+    pve_mon_backslash: '\'
+    pve_mon_dquote: '"'
+    pve_mon_squote: "'"
+  no_log: true
+  diff: false
+
+- name: Assert pve_token_secret is valid
+  ansible.builtin.assert:
+    that:
+      - pve_mon_token_ok | bool
+    fail_msg: >-
+      pve_token_secret is missing, empty, or malformed{{
+        ' (value is wrapped in quotes; store it plain without surrounding quotes in the dedicated item).'
+        if (pve_mon_token_quoted | bool) else '.' }}
+      Check 1Password item
+      '{{ pve_monitoring_pve_token_1password_item | default("PVE_Monitoring_API_Token") }}'
+      (vault '{{ pve_monitoring_1password_vault | default("k8s_secrets") }}'), field
+      '{{ pve_monitoring_pve_token_secret_field | default("password") }}'.
+      Likely causes: missing or empty field, Connect token or vault ACL denied,
+      or wrong format (must be plain unquoted with no whitespace, newlines,
+      double quotes, or backslashes).
+    quiet: true
+
+- name: Assert grafana_prometheus_url is valid
+  ansible.builtin.assert:
+    that:
+      - pve_mon_url_ok | bool
+    fail_msg: >-
+      grafana_prometheus_url is missing, empty, or malformed. Check 1Password item
+      '{{ pve_monitoring_grafana_1password_item | default("Grafana_Cloud_pve_monitoring") }}'
+      (vault '{{ pve_monitoring_1password_vault | default("k8s_secrets") }}'), field
+      '{{ pve_monitoring_grafana_prometheus_url_field | default("prometheus_url") }}'.
+      Likely causes: missing or empty field, Connect token or vault ACL denied,
+      or wrong format (must be an https://<dns-name>[:port]/<path> DNS endpoint
+      with a path starting with '/'; empty/leading/trailing dot labels,
+      malformed percent-escapes, trailing single quotes, and IPv6 literals are
+      unsupported; valid port 1-65535 if specified; no whitespace, newlines,
+      double quotes, or backslashes; not full RFC 3986 validation).
+    quiet: true
+
+- name: Assert grafana_metrics_username is valid
+  ansible.builtin.assert:
+    that:
+      - pve_mon_user_ok | bool
+    fail_msg: >-
+      grafana_metrics_username is missing, empty, or malformed{{
+        ' (value is wrapped in quotes; store it plain without surrounding quotes in the dedicated item).'
+        if (pve_mon_user_quoted | bool) else '.' }}
+      Check 1Password item
+      '{{ pve_monitoring_grafana_1password_item | default("Grafana_Cloud_pve_monitoring") }}'
+      (vault '{{ pve_monitoring_1password_vault | default("k8s_secrets") }}'), field
+      '{{ pve_monitoring_grafana_metrics_username_field | default("metrics-username") }}'.
+      Likely causes: missing or empty field, Connect token or vault ACL denied,
+      or wrong format (must be plain unquoted with no whitespace, newlines,
+      double quotes, or backslashes).
+    quiet: true
+
+- name: Assert grafana_api_key is valid
+  ansible.builtin.assert:
+    that:
+      - pve_mon_key_ok | bool
+    fail_msg: >-
+      grafana_api_key is missing, empty, or malformed{{
+        ' (value is wrapped in quotes; store it plain without surrounding quotes in the dedicated item).'
+        if (pve_mon_key_quoted | bool) else '.' }}
+      Check 1Password item
+      '{{ pve_monitoring_grafana_1password_item | default("Grafana_Cloud_pve_monitoring") }}'
+      (vault '{{ pve_monitoring_1password_vault | default("k8s_secrets") }}'), field
+      '{{ pve_monitoring_grafana_api_key_field | default("password") }}'.
+      Likely causes: missing or empty field, Connect token or vault ACL denied,
+      or wrong format (must be plain unquoted with no whitespace, newlines,
+      double quotes, or backslashes).
+    quiet: true

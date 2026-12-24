@@ -9,7 +9,10 @@ all:
         # BGY site currently has no pve-exporter monitoring; a replacement
         # host is a separate follow-up, not part of this decommission.
         mon-lug:
-          ansible_host: <mon-lug-ip>
+          # ansible_host AND pve_monitoring_expected_hostname MUST be defined
+          # in host_vars/mon-lug.sops.yaml (SOPS-encrypted — see ansible/CLAUDE.md).
+          # Play 1 refuses to connect if either is missing or if ansible_host
+          # equals the inventory alias.
           pve_targets:
             - gozzi-pve:8006
             - hpelvisor:8006
