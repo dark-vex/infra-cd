@@ -52,9 +52,11 @@
       - pve_mon_dquote not in pve_token_id
       - pve_mon_backslash not in pve_token_id
       - not (pve_token_id.startswith(pve_mon_squote) or pve_token_id.endswith(pve_mon_squote))
+      - pve_token_id is match('^[^@!]+@[^@!]+![^@!]+\Z')
     fail_msg: >-
       pve_token_id is missing, empty, or malformed (must be a non-empty unquoted
-      string with no whitespace, newlines, double quotes, or backslashes).
+      string with no whitespace, newlines, double quotes, or backslashes, in the
+      form user@realm!tokenname).
     quiet: true
   vars:
     pve_mon_backslash: '\'
