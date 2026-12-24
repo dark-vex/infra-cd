@@ -1,5 +1,8 @@
 ansible_host: ENC[AES256_GCM,data:/2oMkY7CeK7auA==,iv:r5UWEFpgLk/iHTsEetxVaUFDaGKlZMGA5ZwG6xyIIn4=,tag:rYxzxMu4tBy3dAgGS3EhcQ==,type:str]
 pve_monitoring_expected_hostname: ENC[AES256_GCM,data:emN15xPmEA==,iv:l06tD/5WqiNNhaPNjvvbm7pa/8JxBIq4vHZ3V/5Rdz4=,tag:V//vmgADAdmfHmLvpADYYA==,type:str]
+pve_targets:
+    - ENC[AES256_GCM,data:N6KG/5KT/cXWuMkRBXA=,iv:S0EEqxyCFZOWDsOx2dwg3lSgTF4IX+P0xnFvWIgUv+c=,tag:DgWW8l5nt8sBipVUKs6sNA==,type:str]
+    - ENC[AES256_GCM,data:mrSeVxaeA2LjpDlYVQc=,iv:KGzeC4OhaI5cMNoT8t8FHFEH39TMthEOMCMRFQcnUh0=,tag:wxrlTnXcMv9WHS9+A86LFQ==,type:str]
 sops:
     age:
         - enc: |
@@ -20,7 +23,7 @@ sops:
             XcE31JJZ7Pw/jYVF3kBAvhlMyTn5UzVgsanuq3/sXDEENEJbjdTscQ==
             -----END AGE ENCRYPTED FILE-----
           recipient: age1n06yuugkyqaet6g6hz7vjryktvd6e7jan92m5n73x7nvr3frty3ssz9pdy
-    lastmodified: "2026-12-24T17:24:59Z"
-    mac: ENC[AES256_GCM,data:cCa1mX8VyGSDbsNLvzxmCBUQh98dYYiSCwppYiWR+Dj522II6e1V9t1EjlPzjRz+FAa+3o3Zjq/CKmCyIC41vQc5cy+unABVCweVLwOht80lAn1vZpWABgMROOT194dwoxQ+BTvO5pbJeO5cAV9AkQ7HIURTB+g9uk1YFxV6KGI=,iv:btIqbmxxoqHvqpbNfXcNu/EGFgiBnerbFJOTe30CHtk=,tag:QM8JUdUFNZkV2DDjrDi88w==,type:str]
+    lastmodified: "2026-12-24T18:52:04Z"
+    mac: ENC[AES256_GCM,data:NAD8KsylHtnpqbWh6Qcb3omX9sfxKtAb3P2tLZkAbOF2j2/UOFVQv0a2AVmqag5TtX531OFrUSlQ/r0h2YWuJetXNAZAQFRiUjUSM4BUaycTZTXMgfby7JaQgFajZJEfLBiIG0DWt3YVM19XAvCJ1MHZuwjuQGxCV3s9B3dQ884=,iv:A4TSyA1FmgnRBRO34YfCvGL7LkAwbDhGLqremdyGbCk=,tag:X6zi8Vqujv2sy1trOpbbPQ==,type:str]
     unencrypted_suffix: _unencrypted
     version: 3.13.3
