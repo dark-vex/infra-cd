@@ -83,6 +83,18 @@
     pve_mon_dquote: '"'
     pve_mon_squote: "'"
 
+- name: Assert pve_drop_metrics is a list of plain metric names
+  ansible.builtin.assert:
+    that:
+      - (pve_drop_metrics | default([])) is sequence
+      - (pve_drop_metrics | default([])) is not string
+      - ((pve_drop_metrics | default([])) | select('string') | list | length) == ((pve_drop_metrics | default([])) | length)
+      - ((pve_drop_metrics | default([])) | reject('match', '^[a-zA-Z_:][a-zA-Z0-9_:]*\Z') | list | length) == 0
+    fail_msg: >-
+      pve_drop_metrics must be a list of plain Prometheus metric names (letters, digits,
+      underscore and colon only); use an empty list to send every metric.
+    quiet: true
+
 - name: Evaluate monitoring credentials and remote_write variable validity without logging values
   ansible.builtin.set_fact:
     pve_mon_url_ok: >-

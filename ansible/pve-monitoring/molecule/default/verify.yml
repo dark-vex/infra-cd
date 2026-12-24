@@ -147,6 +147,24 @@
         that: alloy_url_check.rc == 0
         fail_msg: "Expected grafana_prometheus_url not found in /etc/alloy/config.alloy"
 
+    - name: Check that the pve scrape goes through the drop relabel for the high-cardinality enums
+      ansible.builtin.shell:
+        cmd: |
+          set -o pipefail
+          grep -q 'prometheus.relabel "pve_drop"' /etc/alloy/config.alloy
+          grep -q 'regex         = "pve_ha_state|pve_lock_state"' /etc/alloy/config.alloy
+          grep -q 'action        = "drop"' /etc/alloy/config.alloy
+          sed -n '/prometheus.scrape "pve"/,/^}/p' /etc/alloy/config.alloy | grep -q 'forward_to      = \[prometheus.relabel.pve_drop.receiver\]'
+          ! sed -n '/prometheus.scrape "pve"/,/^}/p' /etc/alloy/config.alloy | grep -q 'prometheus.remote_write'
+        executable: /bin/bash
+      changed_when: false
+      register: alloy_drop_check
+
+    - name: Assert the drop relabel is wired between the scrape and remote_write
+      ansible.builtin.assert:
+        that: alloy_drop_check.rc == 0
+        fail_msg: The pve scrape must forward through prometheus.relabel pve_drop (pve_ha_state, pve_lock_state) and not directly to remote_write.
+
     - name: Validate the Alloy config syntax
       ansible.builtin.command:
         cmd: alloy fmt /etc/alloy/config.alloy
