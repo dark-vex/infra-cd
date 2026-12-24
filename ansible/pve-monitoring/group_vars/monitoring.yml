@@ -15,6 +15,15 @@ pve_exporter_config_dir: /etc/prometheus-pve-exporter
 alloy_version: "1.22.1"
 alloy_config_dir: /etc/alloy
 
+# Metric names dropped before remote write. The Grafana Cloud stack has a hard cap of
+# 15,000 active series (max_active_series_per_user) and was at it when BGY went live,
+# which made the stack reject new series (partial BGY data). These two are enum gauges
+# with one series per guest per possible state (about 1,050 series at LUG alone), and no
+# dashboard, alert or rule uses them. Set to [] to send everything.
+pve_drop_metrics:
+  - pve_ha_state
+  - pve_lock_state
+
 # 1Password Connect item coordinates (fetched in playbook.yml only, never in
 # Molecule). Dedicated items in vault k8s_secrets (UUID 66qfxcmgwlhutunx6slav6fyve):
 #   - Grafana_Cloud_pve_monitoring: metrics-write-only Grafana Cloud token

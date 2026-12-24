@@ -37,8 +37,24 @@ prometheus.scrape "pve" {
     "node"    = ["1"],
   }
   scrape_interval = "60s"
-  forward_to      = [prometheus.remote_write.grafana_cloud.receiver]
+  forward_to      = [{% if pve_drop_metrics | default([]) | length > 0 %}prometheus.relabel.pve_drop.receiver{% else %}prometheus.remote_write.grafana_cloud.receiver{% endif %}]
 }
+{% if pve_drop_metrics | default([]) | length > 0 %}
+
+// ---------------------------------------------------------------------------
+// Drop high-cardinality state enums before remote write (Grafana Cloud series cap)
+// ---------------------------------------------------------------------------
+
+prometheus.relabel "pve_drop" {
+  forward_to = [prometheus.remote_write.grafana_cloud.receiver]
+
+  rule {
+    source_labels = ["__name__"]
+    regex         = "{{ pve_drop_metrics | default([]) | join('|') }}"
+    action        = "drop"
+  }
+}
+{% endif %}
 
 // ---------------------------------------------------------------------------
 // Remote write to Grafana Cloud
