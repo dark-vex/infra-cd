@@ -14,11 +14,13 @@ different for them. Everything that touches a private key is done by the owner o
 
    | Area | Rule | Files | Recipients now | Recipients at the end |
    |---|---|---|---|---|
-   | `ansible-conn` | `ansible/.*\.sops\.(yaml\|yml\|json)$` | 19 | the owner key `O` | the new owner key `N` |
+   | `ansible-conn` | `ansible/.*\.sops\.(yaml\|yml\|json)$` | 3 | the owner key `O` | the new owner key `N` |
    | `ansible-zabbix` | the folded `age: >-` rule for the Zabbix files | 6 | `O` and the AWX key `W` | `N` and the new AWX key `V` |
-   | `ansible-ops` | the per-role rule for the `host_vars` the AWX ops templates read (CODE-170; today `pve-host-netmon`) | 1 | `O` and the AWX ops key `P` | `N` and `P` |
+   | `ansible-ops` | the per-role rule for the `host_vars` the AWX ops templates read (CODE-170; ten roles, listed in the rule) | 20 | `O` and the AWX ops key `P` | `N` and `P` |
 
-   The 19 are connection data (`ansible_host`, users, service maps, an endpoint, one email list). The 6 hold
+   The 3 `ansible-conn` and the 20 `ansible-ops` files are connection data (`ansible_host`, users, service maps,
+   an endpoint, one email list); the ops ones are the files an AWX ops template must decrypt, so the AWX ops key `P`
+   is a recipient there (`P` is never rotated by this runbook: it is a "kept" key of the area). The 6 Zabbix files hold
    real secrets (the Zabbix Super Admin API token and the TLS-PSK master) and server addresses.
 3. **Four keys, two of them new.** `O` and `W` are the old ones; `N` is ONE new owner key for both areas;
    `V` is the new AWX key. One new owner key, not one per family: every consumer on the workstation, and the

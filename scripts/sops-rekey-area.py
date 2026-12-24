@@ -54,7 +54,7 @@ AREAS = {
     # The AWX ops rule (CODE-170): the owner key rotates like in the connection area, the dedicated
     # AWX ops key is a recipient that STAYS through both phases ("keep"): it is not rotated here.
     "ansible-ops": {
-        "rule": r"ansible/pve-host-netmon/host_vars/[A-Za-z0-9-]+\.sops\.yaml$",
+        "rule": r"ansible/(graylog|haproxy|k3s-embedded-registry|netbird-peer|pve-host-netmon|pve-monitoring|seaweedfs|sogo|teleport-client|teleport-server|zabbix-proxy)/host_vars/[A-Za-z0-9-]+\.sops\.yaml$",
         "old": ["ansible-old"],
         "new": ["ansible-new"],
         "keep": ["awx-ops"],
