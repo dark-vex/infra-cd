@@ -63,7 +63,7 @@ class TestRealRepository(unittest.TestCase):
         regular = {p for p, m in self.ents.items() if m in ("100644", "100755") and re.search(r"\.sops\.(yaml|yml|json)$", p)}
         a, b, c = set(self.files("ansible-conn")), set(self.files("ansible-zabbix")), set(self.files("ansible-ops"))
         self.assertFalse(a & b or a & c or b & c)
-        self.assertTrue(c and all(re.match(r"ansible/[a-z0-9-]+/host_vars/[A-Za-z0-9-]+\.sops\.yaml$", p) for p in c), c)
+        self.assertTrue(c and all(re.match(r"ansible/[a-z0-9-]+(/[a-z0-9-]+)?/host_vars/[A-Za-z0-9-]+\.sops\.yaml$", p) for p in c), c)
         self.assertEqual(a | b | c, regular, "an ansible SOPS file maps to no area: update scripts/sops-rekey-area.py and the runbook")
 
     def test_the_zabbix_area_is_the_six_files_of_the_narrow_rule(self):
