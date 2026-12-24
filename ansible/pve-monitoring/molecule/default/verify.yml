@@ -121,17 +121,141 @@
         that: alloy_config.stat.exists
         fail_msg: "/etc/alloy/config.alloy not found"
 
-    - name: Check Alloy config contains remote_write URL
+    - name: Check Alloy config contains remote_write URL stub
       ansible.builtin.command:
-        cmd: grep -q "prometheus-prod-01.grafana.net" /etc/alloy/config.alloy
+        cmd: grep -q "metrics.example.invalid" /etc/alloy/config.alloy
       changed_when: false
       failed_when: false
       register: alloy_url_check
 
-    - name: Assert remote_write URL is in Alloy config
+    - name: Assert remote_write URL stub is in Alloy config
       ansible.builtin.assert:
         that: alloy_url_check.rc == 0
         fail_msg: "Expected grafana_prometheus_url not found in /etc/alloy/config.alloy"
+
+    - name: Validate the Alloy config syntax
+      ansible.builtin.command:
+        cmd: alloy fmt /etc/alloy/config.alloy
+      changed_when: false
+
+    - name: Validate the Alloy config component schema and references
+      ansible.builtin.command:
+        cmd: alloy validate /etc/alloy/config.alloy
+      changed_when: false
+
+    - name: Verify parsed playbook.yml play ordering and exact 1Password lookup-to-fact mappings
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_playbook_python }}"
+          - -c
+          - |
+            import pathlib, re, sys, yaml
+
+            role_dir = pathlib.Path(sys.argv[1])
+            pb_text = (role_dir / "playbook.yml").read_text(encoding="utf-8")
+            assert "secrets.yml" not in pb_text, "secrets.yml must not appear in playbook.yml"
+            assert "regex_replace" not in pb_text, "regex_replace must not appear in playbook.yml"
+
+            plays = yaml.safe_load(pb_text)
+            assert isinstance(plays, list) and len(plays) == 2, f"expected 2 plays, got {len(plays)}"
+
+            p0, p1 = plays
+            assert p0.get("hosts") == "monitoring", p0
+            assert p0.get("connection") == "local", p0
+            assert p0.get("become") is False, p0
+            assert p0.get("gather_facts") is False, p0
+            assert p0.get("any_errors_fatal") is True, p0
+            assert len(p0["tasks"]) == 1
+            assert p0["tasks"][0].get("ansible.builtin.import_tasks") == "tasks/preflight_target.yml"
+
+            assert p1.get("hosts") == "monitoring", p1
+            assert p1.get("become") is True, p1
+            assert p1.get("gather_facts") is False, p1
+            assert p1.get("any_errors_fatal") is True, p1
+            pre = p1["pre_tasks"]
+            assert len(pre) == 4, f"expected 4 pre_tasks, got {len(pre)}"
+            assert "ansible.builtin.setup" in pre[0], pre[0]
+            assert pre[1].get("ansible.builtin.import_tasks") == "tasks/preflight_host.yml", pre[1]
+
+            def parse_lookup(expr):
+                m = re.search(
+                    r"lookup\(\s*'community\.general\.onepassword'\s*,\s*"
+                    r"(\w+)\s*,\s*vault\s*=\s*(\w+)\s*,\s*field\s*=\s*(\w+)\s*,",
+                    expr,
+                )
+                assert m, f"could not parse onepassword lookup: {expr}"
+                return m.groups()
+
+            fact_sources = {}
+            for idx in (2, 3):
+                block = pre[idx].get("block")
+                assert isinstance(block, list) and len(block) == 1, pre[idx]
+                task = block[0]
+                assert task.get("no_log") is True, task
+                assert task.get("diff") is False, task
+                facts = task["ansible.builtin.set_fact"]
+                for fact_name, ref in facts.items():
+                    m = re.fullmatch(r"\{\{\s*(\w+)\s*\}\}", str(ref).strip())
+                    assert m, f"fact {fact_name} must reference a single lazy lookup var, got {ref!r}"
+                    lookup_var = m.group(1)
+                    assert lookup_var in p1["vars"], f"missing var {lookup_var}"
+                    fact_sources[fact_name] = parse_lookup(p1["vars"][lookup_var])
+
+            expected = {
+                "pve_token_secret": (
+                    "pve_monitoring_pve_token_1password_item",
+                    "pve_monitoring_1password_vault",
+                    "pve_monitoring_pve_token_secret_field",
+                ),
+                "grafana_api_key": (
+                    "pve_monitoring_grafana_1password_item",
+                    "pve_monitoring_1password_vault",
+                    "pve_monitoring_grafana_api_key_field",
+                ),
+                "grafana_metrics_username": (
+                    "pve_monitoring_grafana_1password_item",
+                    "pve_monitoring_1password_vault",
+                    "pve_monitoring_grafana_metrics_username_field",
+                ),
+                "grafana_prometheus_url": (
+                    "pve_monitoring_grafana_1password_item",
+                    "pve_monitoring_1password_vault",
+                    "pve_monitoring_grafana_prometheus_url_field",
+                ),
+            }
+            assert fact_sources == expected, f"mapping mismatch: {fact_sources!r} != {expected!r}"
+
+            gv = yaml.safe_load((role_dir / "group_vars" / "monitoring.yml").read_text(encoding="utf-8"))
+            expected_gv = {
+                "pve_monitoring_1password_vault": "k8s_secrets",
+                "pve_monitoring_grafana_1password_item": "Grafana_Cloud_pve_monitoring",
+                "pve_monitoring_grafana_api_key_field": "password",
+                "pve_monitoring_grafana_metrics_username_field": "metrics-username",
+                "pve_monitoring_grafana_prometheus_url_field": "prometheus_url",
+                "pve_monitoring_pve_token_1password_item": "PVE_Monitoring_API_Token",
+                "pve_monitoring_pve_token_secret_field": "password",
+            }
+            for k, v in expected_gv.items():
+                assert gv.get(k) == v, f"group_vars {k}={gv.get(k)!r}, expected {v!r}"
+          - "{{ playbook_dir }}/../.."
+      delegate_to: localhost
+      become: false
+      changed_when: false
+
+    - name: Assert secret-bearing tasks set no_log and diff false
+      ansible.builtin.assert:
+        that:
+          - exporter_cfg_task.no_log | default(false) | bool
+          - not (exporter_cfg_task.diff | default(true) | bool)
+          - alloy_cfg_task.no_log | default(false) | bool
+          - not (alloy_cfg_task.diff | default(true) | bool)
+        fail_msg: >-
+          Both 'Deploy pve-exporter config' and 'Deploy Alloy configuration'
+          must set no_log: true and diff: false.
+      vars:
+        main_tasks: "{{ lookup('ansible.builtin.file', playbook_dir + '/../../tasks/main.yml') | from_yaml }}"
+        exporter_cfg_task: "{{ (main_tasks | selectattr('name', 'equalto', 'Deploy pve-exporter config') | list)[0] }}"
+        alloy_cfg_task: "{{ (main_tasks | selectattr('name', 'equalto', 'Deploy Alloy configuration') | list)[0] }}"
 
     - name: Check /etc/default/alloy has CONFIG_FILE set
       ansible.builtin.command:
@@ -174,3 +298,1482 @@
       ansible.builtin.assert:
         that: alloy_service_info.status.ActiveState == "active"
         fail_msg: "alloy is not active ({{ alloy_service_info.status.ActiveState }}) — check journalctl -u alloy"
+
+# -----------------------------------------------------------------------------
+# End-to-end controller-only playbook.yml tests: prove Play 1 rejects missing
+# ansible_host, alias-fallback ansible_host, and missing expected hostname
+# BEFORE connecting to any target host or reading 1Password lookups.
+# -----------------------------------------------------------------------------
+
+- name: Verify playbook.yml blocks missing or fallback encrypted target vars before connecting
+  hosts: localhost
+  connection: local
+  become: false
+  gather_facts: false
+
+  vars:
+    role_playbook: "{{ playbook_dir }}/../../playbook.yml"
+    expected_msg_ansible_host: >-
+      Encrypted ansible_host is missing, empty, or identical to the inventory
+      alias. Create host_vars/mon-test.sops.yaml defining
+      ansible_host and pve_monitoring_expected_hostname (encrypted with SOPS)
+      and ensure the community.sops.sops vars plugin is enabled.
+    expected_msg_expected_host: >-
+      Encrypted pve_monitoring_expected_hostname is missing, empty, or contains
+      whitespace. Define pve_monitoring_expected_hostname in
+      host_vars/mon-test.sops.yaml before running this playbook.
+
+  tasks:
+    - name: Create temporary directory for synthetic inventory fixtures
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: pvemon-target-inv.
+      register: target_inv_dir
+
+    - name: Run pre-connection playbook.yml negative checks
+      block:
+        - name: Write inventory missing ansible_host
+          ansible.builtin.copy:
+            dest: "{{ target_inv_dir.path }}/missing-host.yml"
+            mode: "0600"
+            content: |
+              all:
+                children:
+                  monitoring:
+                    hosts:
+                      mon-test:
+                        pve_monitoring_expected_hostname: sentinel-target-expected-host
+
+        - name: Write inventory with ansible_host equal to inventory alias
+          ansible.builtin.copy:
+            dest: "{{ target_inv_dir.path }}/alias-host.yml"
+            mode: "0600"
+            content: |
+              all:
+                children:
+                  monitoring:
+                    hosts:
+                      mon-test:
+                        ansible_host: mon-test
+                        pve_monitoring_expected_hostname: sentinel-target-expected-host
+
+        - name: Write inventory missing pve_monitoring_expected_hostname
+          ansible.builtin.copy:
+            dest: "{{ target_inv_dir.path }}/missing-expected.yml"
+            mode: "0600"
+            content: |
+              all:
+                children:
+                  monitoring:
+                    hosts:
+                      mon-test:
+                        ansible_host: 192.0.2.10
+
+        - name: Write inventory with case-variant alias ansible_host
+          ansible.builtin.copy:
+            dest: "{{ target_inv_dir.path }}/case-alias-host.yml"
+            mode: "0600"
+            content: |
+              all:
+                children:
+                  monitoring:
+                    hosts:
+                      mon-test:
+                        ansible_host: MON-TEST
+                        pve_monitoring_expected_hostname: sentinel-target-expected-host
+
+        - name: Write inventory with trailing-dot alias ansible_host
+          ansible.builtin.copy:
+            dest: "{{ target_inv_dir.path }}/dot-alias-host.yml"
+            mode: "0600"
+            content: |
+              all:
+                children:
+                  monitoring:
+                    hosts:
+                      mon-test:
+                        ansible_host: mon-test.
+                        pve_monitoring_expected_hostname: sentinel-target-expected-host
+
+        - name: Write inventory with empty pve_monitoring_expected_hostname
+          ansible.builtin.copy:
+            dest: "{{ target_inv_dir.path }}/empty-expected.yml"
+            mode: "0600"
+            content: |
+              all:
+                children:
+                  monitoring:
+                    hosts:
+                      mon-test:
+                        ansible_host: 192.0.2.10
+                        pve_monitoring_expected_hostname: ""
+
+        - name: Run playbook.yml with missing ansible_host
+          ansible.builtin.command:
+            argv:
+              - ansible-playbook
+              - --check
+              - -i
+              - "{{ target_inv_dir.path }}/missing-host.yml"
+              - "{{ role_playbook }}"
+          environment:
+            OP_CONNECT_HOST: ""
+            OP_CONNECT_TOKEN: ""
+          register: missing_host_run
+          changed_when: false
+          failed_when: false
+
+        - name: Assert missing ansible_host fails at Play 1 with exact static message
+          ansible.builtin.assert:
+            that:
+              - missing_host_run.rc != 0
+              - "'TASK [Assert encrypted ansible_host is configured before connecting]' in missing_host_run.stdout"
+              - expected_msg_ansible_host in (missing_host_run.stdout ~ '\n' ~ missing_host_run.stderr)
+              - "'PLAY [Deploy Proxmox monitoring stack]' not in missing_host_run.stdout"
+              - "'sentinel-target-expected-host' not in (missing_host_run.stdout ~ missing_host_run.stderr)"
+            fail_msg: "playbook.yml did not fail cleanly on missing ansible_host."
+            quiet: true
+
+        - name: Run playbook.yml with alias-fallback ansible_host
+          ansible.builtin.command:
+            argv:
+              - ansible-playbook
+              - --check
+              - -i
+              - "{{ target_inv_dir.path }}/alias-host.yml"
+              - "{{ role_playbook }}"
+          environment:
+            OP_CONNECT_HOST: ""
+            OP_CONNECT_TOKEN: ""
+          register: alias_host_run
+          changed_when: false
+          failed_when: false
+
+        - name: Assert alias-fallback ansible_host fails at Play 1 with exact static message
+          ansible.builtin.assert:
+            that:
+              - alias_host_run.rc != 0
+              - "'TASK [Assert encrypted ansible_host is configured before connecting]' in alias_host_run.stdout"
+              - expected_msg_ansible_host in (alias_host_run.stdout ~ '\n' ~ alias_host_run.stderr)
+              - "'PLAY [Deploy Proxmox monitoring stack]' not in alias_host_run.stdout"
+              - "'sentinel-target-expected-host' not in (alias_host_run.stdout ~ alias_host_run.stderr)"
+            fail_msg: "playbook.yml did not fail cleanly on alias-fallback ansible_host."
+            quiet: true
+
+        - name: Run playbook.yml with missing pve_monitoring_expected_hostname
+          ansible.builtin.command:
+            argv:
+              - ansible-playbook
+              - --check
+              - -i
+              - "{{ target_inv_dir.path }}/missing-expected.yml"
+              - "{{ role_playbook }}"
+          environment:
+            OP_CONNECT_HOST: ""
+            OP_CONNECT_TOKEN: ""
+          register: missing_expected_run
+          changed_when: false
+          failed_when: false
+
+        - name: Assert missing expected hostname fails at Play 1 with exact static message
+          ansible.builtin.assert:
+            that:
+              - missing_expected_run.rc != 0
+              - "'TASK [Assert encrypted pve_monitoring_expected_hostname is configured before connecting]' in missing_expected_run.stdout"
+              - expected_msg_expected_host in (missing_expected_run.stdout ~ '\n' ~ missing_expected_run.stderr)
+              - "'PLAY [Deploy Proxmox monitoring stack]' not in missing_expected_run.stdout"
+              - "'192.0.2.10' not in (missing_expected_run.stdout ~ missing_expected_run.stderr)"
+            fail_msg: "playbook.yml did not fail cleanly on missing pve_monitoring_expected_hostname."
+            quiet: true
+
+        - name: Run playbook.yml with case-variant alias ansible_host
+          ansible.builtin.command:
+            argv:
+              - ansible-playbook
+              - --check
+              - -i
+              - "{{ target_inv_dir.path }}/case-alias-host.yml"
+              - "{{ role_playbook }}"
+          environment:
+            OP_CONNECT_HOST: ""
+            OP_CONNECT_TOKEN: ""
+          register: case_alias_run
+          changed_when: false
+          failed_when: false
+
+        - name: Assert case-variant alias ansible_host fails at Play 1 with exact static message
+          ansible.builtin.assert:
+            that:
+              - case_alias_run.rc != 0
+              - "'TASK [Assert encrypted ansible_host is configured before connecting]' in case_alias_run.stdout"
+              - expected_msg_ansible_host in (case_alias_run.stdout ~ '\n' ~ case_alias_run.stderr)
+              - "'PLAY [Deploy Proxmox monitoring stack]' not in case_alias_run.stdout"
+              - "'sentinel-target-expected-host' not in (case_alias_run.stdout ~ case_alias_run.stderr)"
+            fail_msg: "playbook.yml did not fail cleanly on case-variant alias ansible_host."
+            quiet: true
+
+        - name: Run playbook.yml with trailing-dot alias ansible_host
+          ansible.builtin.command:
+            argv:
+              - ansible-playbook
+              - --check
+              - -i
+              - "{{ target_inv_dir.path }}/dot-alias-host.yml"
+              - "{{ role_playbook }}"
+          environment:
+            OP_CONNECT_HOST: ""
+            OP_CONNECT_TOKEN: ""
+          register: dot_alias_run
+          changed_when: false
+          failed_when: false
+
+        - name: Assert trailing-dot alias ansible_host fails at Play 1 with exact static message
+          ansible.builtin.assert:
+            that:
+              - dot_alias_run.rc != 0
+              - "'TASK [Assert encrypted ansible_host is configured before connecting]' in dot_alias_run.stdout"
+              - expected_msg_ansible_host in (dot_alias_run.stdout ~ '\n' ~ dot_alias_run.stderr)
+              - "'PLAY [Deploy Proxmox monitoring stack]' not in dot_alias_run.stdout"
+              - "'sentinel-target-expected-host' not in (dot_alias_run.stdout ~ dot_alias_run.stderr)"
+            fail_msg: "playbook.yml did not fail cleanly on trailing-dot alias ansible_host."
+            quiet: true
+
+        - name: Run playbook.yml with empty pve_monitoring_expected_hostname
+          ansible.builtin.command:
+            argv:
+              - ansible-playbook
+              - --check
+              - -i
+              - "{{ target_inv_dir.path }}/empty-expected.yml"
+              - "{{ role_playbook }}"
+          environment:
+            OP_CONNECT_HOST: ""
+            OP_CONNECT_TOKEN: ""
+          register: empty_expected_run
+          changed_when: false
+          failed_when: false
+
+        - name: Assert empty expected hostname fails at Play 1 with exact static message
+          ansible.builtin.assert:
+            that:
+              - empty_expected_run.rc != 0
+              - "'TASK [Assert encrypted pve_monitoring_expected_hostname is configured before connecting]' in empty_expected_run.stdout"
+              - expected_msg_expected_host in (empty_expected_run.stdout ~ '\n' ~ empty_expected_run.stderr)
+              - "'PLAY [Deploy Proxmox monitoring stack]' not in empty_expected_run.stdout"
+              - "'192.0.2.10' not in (empty_expected_run.stdout ~ empty_expected_run.stderr)"
+            fail_msg: "playbook.yml did not fail cleanly on empty pve_monitoring_expected_hostname."
+            quiet: true
+      always:
+        - name: Remove temporary synthetic inventory directory
+          ansible.builtin.file:
+            path: "{{ target_inv_dir.path }}"
+            state: absent
+          when: target_inv_dir is defined and target_inv_dir.path is defined
+
+# -----------------------------------------------------------------------------
+# Positive and negative preflight tests: assert exact failed task name, exact
+# static fail_msg, and zero leakage of unique sentinels across all variables.
+# -----------------------------------------------------------------------------
+
+- name: Verify preflight accepts valid DNS+port URL and rejects invalid inputs with exact messages
+  hosts: all
+  become: true
+  gather_facts: false
+
+  vars:
+    ansible_facts:
+      os_family: Debian
+      hostname: pve-monitoring-test
+    valid_expected_hostname: "pve-monitoring-test"
+    valid_targets:
+      - "192.0.2.10:8006"
+    valid_token_id: "monitoring@pve!exporter"
+    valid_node_label: "test"
+    valid_pve_secret: "sentinel-valid-pve-secret"
+    valid_url: "https://sentinel-valid-url.example.invalid/api/prom/push"
+    valid_user: "sentinel-valid-grafana-user"
+    valid_key: "sentinel-valid-grafana-key"
+    msg_os: "pve-monitoring supports Debian-family hosts only."
+    msg_expected_missing: >-
+      pve_monitoring_expected_hostname is missing, empty, or contains
+      whitespace. Define the expected target hostname in
+      host_vars/<host>.sops.yaml before running pve-monitoring.
+    msg_expected_mismatch: >-
+      Target hostname does not match pve_monitoring_expected_hostname. Verify
+      ansible_host and pve_monitoring_expected_hostname in
+      host_vars/<host>.sops.yaml before proceeding.
+    msg_targets: >-
+      pve_targets must be a non-empty list of non-empty unquoted target strings
+      with no whitespace, newlines, double quotes, or backslashes.
+    msg_pve_secret: >-
+      pve_token_secret is missing, empty, or malformed.
+
+      Check 1Password item 'PVE_Monitoring_API_Token' (vault 'k8s_secrets'),
+      field 'password'. Likely causes: missing or empty field, Connect token
+      or vault ACL denied, or wrong format (must be plain unquoted with no
+      whitespace, newlines, double quotes, or backslashes).
+    msg_pve_secret_quoted: >-
+      pve_token_secret is missing, empty, or malformed (value is wrapped in
+      quotes; store it plain without surrounding quotes in the dedicated item).
+
+      Check 1Password item 'PVE_Monitoring_API_Token' (vault 'k8s_secrets'),
+      field 'password'. Likely causes: missing or empty field, Connect token
+      or vault ACL denied, or wrong format (must be plain unquoted with no
+      whitespace, newlines, double quotes, or backslashes).
+    msg_url: >-
+      grafana_prometheus_url is missing, empty, or malformed. Check 1Password
+      item 'Grafana_Cloud_pve_monitoring' (vault 'k8s_secrets'), field
+      'prometheus_url'. Likely causes: missing or empty field, Connect token or
+      vault ACL denied, or wrong format (must be an
+      https://<dns-name>[:port]/<path> DNS endpoint with a path starting with
+      '/'; empty/leading/trailing dot labels, malformed percent-escapes,
+      trailing single quotes, and IPv6 literals are unsupported; valid port
+      1-65535 if specified; no whitespace, newlines, double quotes, or
+      backslashes; not full RFC 3986 validation).
+    msg_user_quoted: >-
+      grafana_metrics_username is missing, empty, or malformed (value is wrapped
+      in quotes; store it plain without surrounding quotes in the dedicated
+      item).
+
+      Check 1Password item 'Grafana_Cloud_pve_monitoring' (vault
+      'k8s_secrets'), field 'metrics-username'. Likely causes: missing or empty
+      field, Connect token or vault ACL denied, or wrong format (must be plain
+      unquoted with no whitespace, newlines, double quotes, or backslashes).
+    msg_key: >-
+      grafana_api_key is missing, empty, or malformed.
+
+      Check 1Password item 'Grafana_Cloud_pve_monitoring' (vault 'k8s_secrets'),
+      field 'password'. Likely causes: missing or empty field, Connect token or
+      vault ACL denied, or wrong format (must be plain unquoted with no
+      whitespace, newlines, double quotes, or backslashes).
+    msg_key_quoted: >-
+      grafana_api_key is missing, empty, or malformed (value is wrapped in
+      quotes; store it plain without surrounding quotes in the dedicated item).
+
+      Check 1Password item 'Grafana_Cloud_pve_monitoring' (vault 'k8s_secrets'),
+      field 'password'. Likely causes: missing or empty field, Connect token or
+      vault ACL denied, or wrong format (must be plain unquoted with no
+      whitespace, newlines, double quotes, or backslashes).
+
+  tasks:
+    # --- Positive fixture: DNS host with explicit port ---
+    - name: Verify valid DNS endpoint with explicit port passes preflight
+      ansible.builtin.import_tasks: ../../tasks/preflight.yml
+      vars:
+        pve_monitoring_expected_hostname: "{{ valid_expected_hostname }}"
+        pve_targets: "{{ valid_targets }}"
+        pve_token_id: "{{ valid_token_id }}"
+        pve_node_label: "{{ valid_node_label }}"
+        pve_token_secret: "{{ valid_pve_secret }}"
+        grafana_prometheus_url: "https://metrics.example.invalid:8443/api/prom/push"
+        grafana_metrics_username: "{{ valid_user }}"
+        grafana_api_key: "{{ valid_key }}"
+
+    # --- Host / OS negative cases ---
+    - name: Verify non-Debian OS fails visibly
+      block:
+        - name: Import preflight tasks with non-Debian os_family (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            ansible_facts:
+              os_family: RedHat
+              hostname: pve-monitoring-test
+            pve_monitoring_expected_hostname: "{{ valid_expected_hostname }}"
+            pve_targets: "{{ valid_targets }}"
+            pve_token_id: "{{ valid_token_id }}"
+            pve_node_label: "{{ valid_node_label }}"
+            pve_token_secret: "{{ valid_pve_secret }}"
+            grafana_prometheus_url: "{{ valid_url }}"
+            grafana_metrics_username: "{{ valid_user }}"
+            grafana_api_key: "{{ valid_key }}"
+
+        - name: Fail if preflight allowed non-Debian OS
+          ansible.builtin.fail:
+            msg: "SENTINEL: preflight.yml allowed non-Debian OS"
+      rescue:
+        - name: Assert exact task and message for non-Debian OS
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert target is a Debian-family OS'
+              - ansible_failed_result.msg == msg_os
+              - valid_pve_secret not in ansible_failed_result.msg
+              - valid_key not in ansible_failed_result.msg
+              - valid_user not in ansible_failed_result.msg
+              - "'sentinel-valid-url.example.invalid' not in ansible_failed_result.msg"
+
+    - name: Verify undefined pve_monitoring_expected_hostname fails visibly
+      block:
+        - name: Import preflight tasks with undefined expected hostname (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            pve_targets: "{{ valid_targets }}"
+            pve_token_id: "{{ valid_token_id }}"
+            pve_node_label: "{{ valid_node_label }}"
+            pve_token_secret: "{{ valid_pve_secret }}"
+            grafana_prometheus_url: "{{ valid_url }}"
+            grafana_metrics_username: "{{ valid_user }}"
+            grafana_api_key: "{{ valid_key }}"
+
+        - name: Fail if preflight allowed undefined expected hostname
+          ansible.builtin.fail:
+            msg: "SENTINEL: preflight.yml allowed undefined expected hostname"
+      rescue:
+        - name: Assert exact task and message for undefined expected hostname
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert pve_monitoring_expected_hostname is defined and non-empty'
+              - ansible_failed_result.msg == msg_expected_missing
+              - valid_pve_secret not in ansible_failed_result.msg
+              - valid_key not in ansible_failed_result.msg
+              - valid_user not in ansible_failed_result.msg
+              - "'sentinel-valid-url.example.invalid' not in ansible_failed_result.msg"
+
+    - name: Verify empty pve_monitoring_expected_hostname fails visibly
+      block:
+        - name: Import preflight tasks with empty expected hostname (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            pve_monitoring_expected_hostname: ""
+            pve_targets: "{{ valid_targets }}"
+            pve_token_id: "{{ valid_token_id }}"
+            pve_node_label: "{{ valid_node_label }}"
+            pve_token_secret: "{{ valid_pve_secret }}"
+            grafana_prometheus_url: "{{ valid_url }}"
+            grafana_metrics_username: "{{ valid_user }}"
+            grafana_api_key: "{{ valid_key }}"
+
+        - name: Fail if preflight allowed empty expected hostname
+          ansible.builtin.fail:
+            msg: "SENTINEL: preflight.yml allowed empty expected hostname"
+      rescue:
+        - name: Assert exact task and message for empty expected hostname
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert pve_monitoring_expected_hostname is defined and non-empty'
+              - ansible_failed_result.msg == msg_expected_missing
+              - valid_pve_secret not in ansible_failed_result.msg
+              - valid_key not in ansible_failed_result.msg
+              - valid_user not in ansible_failed_result.msg
+              - "'sentinel-valid-url.example.invalid' not in ansible_failed_result.msg"
+
+    - name: Verify mismatched pve_monitoring_expected_hostname fails visibly without leaking hostname
+      block:
+        - name: Import preflight tasks with mismatched expected hostname (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            pve_monitoring_expected_hostname: "sentinel-other-expected-host"
+            pve_targets: "{{ valid_targets }}"
+            pve_token_id: "{{ valid_token_id }}"
+            pve_node_label: "{{ valid_node_label }}"
+            pve_token_secret: "{{ valid_pve_secret }}"
+            grafana_prometheus_url: "{{ valid_url }}"
+            grafana_metrics_username: "{{ valid_user }}"
+            grafana_api_key: "{{ valid_key }}"
+
+        - name: Fail if preflight allowed mismatched expected hostname
+          ansible.builtin.fail:
+            msg: "SENTINEL: preflight.yml allowed mismatched expected hostname"
+      rescue:
+        - name: Assert exact task and message for mismatched expected hostname
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert target hostname matches expected host'
+              - ansible_failed_result.msg == msg_expected_mismatch
+              - "'sentinel-other-expected-host' not in ansible_failed_result.msg"
+              - "'pve-monitoring-test' not in ansible_failed_result.msg"
+              - valid_pve_secret not in ansible_failed_result.msg
+              - valid_key not in ansible_failed_result.msg
+              - valid_user not in ansible_failed_result.msg
+              - "'sentinel-valid-url.example.invalid' not in ansible_failed_result.msg"
+
+    # --- pve_token_secret negative cases ---
+    - name: Verify empty pve_token_secret fails visibly
+      block:
+        - name: Import preflight tasks with empty pve_token_secret (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            pve_monitoring_expected_hostname: "{{ valid_expected_hostname }}"
+            pve_targets: "{{ valid_targets }}"
+            pve_token_id: "{{ valid_token_id }}"
+            pve_node_label: "{{ valid_node_label }}"
+            pve_token_secret: ""
+            grafana_prometheus_url: "{{ valid_url }}"
+            grafana_metrics_username: "{{ valid_user }}"
+            grafana_api_key: "{{ valid_key }}"
+
+        - name: Fail if preflight allowed empty pve_token_secret
+          ansible.builtin.fail:
+            msg: "SENTINEL: preflight.yml allowed empty pve_token_secret"
+      rescue:
+        - name: Assert exact task and message for empty pve_token_secret
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert pve_token_secret is valid'
+              - ansible_failed_result.msg == msg_pve_secret
+              - valid_key not in ansible_failed_result.msg
+              - valid_user not in ansible_failed_result.msg
+              - "'sentinel-valid-url.example.invalid' not in ansible_failed_result.msg"
+
+    - name: Verify undefined pve_token_secret fails visibly
+      block:
+        - name: Import preflight tasks with undefined pve_token_secret (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            pve_monitoring_expected_hostname: "{{ valid_expected_hostname }}"
+            pve_targets: "{{ valid_targets }}"
+            pve_token_id: "{{ valid_token_id }}"
+            pve_node_label: "{{ valid_node_label }}"
+            grafana_prometheus_url: "{{ valid_url }}"
+            grafana_metrics_username: "{{ valid_user }}"
+            grafana_api_key: "{{ valid_key }}"
+
+        - name: Fail if preflight allowed undefined pve_token_secret
+          ansible.builtin.fail:
+            msg: "SENTINEL: preflight.yml allowed undefined pve_token_secret"
+      rescue:
+        - name: Assert exact task and message for undefined pve_token_secret
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert pve_token_secret is valid'
+              - ansible_failed_result.msg == msg_pve_secret
+              - valid_key not in ansible_failed_result.msg
+              - valid_user not in ansible_failed_result.msg
+              - "'sentinel-valid-url.example.invalid' not in ansible_failed_result.msg"
+
+    - name: Verify double-quoted pve_token_secret fails visibly without leaking value
+      block:
+        - name: Import preflight tasks with double-quoted pve_token_secret (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            pve_monitoring_expected_hostname: "{{ valid_expected_hostname }}"
+            pve_targets: "{{ valid_targets }}"
+            pve_token_id: "{{ valid_token_id }}"
+            pve_node_label: "{{ valid_node_label }}"
+            pve_token_secret: '"secret-leak-check-pve-dq"'
+            grafana_prometheus_url: "{{ valid_url }}"
+            grafana_metrics_username: "{{ valid_user }}"
+            grafana_api_key: "{{ valid_key }}"
+
+        - name: Fail if preflight allowed double-quoted pve_token_secret
+          ansible.builtin.fail:
+            msg: "SENTINEL: preflight.yml allowed double-quoted pve_token_secret"
+      rescue:
+        - name: Assert exact task and message for double-quoted pve_token_secret
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert pve_token_secret is valid'
+              - ansible_failed_result.msg == msg_pve_secret_quoted
+              - "'secret-leak-check-pve-dq' not in ansible_failed_result.msg"
+              - valid_key not in ansible_failed_result.msg
+              - valid_user not in ansible_failed_result.msg
+              - "'sentinel-valid-url.example.invalid' not in ansible_failed_result.msg"
+
+    - name: Verify single-quoted pve_token_secret fails visibly without leaking value
+      block:
+        - name: Import preflight tasks with single-quoted pve_token_secret (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            pve_monitoring_expected_hostname: "{{ valid_expected_hostname }}"
+            pve_targets: "{{ valid_targets }}"
+            pve_token_id: "{{ valid_token_id }}"
+            pve_node_label: "{{ valid_node_label }}"
+            pve_token_secret: "'secret-leak-check-pve-sq'"
+            grafana_prometheus_url: "{{ valid_url }}"
+            grafana_metrics_username: "{{ valid_user }}"
+            grafana_api_key: "{{ valid_key }}"
+
+        - name: Fail if preflight allowed single-quoted pve_token_secret
+          ansible.builtin.fail:
+            msg: "SENTINEL: preflight.yml allowed single-quoted pve_token_secret"
+      rescue:
+        - name: Assert exact task and message for single-quoted pve_token_secret
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert pve_token_secret is valid'
+              - ansible_failed_result.msg == msg_pve_secret_quoted
+              - "'secret-leak-check-pve-sq' not in ansible_failed_result.msg"
+              - valid_key not in ansible_failed_result.msg
+              - valid_user not in ansible_failed_result.msg
+              - "'sentinel-valid-url.example.invalid' not in ansible_failed_result.msg"
+
+    - name: Verify whitespace in pve_token_secret fails visibly without leaking
+      block:
+        - name: Import preflight tasks with whitespace in pve_token_secret (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            pve_monitoring_expected_hostname: "{{ valid_expected_hostname }}"
+            pve_targets: "{{ valid_targets }}"
+            pve_token_id: "{{ valid_token_id }}"
+            pve_node_label: "{{ valid_node_label }}"
+            pve_token_secret: "badpvesecret withspace"
+            grafana_prometheus_url: "{{ valid_url }}"
+            grafana_metrics_username: "{{ valid_user }}"
+            grafana_api_key: "{{ valid_key }}"
+
+        - name: Fail if preflight allowed whitespace in pve_token_secret
+          ansible.builtin.fail:
+            msg: "SENTINEL: preflight.yml allowed whitespace in pve_token_secret"
+      rescue:
+        - name: Assert exact task and message for whitespace in pve_token_secret
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert pve_token_secret is valid'
+              - ansible_failed_result.msg == msg_pve_secret
+              - "'badpvesecret' not in ansible_failed_result.msg"
+              - valid_key not in ansible_failed_result.msg
+              - valid_user not in ansible_failed_result.msg
+              - "'sentinel-valid-url.example.invalid' not in ansible_failed_result.msg"
+
+    - name: Verify newline in pve_token_secret fails visibly without leaking
+      block:
+        - name: Import preflight tasks with newline in pve_token_secret (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            pve_monitoring_expected_hostname: "{{ valid_expected_hostname }}"
+            pve_targets: "{{ valid_targets }}"
+            pve_token_id: "{{ valid_token_id }}"
+            pve_node_label: "{{ valid_node_label }}"
+            pve_token_secret: "badpvesecret\nline2"
+            grafana_prometheus_url: "{{ valid_url }}"
+            grafana_metrics_username: "{{ valid_user }}"
+            grafana_api_key: "{{ valid_key }}"
+
+        - name: Fail if preflight allowed newline in pve_token_secret
+          ansible.builtin.fail:
+            msg: "SENTINEL: preflight.yml allowed newline in pve_token_secret"
+      rescue:
+        - name: Assert exact task and message for newline in pve_token_secret
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert pve_token_secret is valid'
+              - ansible_failed_result.msg == msg_pve_secret
+              - "'badpvesecret' not in ansible_failed_result.msg"
+              - valid_key not in ansible_failed_result.msg
+              - valid_user not in ansible_failed_result.msg
+              - "'sentinel-valid-url.example.invalid' not in ansible_failed_result.msg"
+
+    - name: Verify backslash in pve_token_secret fails visibly without leaking
+      block:
+        - name: Import preflight tasks with backslash in pve_token_secret (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            pve_monitoring_expected_hostname: "{{ valid_expected_hostname }}"
+            pve_targets: "{{ valid_targets }}"
+            pve_token_id: "{{ valid_token_id }}"
+            pve_node_label: "{{ valid_node_label }}"
+            pve_token_secret: 'badpvesecret\slash'
+            grafana_prometheus_url: "{{ valid_url }}"
+            grafana_metrics_username: "{{ valid_user }}"
+            grafana_api_key: "{{ valid_key }}"
+
+        - name: Fail if preflight allowed backslash in pve_token_secret
+          ansible.builtin.fail:
+            msg: "SENTINEL: preflight.yml allowed backslash in pve_token_secret"
+      rescue:
+        - name: Assert exact task and message for backslash in pve_token_secret
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert pve_token_secret is valid'
+              - ansible_failed_result.msg == msg_pve_secret
+              - "'badpvesecret' not in ansible_failed_result.msg"
+              - valid_key not in ansible_failed_result.msg
+              - valid_user not in ansible_failed_result.msg
+              - "'sentinel-valid-url.example.invalid' not in ansible_failed_result.msg"
+
+    # --- grafana_api_key negative cases ---
+    - name: Verify empty grafana_api_key fails visibly
+      block:
+        - name: Import preflight tasks with empty API key (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            pve_monitoring_expected_hostname: "{{ valid_expected_hostname }}"
+            pve_targets: "{{ valid_targets }}"
+            pve_token_id: "{{ valid_token_id }}"
+            pve_node_label: "{{ valid_node_label }}"
+            pve_token_secret: "{{ valid_pve_secret }}"
+            grafana_prometheus_url: "{{ valid_url }}"
+            grafana_metrics_username: "{{ valid_user }}"
+            grafana_api_key: ""
+
+        - name: Fail if preflight allowed empty grafana_api_key
+          ansible.builtin.fail:
+            msg: "SENTINEL: preflight.yml allowed empty grafana_api_key"
+      rescue:
+        - name: Assert exact task and message for empty grafana_api_key
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert grafana_api_key is valid'
+              - ansible_failed_result.msg == msg_key
+              - valid_pve_secret not in ansible_failed_result.msg
+              - valid_user not in ansible_failed_result.msg
+              - "'sentinel-valid-url.example.invalid' not in ansible_failed_result.msg"
+
+    - name: Verify double-quoted grafana_api_key fails visibly without leaking
+      block:
+        - name: Import preflight tasks with double-quoted API key (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            pve_monitoring_expected_hostname: "{{ valid_expected_hostname }}"
+            pve_targets: "{{ valid_targets }}"
+            pve_token_id: "{{ valid_token_id }}"
+            pve_node_label: "{{ valid_node_label }}"
+            pve_token_secret: "{{ valid_pve_secret }}"
+            grafana_prometheus_url: "{{ valid_url }}"
+            grafana_metrics_username: "{{ valid_user }}"
+            grafana_api_key: '"badgrafanakey"'
+
+        - name: Fail if preflight allowed double-quoted grafana_api_key
+          ansible.builtin.fail:
+            msg: "SENTINEL: preflight.yml allowed double-quoted grafana_api_key"
+      rescue:
+        - name: Assert exact task and message for double-quoted grafana_api_key
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert grafana_api_key is valid'
+              - ansible_failed_result.msg == msg_key_quoted
+              - "'badgrafanakey' not in ansible_failed_result.msg"
+              - valid_pve_secret not in ansible_failed_result.msg
+              - valid_user not in ansible_failed_result.msg
+              - "'sentinel-valid-url.example.invalid' not in ansible_failed_result.msg"
+
+    - name: Verify single-quoted grafana_api_key fails visibly without leaking
+      block:
+        - name: Import preflight tasks with single-quoted API key (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            pve_monitoring_expected_hostname: "{{ valid_expected_hostname }}"
+            pve_targets: "{{ valid_targets }}"
+            pve_token_id: "{{ valid_token_id }}"
+            pve_node_label: "{{ valid_node_label }}"
+            pve_token_secret: "{{ valid_pve_secret }}"
+            grafana_prometheus_url: "{{ valid_url }}"
+            grafana_metrics_username: "{{ valid_user }}"
+            grafana_api_key: "'badgrafanakey'"
+
+        - name: Fail if preflight allowed single-quoted grafana_api_key
+          ansible.builtin.fail:
+            msg: "SENTINEL: preflight.yml allowed single-quoted grafana_api_key"
+      rescue:
+        - name: Assert exact task and message for single-quoted grafana_api_key
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert grafana_api_key is valid'
+              - ansible_failed_result.msg == msg_key_quoted
+              - "'badgrafanakey' not in ansible_failed_result.msg"
+              - valid_pve_secret not in ansible_failed_result.msg
+              - valid_user not in ansible_failed_result.msg
+              - "'sentinel-valid-url.example.invalid' not in ansible_failed_result.msg"
+
+    - name: Verify whitespace in grafana_api_key fails visibly without leaking
+      block:
+        - name: Import preflight tasks with whitespace in API key (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            pve_monitoring_expected_hostname: "{{ valid_expected_hostname }}"
+            pve_targets: "{{ valid_targets }}"
+            pve_token_id: "{{ valid_token_id }}"
+            pve_node_label: "{{ valid_node_label }}"
+            pve_token_secret: "{{ valid_pve_secret }}"
+            grafana_prometheus_url: "{{ valid_url }}"
+            grafana_metrics_username: "{{ valid_user }}"
+            grafana_api_key: "badgrafanakey space"
+
+        - name: Fail if preflight allowed whitespace in grafana_api_key
+          ansible.builtin.fail:
+            msg: "SENTINEL: preflight.yml allowed whitespace in grafana_api_key"
+      rescue:
+        - name: Assert exact task and message for whitespace in grafana_api_key
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert grafana_api_key is valid'
+              - ansible_failed_result.msg == msg_key
+              - "'badgrafanakey' not in ansible_failed_result.msg"
+              - valid_pve_secret not in ansible_failed_result.msg
+              - valid_user not in ansible_failed_result.msg
+              - "'sentinel-valid-url.example.invalid' not in ansible_failed_result.msg"
+
+    - name: Verify newline in grafana_api_key fails visibly without leaking
+      block:
+        - name: Import preflight tasks with newline in API key (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            pve_monitoring_expected_hostname: "{{ valid_expected_hostname }}"
+            pve_targets: "{{ valid_targets }}"
+            pve_token_id: "{{ valid_token_id }}"
+            pve_node_label: "{{ valid_node_label }}"
+            pve_token_secret: "{{ valid_pve_secret }}"
+            grafana_prometheus_url: "{{ valid_url }}"
+            grafana_metrics_username: "{{ valid_user }}"
+            grafana_api_key: "badgrafanakey\nline2"
+
+        - name: Fail if preflight allowed newline in grafana_api_key
+          ansible.builtin.fail:
+            msg: "SENTINEL: preflight.yml allowed newline in grafana_api_key"
+      rescue:
+        - name: Assert exact task and message for newline in grafana_api_key
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert grafana_api_key is valid'
+              - ansible_failed_result.msg == msg_key
+              - "'badgrafanakey' not in ansible_failed_result.msg"
+              - valid_pve_secret not in ansible_failed_result.msg
+              - valid_user not in ansible_failed_result.msg
+              - "'sentinel-valid-url.example.invalid' not in ansible_failed_result.msg"
+
+    - name: Verify backslash in grafana_api_key fails visibly without leaking
+      block:
+        - name: Import preflight tasks with backslash in API key (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            pve_monitoring_expected_hostname: "{{ valid_expected_hostname }}"
+            pve_targets: "{{ valid_targets }}"
+            pve_token_id: "{{ valid_token_id }}"
+            pve_node_label: "{{ valid_node_label }}"
+            pve_token_secret: "{{ valid_pve_secret }}"
+            grafana_prometheus_url: "{{ valid_url }}"
+            grafana_metrics_username: "{{ valid_user }}"
+            grafana_api_key: 'badgrafanakey\slash'
+
+        - name: Fail if preflight allowed backslash in grafana_api_key
+          ansible.builtin.fail:
+            msg: "SENTINEL: preflight.yml allowed backslash in grafana_api_key"
+      rescue:
+        - name: Assert exact task and message for backslash in grafana_api_key
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert grafana_api_key is valid'
+              - ansible_failed_result.msg == msg_key
+              - "'badgrafanakey' not in ansible_failed_result.msg"
+              - valid_pve_secret not in ansible_failed_result.msg
+              - valid_user not in ansible_failed_result.msg
+              - "'sentinel-valid-url.example.invalid' not in ansible_failed_result.msg"
+
+    # --- grafana_metrics_username negative case ---
+    - name: Verify quoted grafana_metrics_username fails visibly without leaking
+      block:
+        - name: Import preflight tasks with quoted username (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            pve_monitoring_expected_hostname: "{{ valid_expected_hostname }}"
+            pve_targets: "{{ valid_targets }}"
+            pve_token_id: "{{ valid_token_id }}"
+            pve_node_label: "{{ valid_node_label }}"
+            pve_token_secret: "{{ valid_pve_secret }}"
+            grafana_prometheus_url: "{{ valid_url }}"
+            grafana_metrics_username: '"secret-leak-check-user"'
+            grafana_api_key: "{{ valid_key }}"
+
+        - name: Fail if preflight allowed quoted grafana_metrics_username
+          ansible.builtin.fail:
+            msg: "SENTINEL: preflight.yml allowed quoted grafana_metrics_username"
+      rescue:
+        - name: Assert exact task and message for quoted username
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert grafana_metrics_username is valid'
+              - ansible_failed_result.msg == msg_user_quoted
+              - "'secret-leak-check-user' not in ansible_failed_result.msg"
+              - valid_pve_secret not in ansible_failed_result.msg
+              - valid_key not in ansible_failed_result.msg
+              - "'sentinel-valid-url.example.invalid' not in ansible_failed_result.msg"
+
+    # --- grafana_prometheus_url negative cases ---
+    - name: Verify non-HTTPS grafana_prometheus_url fails visibly
+      block:
+        - name: Import preflight tasks with HTTP URL (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            pve_monitoring_expected_hostname: "{{ valid_expected_hostname }}"
+            pve_targets: "{{ valid_targets }}"
+            pve_token_id: "{{ valid_token_id }}"
+            pve_node_label: "{{ valid_node_label }}"
+            pve_token_secret: "{{ valid_pve_secret }}"
+            grafana_prometheus_url: "http://sentinel-bad-http-url.example.invalid/api/prom/push"
+            grafana_metrics_username: "{{ valid_user }}"
+            grafana_api_key: "{{ valid_key }}"
+
+        - name: Fail if preflight allowed non-HTTPS grafana_prometheus_url
+          ansible.builtin.fail:
+            msg: "SENTINEL: preflight.yml allowed non-HTTPS grafana_prometheus_url"
+      rescue:
+        - name: Assert exact task and message for non-HTTPS URL
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert grafana_prometheus_url is valid'
+              - ansible_failed_result.msg == msg_url
+              - "'sentinel-bad-http-url.example.invalid' not in ansible_failed_result.msg"
+              - valid_pve_secret not in ansible_failed_result.msg
+              - valid_key not in ansible_failed_result.msg
+              - valid_user not in ansible_failed_result.msg
+
+    - name: Verify empty grafana_prometheus_url fails visibly
+      block:
+        - name: Import preflight tasks with empty URL (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            pve_monitoring_expected_hostname: "{{ valid_expected_hostname }}"
+            pve_targets: "{{ valid_targets }}"
+            pve_token_id: "{{ valid_token_id }}"
+            pve_node_label: "{{ valid_node_label }}"
+            pve_token_secret: "{{ valid_pve_secret }}"
+            grafana_prometheus_url: ""
+            grafana_metrics_username: "{{ valid_user }}"
+            grafana_api_key: "{{ valid_key }}"
+
+        - name: Fail if preflight allowed empty grafana_prometheus_url
+          ansible.builtin.fail:
+            msg: "SENTINEL: preflight.yml allowed empty grafana_prometheus_url"
+      rescue:
+        - name: Assert exact task and message for empty URL
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert grafana_prometheus_url is valid'
+              - ansible_failed_result.msg == msg_url
+              - valid_pve_secret not in ansible_failed_result.msg
+              - valid_key not in ansible_failed_result.msg
+              - valid_user not in ansible_failed_result.msg
+
+    - name: Verify undefined grafana_prometheus_url fails visibly
+      block:
+        - name: Import preflight tasks with undefined URL (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            pve_monitoring_expected_hostname: "{{ valid_expected_hostname }}"
+            pve_targets: "{{ valid_targets }}"
+            pve_token_id: "{{ valid_token_id }}"
+            pve_node_label: "{{ valid_node_label }}"
+            pve_token_secret: "{{ valid_pve_secret }}"
+            grafana_metrics_username: "{{ valid_user }}"
+            grafana_api_key: "{{ valid_key }}"
+
+        - name: Fail if preflight allowed undefined grafana_prometheus_url
+          ansible.builtin.fail:
+            msg: "SENTINEL: preflight.yml allowed undefined grafana_prometheus_url"
+      rescue:
+        - name: Assert exact task and message for undefined URL
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert grafana_prometheus_url is valid'
+              - ansible_failed_result.msg == msg_url
+              - valid_pve_secret not in ansible_failed_result.msg
+              - valid_key not in ansible_failed_result.msg
+              - valid_user not in ansible_failed_result.msg
+
+    - name: Verify hostless grafana_prometheus_url fails visibly
+      block:
+        - name: Import preflight tasks with hostless URL (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            pve_monitoring_expected_hostname: "{{ valid_expected_hostname }}"
+            pve_targets: "{{ valid_targets }}"
+            pve_token_id: "{{ valid_token_id }}"
+            pve_node_label: "{{ valid_node_label }}"
+            pve_token_secret: "{{ valid_pve_secret }}"
+            grafana_prometheus_url: "https:///sentinel-hostless-path"
+            grafana_metrics_username: "{{ valid_user }}"
+            grafana_api_key: "{{ valid_key }}"
+
+        - name: Fail if preflight allowed hostless grafana_prometheus_url
+          ansible.builtin.fail:
+            msg: "SENTINEL: preflight.yml allowed hostless grafana_prometheus_url"
+      rescue:
+        - name: Assert exact task and message for hostless URL
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert grafana_prometheus_url is valid'
+              - ansible_failed_result.msg == msg_url
+              - "'sentinel-hostless-path' not in ansible_failed_result.msg"
+              - valid_pve_secret not in ansible_failed_result.msg
+              - valid_key not in ansible_failed_result.msg
+              - valid_user not in ansible_failed_result.msg
+
+    - name: Verify out-of-range port in grafana_prometheus_url fails visibly
+      block:
+        - name: Import preflight tasks with out-of-range port (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            pve_monitoring_expected_hostname: "{{ valid_expected_hostname }}"
+            pve_targets: "{{ valid_targets }}"
+            pve_token_id: "{{ valid_token_id }}"
+            pve_node_label: "{{ valid_node_label }}"
+            pve_token_secret: "{{ valid_pve_secret }}"
+            grafana_prometheus_url: "https://sentinel-bad-port.example.invalid:99999/api/prom/push"
+            grafana_metrics_username: "{{ valid_user }}"
+            grafana_api_key: "{{ valid_key }}"
+
+        - name: Fail if preflight allowed out-of-range port
+          ansible.builtin.fail:
+            msg: "SENTINEL: preflight.yml allowed out-of-range port"
+      rescue:
+        - name: Assert exact task and message for out-of-range port
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert grafana_prometheus_url is valid'
+              - ansible_failed_result.msg == msg_url
+              - "'sentinel-bad-port.example.invalid' not in ansible_failed_result.msg"
+              - valid_pve_secret not in ansible_failed_result.msg
+              - valid_key not in ansible_failed_result.msg
+              - valid_user not in ansible_failed_result.msg
+
+    - name: Verify bracketed IPv6 literal grafana_prometheus_url fails visibly (unsupported scope)
+      block:
+        - name: Import preflight tasks with IPv6 literal URL (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            pve_monitoring_expected_hostname: "{{ valid_expected_hostname }}"
+            pve_targets: "{{ valid_targets }}"
+            pve_token_id: "{{ valid_token_id }}"
+            pve_node_label: "{{ valid_node_label }}"
+            pve_token_secret: "{{ valid_pve_secret }}"
+            grafana_prometheus_url: "https://[2001:db8::1]:443/api/prom/push"
+            grafana_metrics_username: "{{ valid_user }}"
+            grafana_api_key: "{{ valid_key }}"
+
+        - name: Fail if preflight allowed bracketed IPv6 literal URL
+          ansible.builtin.fail:
+            msg: "SENTINEL: preflight.yml allowed bracketed IPv6 literal URL"
+      rescue:
+        - name: Assert exact task and message for bracketed IPv6 literal URL
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert grafana_prometheus_url is valid'
+              - ansible_failed_result.msg == msg_url
+              - "'2001:db8::1' not in ansible_failed_result.msg"
+              - valid_pve_secret not in ansible_failed_result.msg
+              - valid_key not in ansible_failed_result.msg
+              - valid_user not in ansible_failed_result.msg
+
+    - name: Verify empty DNS label in grafana_prometheus_url fails visibly
+      block:
+        - name: Import preflight tasks with empty DNS label URL (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            pve_monitoring_expected_hostname: "{{ valid_expected_hostname }}"
+            pve_targets: "{{ valid_targets }}"
+            pve_token_id: "{{ valid_token_id }}"
+            pve_node_label: "{{ valid_node_label }}"
+            pve_token_secret: "{{ valid_pve_secret }}"
+            grafana_prometheus_url: "https://bad..sentinel.example.invalid/api/prom/push"
+            grafana_metrics_username: "{{ valid_user }}"
+            grafana_api_key: "{{ valid_key }}"
+
+        - name: Fail if preflight allowed empty DNS label URL
+          ansible.builtin.fail:
+            msg: "SENTINEL: preflight.yml allowed empty DNS label URL"
+      rescue:
+        - name: Assert exact task and message for empty DNS label URL
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert grafana_prometheus_url is valid'
+              - ansible_failed_result.msg == msg_url
+              - "'bad..sentinel.example.invalid' not in ansible_failed_result.msg"
+              - valid_pve_secret not in ansible_failed_result.msg
+              - valid_key not in ansible_failed_result.msg
+              - valid_user not in ansible_failed_result.msg
+
+    - name: Verify leading dot in grafana_prometheus_url host fails visibly
+      block:
+        - name: Import preflight tasks with leading dot host URL (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            pve_monitoring_expected_hostname: "{{ valid_expected_hostname }}"
+            pve_targets: "{{ valid_targets }}"
+            pve_token_id: "{{ valid_token_id }}"
+            pve_node_label: "{{ valid_node_label }}"
+            pve_token_secret: "{{ valid_pve_secret }}"
+            grafana_prometheus_url: "https://.sentinel-leading-dot.example.invalid/api/prom/push"
+            grafana_metrics_username: "{{ valid_user }}"
+            grafana_api_key: "{{ valid_key }}"
+
+        - name: Fail if preflight allowed leading dot host URL
+          ansible.builtin.fail:
+            msg: "SENTINEL: preflight.yml allowed leading dot host URL"
+      rescue:
+        - name: Assert exact task and message for leading dot host URL
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert grafana_prometheus_url is valid'
+              - ansible_failed_result.msg == msg_url
+              - "'sentinel-leading-dot.example.invalid' not in ansible_failed_result.msg"
+              - valid_pve_secret not in ansible_failed_result.msg
+              - valid_key not in ansible_failed_result.msg
+              - valid_user not in ansible_failed_result.msg
+
+    - name: Verify missing path in grafana_prometheus_url fails visibly
+      block:
+        - name: Import preflight tasks with pathless URL (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            pve_monitoring_expected_hostname: "{{ valid_expected_hostname }}"
+            pve_targets: "{{ valid_targets }}"
+            pve_token_id: "{{ valid_token_id }}"
+            pve_node_label: "{{ valid_node_label }}"
+            pve_token_secret: "{{ valid_pve_secret }}"
+            grafana_prometheus_url: "https://sentinel-nopath.example.invalid"
+            grafana_metrics_username: "{{ valid_user }}"
+            grafana_api_key: "{{ valid_key }}"
+
+        - name: Fail if preflight allowed pathless URL
+          ansible.builtin.fail:
+            msg: "SENTINEL: preflight.yml allowed pathless URL"
+      rescue:
+        - name: Assert exact task and message for pathless URL
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert grafana_prometheus_url is valid'
+              - ansible_failed_result.msg == msg_url
+              - "'sentinel-nopath.example.invalid' not in ansible_failed_result.msg"
+              - valid_pve_secret not in ansible_failed_result.msg
+              - valid_key not in ansible_failed_result.msg
+              - valid_user not in ansible_failed_result.msg
+
+    - name: Verify malformed percent-escape in grafana_prometheus_url fails visibly
+      block:
+        - name: Import preflight tasks with malformed percent-escape URL (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            pve_monitoring_expected_hostname: "{{ valid_expected_hostname }}"
+            pve_targets: "{{ valid_targets }}"
+            pve_token_id: "{{ valid_token_id }}"
+            pve_node_label: "{{ valid_node_label }}"
+            pve_token_secret: "{{ valid_pve_secret }}"
+            grafana_prometheus_url: "https://sentinel-badpct.example.invalid/api/%zz"
+            grafana_metrics_username: "{{ valid_user }}"
+            grafana_api_key: "{{ valid_key }}"
+
+        - name: Fail if preflight allowed malformed percent-escape URL
+          ansible.builtin.fail:
+            msg: "SENTINEL: preflight.yml allowed malformed percent-escape URL"
+      rescue:
+        - name: Assert exact task and message for malformed percent-escape URL
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert grafana_prometheus_url is valid'
+              - ansible_failed_result.msg == msg_url
+              - "'sentinel-badpct.example.invalid' not in ansible_failed_result.msg"
+              - valid_pve_secret not in ansible_failed_result.msg
+              - valid_key not in ansible_failed_result.msg
+              - valid_user not in ansible_failed_result.msg
+
+    - name: Verify trailing single quote in grafana_prometheus_url fails visibly
+      block:
+        - name: Import preflight tasks with trailing single quote URL (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            pve_monitoring_expected_hostname: "{{ valid_expected_hostname }}"
+            pve_targets: "{{ valid_targets }}"
+            pve_token_id: "{{ valid_token_id }}"
+            pve_node_label: "{{ valid_node_label }}"
+            pve_token_secret: "{{ valid_pve_secret }}"
+            grafana_prometheus_url: "https://sentinel-squote.example.invalid/api/prom/push'"
+            grafana_metrics_username: "{{ valid_user }}"
+            grafana_api_key: "{{ valid_key }}"
+
+        - name: Fail if preflight allowed trailing single quote URL
+          ansible.builtin.fail:
+            msg: "SENTINEL: preflight.yml allowed trailing single quote URL"
+      rescue:
+        - name: Assert exact task and message for trailing single quote URL
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert grafana_prometheus_url is valid'
+              - ansible_failed_result.msg == msg_url
+              - "'sentinel-squote.example.invalid' not in ansible_failed_result.msg"
+              - valid_pve_secret not in ansible_failed_result.msg
+              - valid_key not in ansible_failed_result.msg
+              - valid_user not in ansible_failed_result.msg
+
+    # --- pve_targets negative cases ---
+    - name: Verify empty pve_targets fails visibly
+      block:
+        - name: Import preflight tasks with empty pve_targets (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            pve_monitoring_expected_hostname: "{{ valid_expected_hostname }}"
+            pve_targets: []
+            pve_token_id: "{{ valid_token_id }}"
+            pve_node_label: "{{ valid_node_label }}"
+            pve_token_secret: "{{ valid_pve_secret }}"
+            grafana_prometheus_url: "{{ valid_url }}"
+            grafana_metrics_username: "{{ valid_user }}"
+            grafana_api_key: "{{ valid_key }}"
+
+        - name: Fail if preflight allowed empty pve_targets
+          ansible.builtin.fail:
+            msg: "SENTINEL: preflight.yml allowed empty pve_targets"
+      rescue:
+        - name: Assert exact task and message for empty pve_targets
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert pve_targets is a non-empty list of valid target strings'
+              - ansible_failed_result.msg == msg_targets
+              - valid_pve_secret not in ansible_failed_result.msg
+              - valid_key not in ansible_failed_result.msg
+              - valid_user not in ansible_failed_result.msg
+              - "'sentinel-valid-url.example.invalid' not in ansible_failed_result.msg"
+
+    - name: Verify whitespace in pve_targets element fails visibly
+      block:
+        - name: Import preflight tasks with whitespace in pve_targets (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            pve_monitoring_expected_hostname: "{{ valid_expected_hostname }}"
+            pve_targets:
+              - "192.0.2.10:8006 bad"
+            pve_token_id: "{{ valid_token_id }}"
+            pve_node_label: "{{ valid_node_label }}"
+            pve_token_secret: "{{ valid_pve_secret }}"
+            grafana_prometheus_url: "{{ valid_url }}"
+            grafana_metrics_username: "{{ valid_user }}"
+            grafana_api_key: "{{ valid_key }}"
+
+        - name: Fail if preflight allowed whitespace in pve_targets
+          ansible.builtin.fail:
+            msg: "SENTINEL: preflight.yml allowed whitespace in pve_targets"
+      rescue:
+        - name: Assert exact task and message for whitespace in pve_targets
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert pve_targets is a non-empty list of valid target strings'
+              - ansible_failed_result.msg == msg_targets
+              - valid_pve_secret not in ansible_failed_result.msg
+              - valid_key not in ansible_failed_result.msg
+              - valid_user not in ansible_failed_result.msg
+              - "'sentinel-valid-url.example.invalid' not in ansible_failed_result.msg"
+
+    - name: Verify quoted pve_targets element fails visibly
+      block:
+        - name: Import preflight tasks with quoted pve_targets element (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            pve_monitoring_expected_hostname: "{{ valid_expected_hostname }}"
+            pve_targets:
+              - '"192.0.2.10:8006"'
+            pve_token_id: "{{ valid_token_id }}"
+            pve_node_label: "{{ valid_node_label }}"
+            pve_token_secret: "{{ valid_pve_secret }}"
+            grafana_prometheus_url: "{{ valid_url }}"
+            grafana_metrics_username: "{{ valid_user }}"
+            grafana_api_key: "{{ valid_key }}"
+
+        - name: Fail if preflight allowed quoted pve_targets element
+          ansible.builtin.fail:
+            msg: "SENTINEL: preflight.yml allowed quoted pve_targets element"
+      rescue:
+        - name: Assert exact task and message for quoted pve_targets element
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert pve_targets is a non-empty list of valid target strings'
+              - ansible_failed_result.msg == msg_targets
+              - valid_pve_secret not in ansible_failed_result.msg
+              - valid_key not in ansible_failed_result.msg
+              - valid_user not in ansible_failed_result.msg
+              - "'sentinel-valid-url.example.invalid' not in ansible_failed_result.msg"
+
+# -----------------------------------------------------------------------------
+# Partial-install --check --diff mode (matches AWX diff_mode: true): verify
+# all four credential/endpoint sentinels stay absent from both stdout & stderr,
+# both config templates report changed, and unit tasks/handlers skip cleanly.
+# -----------------------------------------------------------------------------
+
+- name: Verify partial-install check+diff skips units/handlers and leaks zero sentinels
+  hosts: all
+  become: true
+  gather_facts: true
+
+  tasks:
+    - name: Assert target is the single expected Molecule docker instance before any mutation
+      ansible.builtin.assert:
+        that:
+          - ansible_play_hosts_all == ['pve-monitoring-test']
+          - inventory_hostname == 'pve-monitoring-test'
+          - ansible_connection is search('docker')
+          - ansible_facts['virtualization_type'] == 'docker'
+          - (lookup('env', 'MOLECULE_INVENTORY_FILE') | length) > 0
+        fail_msg: >-
+          Refusing to move systemd unit files: partial-install test must run only
+          against the single Molecule docker instance 'pve-monitoring-test' with
+          MOLECULE_INVENTORY_FILE set.
+
+    - name: Record unit file checksums before partial-install simulation
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        checksum_algorithm: sha256
+      loop:
+        - /etc/systemd/system/pve-exporter.service
+        - /lib/systemd/system/alloy.service
+      register: units_before
+
+    - name: Assert both unit files exist with checksums before move
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - (item.stat.checksum | default('') | length) > 0
+        fail_msg: "{{ item.item }} missing before partial-install test"
+      loop: "{{ units_before.results }}"
+
+    - name: Create unique backup directory inside the container
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: pvemon-unit-bak.
+      register: unit_bak_dir
+
+    - name: Create unique wrapper playbook tempfile on controller
+      ansible.builtin.tempfile:
+        state: file
+        prefix: pvemon-partial-check.
+        suffix: .yml
+      delegate_to: localhost
+      become: false
+      register: wrapper_tmp
+
+    - name: Simulate partial install (users present, unit files absent) and run real --check --diff
+      block:
+        - name: Temporarily hide pve-exporter.service and alloy.service unit files
+          ansible.builtin.command:
+            argv:
+              - mv
+              - "{{ item.src }}"
+              - "{{ unit_bak_dir.path }}/{{ item.dst }}"
+          loop:
+            - src: /etc/systemd/system/pve-exporter.service
+              dst: pve-exporter.service
+            - src: /lib/systemd/system/alloy.service
+              dst: alloy.service
+          register: unit_move_result
+          changed_when: false
+
+        - name: Write temporary partial-install check wrapper playbook on controller
+          ansible.builtin.copy:
+            dest: "{{ wrapper_tmp.path }}"
+            mode: "0600"
+            content: |
+              ---
+              - name: Partial-install check
+                hosts: all
+                become: true
+                gather_facts: true
+                vars:
+                  pve_templates_dir: "{{ role_dir }}/templates"
+                  pve_token_secret: "sentinel-diff-pve-secret-r2"
+                  grafana_api_key: "sentinel-diff-grafana-key-r2"
+                  grafana_metrics_username: "sentinel-diff-grafana-user-r2"
+                  grafana_prometheus_url: "https://sentinel-diff-grafana-url-r2.example.invalid/api/prom/push"
+                vars_files:
+                  - "{{ role_dir }}/group_vars/monitoring.yml"
+                pre_tasks:
+                  - name: Self-match hostname and force config changes for partial-install check
+                    ansible.builtin.set_fact:
+                      pve_monitoring_expected_hostname: "{% raw %}{{ ansible_facts['hostname'] }}{% endraw %}"
+                      pve_node_label: "partial-check"
+                tasks:
+                  - name: Run monitoring tasks
+                    ansible.builtin.import_tasks: "{{ role_dir }}/tasks/main.yml"
+                  - name: Flush handlers
+                    ansible.builtin.meta: flush_handlers
+                handlers:
+                  - name: Import handlers
+                    ansible.builtin.import_tasks: "{{ role_dir }}/handlers/main.yml"
+          vars:
+            role_dir: "{{ playbook_dir }}/../.."
+          delegate_to: localhost
+          become: false
+
+        - name: Run partial-install check via ansible-playbook --check --diff
+          ansible.builtin.command:
+            argv:
+              - ansible-playbook
+              - --check
+              - --diff
+              - --limit
+              - "{{ inventory_hostname }}"
+              - -i
+              - "{{ lookup('env', 'MOLECULE_INVENTORY_FILE') }}"
+              - "{{ wrapper_tmp.path }}"
+          delegate_to: localhost
+          become: false
+          register: partial_check_out
+          changed_when: false
+          no_log: true
+
+        - name: Assert configs changed without leaking any of the four sentinels and unit tasks/handlers skipped
+          ansible.builtin.assert:
+            that:
+              - partial_check_out.rc == 0
+              - "'failed=0' in partial_check_out.stdout"
+              - "'sentinel-diff-pve-secret-r2' not in partial_combined"
+              - "'sentinel-diff-grafana-key-r2' not in partial_combined"
+              - "'sentinel-diff-grafana-user-r2' not in partial_combined"
+              - "'sentinel-diff-grafana-url-r2.example.invalid' not in partial_combined"
+              - >-
+                'changed: [' ~ inventory_hostname ~ ']' in
+                partial_check_out.stdout.split('TASK [Deploy pve-exporter config]')[1].split('TASK [Deploy pve-exporter systemd unit]')[0]
+              - >-
+                'skipping: [' ~ inventory_hostname ~ ']' in
+                partial_check_out.stdout.split('TASK [Enable pve-exporter service]')[1].split('TASK [Start pve-exporter service]')[0]
+              - >-
+                'skipping: [' ~ inventory_hostname ~ ']' in
+                partial_check_out.stdout.split('TASK [Start pve-exporter service]')[1].split('TASK [Add Grafana APT GPG key]')[0]
+              - >-
+                'changed: [' ~ inventory_hostname ~ ']' in
+                partial_check_out.stdout.split('TASK [Deploy Alloy configuration]')[1].split('TASK [Configure Alloy to use custom config path]')[0]
+              - >-
+                'skipping: [' ~ inventory_hostname ~ ']' in
+                partial_check_out.stdout.split('TASK [Enable Alloy service]')[1].split('TASK [Start Alloy service]')[0]
+              - >-
+                'skipping: [' ~ inventory_hostname ~ ']' in
+                partial_check_out.stdout.split('TASK [Start Alloy service]')[1].split('TASK [Flush handlers]')[0]
+              - "'RUNNING HANDLER [Restart pve-exporter]' in partial_check_out.stdout"
+              - >-
+                'skipping: [' ~ inventory_hostname ~ ']' in
+                partial_check_out.stdout.split('RUNNING HANDLER [Restart pve-exporter]')[1].split('RUNNING HANDLER [Restart alloy]')[0]
+              - "'RUNNING HANDLER [Restart alloy]' in partial_check_out.stdout"
+              - >-
+                'skipping: [' ~ inventory_hostname ~ ']' in
+                partial_check_out.stdout.split('RUNNING HANDLER [Restart alloy]')[1].split('PLAY RECAP')[0]
+            fail_msg: >-
+              Partial-install --check --diff failed expected assertions (output
+              suppressed to prevent leaking any sentinel).
+            quiet: true
+          vars:
+            partial_combined: "{{ partial_check_out.stdout ~ '\n' ~ partial_check_out.stderr }}"
+          no_log: true
+      always:
+        - name: Restore moved unit files when move succeeded
+          ansible.builtin.command:
+            argv:
+              - mv
+              - "{{ unit_bak_dir.path }}/{{ item.item.dst }}"
+              - "{{ item.item.src }}"
+          loop: "{{ unit_move_result.results | default([]) }}"
+          when: item.rc | default(1) == 0
+          changed_when: false
+
+        - name: Stat restored unit files
+          ansible.builtin.stat:
+            path: "{{ item.item }}"
+            checksum_algorithm: sha256
+          loop: "{{ units_before.results }}"
+          register: units_after
+
+        - name: Assert both unit files were restored with original checksums
+          ansible.builtin.assert:
+            that:
+              - item.0.stat.exists
+              - item.0.stat.checksum == item.1.stat.checksum
+            fail_msg: "{{ item.1.item }} failed to restore intact with original checksum"
+          loop: "{{ units_after.results | zip(units_before.results) | list }}"
+
+        - name: Remove temporary backup directory inside the container
+          ansible.builtin.file:
+            path: "{{ unit_bak_dir.path }}"
+            state: absent
+          when: unit_bak_dir is defined and unit_bak_dir.path is defined
+
+        - name: Remove temporary partial-install check wrapper playbook
+          ansible.builtin.file:
+            path: "{{ wrapper_tmp.path }}"
+            state: absent
+          when: wrapper_tmp is defined and wrapper_tmp.path is defined
+          delegate_to: localhost
+          become: false

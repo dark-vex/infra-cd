@@ -1,0 +1,45 @@
+---
+# Host identity and OS guard executed after fact gathering and before any
+# 1Password Connect lookup or host-modifying task.
+
+- name: Assert target is a Debian-family OS
+  ansible.builtin.assert:
+    that: ansible_facts['os_family'] == 'Debian'
+    fail_msg: "pve-monitoring supports Debian-family hosts only."
+    quiet: true
+
+- name: Evaluate mandatory expected hostname check without logging values
+  ansible.builtin.set_fact:
+    pve_mon_expected_host_valid: >-
+      {{ (pve_monitoring_expected_hostname is defined)
+         and (pve_monitoring_expected_hostname is string)
+         and ((pve_monitoring_expected_hostname | length) > 0)
+         and ((pve_monitoring_expected_hostname | trim) == pve_monitoring_expected_hostname)
+         and ((pve_monitoring_expected_hostname.split() | length) == 1) }}
+    pve_mon_hostname_matches: >-
+      {{ (pve_monitoring_expected_hostname is defined)
+         and (pve_monitoring_expected_hostname is string)
+         and (ansible_facts['hostname'] is defined)
+         and (ansible_facts['hostname'] == pve_monitoring_expected_hostname) }}
+  no_log: true
+  diff: false
+
+- name: Assert pve_monitoring_expected_hostname is defined and non-empty
+  ansible.builtin.assert:
+    that:
+      - pve_mon_expected_host_valid | bool
+    fail_msg: >-
+      pve_monitoring_expected_hostname is missing, empty, or contains
+      whitespace. Define the expected target hostname in
+      host_vars/<host>.sops.yaml before running pve-monitoring.
+    quiet: true
+
+- name: Assert target hostname matches expected host
+  ansible.builtin.assert:
+    that:
+      - pve_mon_hostname_matches | bool
+    fail_msg: >-
+      Target hostname does not match pve_monitoring_expected_hostname. Verify
+      ansible_host and pve_monitoring_expected_hostname in
+      host_vars/<host>.sops.yaml before proceeding.
+    quiet: true
