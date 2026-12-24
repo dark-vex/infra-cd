@@ -1,0 +1,81 @@
+---
+# Controller-only guard executed before any SSH connection or fact gathering.
+# Prevents Ansible from falling back to the inventory alias via DNS when
+# host_vars/<alias>.sops.yaml is missing or the SOPS vars plugin is disabled,
+# and enforces single-node launches by default.
+
+- name: Assert iredapd_max_nodes_per_run is a positive integer
+  ansible.builtin.assert:
+    that:
+      - (iredapd_max_nodes_per_run | default(1)) is integer
+      - (iredapd_max_nodes_per_run | default(1)) is not boolean
+      - (iredapd_max_nodes_per_run | default(1) | int) > 0
+    fail_msg: "iredapd_max_nodes_per_run must be a positive integer."
+    quiet: true
+
+- name: Evaluate target host count limit
+  ansible.builtin.set_fact:
+    iredapd_host_count_ok: >-
+      {{ (ansible_play_hosts_all | length) <= (iredapd_max_nodes_per_run | default(1) | int) }}
+  no_log: true
+  diff: false
+
+- name: Assert target play host count does not exceed iredapd_max_nodes_per_run
+  ansible.builtin.assert:
+    that:
+      - iredapd_host_count_ok | bool
+    fail_msg: >-
+      Too many hosts selected for this run (limit to at most
+      {{ iredapd_max_nodes_per_run | default(1) | int }} node(s) per launch
+      with --limit <alias>).
+    quiet: true
+
+- name: Evaluate encrypted target connection variables without logging values
+  ansible.builtin.set_fact:
+    iredapd_ansible_host_ok: >-
+      {{ (ansible_host is defined)
+         and (ansible_host is string)
+         and ((ansible_host | length) > 0)
+         and ((ansible_host | trim) == ansible_host)
+         and ((ansible_host.split() | length) == 1)
+         and ((ansible_host | lower | regex_replace('\.$', ''))
+              != (inventory_hostname | lower | regex_replace('\.$', ''))) }}
+    iredapd_expected_host_set_ok: >-
+      {{ (iredapd_expected_hostname is defined)
+         and (iredapd_expected_hostname is string)
+         and ((iredapd_expected_hostname | length) > 0)
+         and ((iredapd_expected_hostname | trim) == iredapd_expected_hostname)
+         and ((iredapd_expected_hostname.split() | length) == 1) }}
+  no_log: true
+  diff: false
+
+- name: Assert encrypted ansible_host is configured before connecting
+  ansible.builtin.assert:
+    that:
+      - iredapd_ansible_host_ok | bool
+    fail_msg: >-
+      Encrypted ansible_host is missing, empty, or identical to the inventory
+      alias. Create host_vars/{{ inventory_hostname }}.sops.yaml defining
+      ansible_host and iredapd_expected_hostname (encrypted with SOPS)
+      and ensure the community.sops.sops vars plugin is enabled.
+    quiet: true
+
+- name: Assert encrypted iredapd_expected_hostname is configured before connecting
+  ansible.builtin.assert:
+    that:
+      - iredapd_expected_host_set_ok | bool
+    fail_msg: >-
+      Encrypted iredapd_expected_hostname is missing, empty, or contains
+      whitespace. Define iredapd_expected_hostname in
+      host_vars/{{ inventory_hostname }}.sops.yaml before running this playbook.
+    quiet: true
+
+- name: Record controller target guard completion
+  ansible.builtin.set_fact:
+    iredapd_target_guard_ok: true
+  when:
+    - iredapd_host_count_ok | default(false) | bool
+    - iredapd_ansible_host_ok | default(false) | bool
+    - iredapd_expected_host_set_ok | default(false) | bool
+  no_log: true
+  diff: false

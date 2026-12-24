@@ -1,0 +1,607 @@
+---
+# Safe transactional update of ALLOWED_LOGIN_MISMATCH_SENDERS in
+# /opt/iredapd/settings.py within a supported static configuration subset.
+# Every task that handles the sender list, settings contents, or systemd
+# diagnostics sets `no_log: true` and `diff: false`.
+
+- name: Run preflight checks
+  ansible.builtin.import_tasks: preflight.yml
+
+- name: Plan iRedAPD settings update with byte-based AST validation
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - "{{ lookup('ansible.builtin.file', iredapd_files_dir ~ '/iredapd_settings_tool.py') }}"
+    stdin: >-
+      {{
+        {
+          'mode': 'plan',
+          'settings_path': iredapd_settings_path,
+          'service_name': iredapd_service_name,
+          'backup_dir': iredapd_backup_dir,
+          'senders': iredapd_senders_parsed,
+          'allow_inactive_start': iredapd_allow_inactive_start | bool,
+          'total_deadline': iredapd_total_deadline | int,
+        } | to_json
+      }}
+  environment:
+    IREDAPD_TOOL_TEST_HOOKS: "0"
+  register: iredapd_plan_exec
+  check_mode: false
+  changed_when: false
+  failed_when: false
+  no_log: true
+  diff: false
+
+- name: Record iRedAPD plan metadata without logging values
+  block:
+    - name: Decode iRedAPD plan result JSON
+      ansible.builtin.set_fact:
+        iredapd_plan_json: "{{ iredapd_plan_exec.stdout | from_json }}"
+        iredapd_plan_json_ok: "{{ iredapd_plan_exec.rc == 0 }}"
+      no_log: true
+      diff: false
+  rescue:
+    - name: Mark iRedAPD plan result JSON decoding as failed
+      ansible.builtin.set_fact:
+        iredapd_plan_json: {}
+        iredapd_plan_json_ok: false
+      no_log: true
+      diff: false
+
+- name: Extract iRedAPD plan fields without logging values
+  ansible.builtin.set_fact:
+    iredapd_plan_status: "{{ iredapd_plan_json.status | default('runner_error') }}"
+    iredapd_file_changed: "{{ iredapd_plan_json.file_changed | default(false) | bool }}"
+    iredapd_plan_snapshot: "{{ iredapd_plan_json.snapshot | default({}) }}"
+    iredapd_plan_candidate_sha256: "{{ iredapd_plan_json.candidate_sha256 | default('') }}"
+  no_log: true
+  diff: false
+
+- name: Assert iRedAPD plan runner returned structured status
+  ansible.builtin.assert:
+    that:
+      - iredapd_plan_json_ok | bool
+      - iredapd_plan_status != 'runner_error'
+    fail_msg: >-
+      Failed to inspect {{ iredapd_settings_path }} with the iRedAPD settings
+      planner. Verify python3 and systemd are healthy on the target host.
+    quiet: true
+
+- name: Assert no interrupted iRedAPD run is pending
+  ansible.builtin.assert:
+    that:
+      - iredapd_plan_status != 'pending_state_exists'
+    fail_msg: >-
+      An interrupted iRedAPD run left a pending-state file in
+      {{ iredapd_backup_dir }}. Inspect the live settings file, the backup
+      directory, and {{ iredapd_service_name }} health manually before removing
+      the pending-state file and re-running.
+    quiet: true
+
+- name: Assert iRedAPD settings file uses a supported UTF-8 encoding
+  ansible.builtin.assert:
+    that:
+      - iredapd_plan_status != 'unsupported_encoding'
+    fail_msg: >-
+      iRedAPD settings file {{ iredapd_settings_path }} declares a PEP 263
+      encoding cookie outside the supported UTF-8 subset (utf-8, utf8,
+      utf-8-sig, utf8-sig). No file was written and no service was restarted.
+    quiet: true
+
+- name: Assert iRedAPD settings file is valid UTF-8 without NUL bytes
+  ansible.builtin.assert:
+    that:
+      - iredapd_plan_status != 'decode_error'
+    fail_msg: >-
+      iRedAPD settings file {{ iredapd_settings_path }} could not be decoded as
+      UTF-8 or contains NUL bytes.
+    quiet: true
+
+- name: Assert iRedAPD settings file has valid Python syntax
+  ansible.builtin.assert:
+    that:
+      - iredapd_plan_status != 'syntax_error'
+    fail_msg: >-
+      iRedAPD settings file {{ iredapd_settings_path }} failed full-file Python
+      AST parsing. No file was written and no service was restarted.
+    quiet: true
+
+- name: Assert iRedAPD settings file stays within the supported static subset
+  ansible.builtin.assert:
+    that:
+      - iredapd_plan_status != 'unsupported_construct'
+    fail_msg: >-
+      iRedAPD settings file {{ iredapd_settings_path }} contains an unsupported
+      Python construct (wildcard import, dynamic namespace, importlib, exec,
+      eval, open reference, or non-target Load reference to
+      ALLOWED_LOGIN_MISMATCH_SENDERS). No file was written and no service was
+      restarted.
+    quiet: true
+
+- name: Assert iRedAPD settings file has an active ALLOWED_LOGIN_MISMATCH_SENDERS assignment
+  ansible.builtin.assert:
+    that:
+      - iredapd_plan_status != 'zero_assignments'
+    fail_msg: >-
+      iRedAPD settings file {{ iredapd_settings_path }} has no active
+      ALLOWED_LOGIN_MISMATCH_SENDERS assignment (comments and string literals
+      are ignored).
+    quiet: true
+
+- name: Assert iRedAPD settings file has only one ALLOWED_LOGIN_MISMATCH_SENDERS assignment
+  ansible.builtin.assert:
+    that:
+      - iredapd_plan_status != 'multiple_assignments'
+    fail_msg: >-
+      iRedAPD settings file {{ iredapd_settings_path }} contains two or more
+      active ALLOWED_LOGIN_MISMATCH_SENDERS assignments.
+    quiet: true
+
+- name: Assert ALLOWED_LOGIN_MISMATCH_SENDERS assignment does not span multiple lines
+  ansible.builtin.assert:
+    that:
+      - iredapd_plan_status != 'multiline_assignment'
+    fail_msg: >-
+      ALLOWED_LOGIN_MISMATCH_SENDERS in {{ iredapd_settings_path }} spans
+      multiple lines. Convert it to a single-line assignment before automating
+      updates.
+    quiet: true
+
+- name: Assert ALLOWED_LOGIN_MISMATCH_SENDERS assignment is unambiguous
+  ansible.builtin.assert:
+    that:
+      - iredapd_plan_status != 'ambiguous_assignment'
+    fail_msg: >-
+      ALLOWED_LOGIN_MISMATCH_SENDERS in {{ iredapd_settings_path }} has an
+      ambiguous, indented, compound, nested, imported, mutated, or
+      semicolon-shared binding. Review the file manually before running this
+      playbook.
+    quiet: true
+
+- name: Assert original ALLOWED_LOGIN_MISMATCH_SENDERS value is a literal sequence of strings
+  ansible.builtin.assert:
+    that:
+      - iredapd_plan_status != 'non_literal_original'
+    fail_msg: >-
+      Original ALLOWED_LOGIN_MISMATCH_SENDERS value in
+      {{ iredapd_settings_path }} is not a literal list, tuple, or set of
+      strings accepted by ast.literal_eval. No file was written and no service
+      was restarted.
+    quiet: true
+
+- name: Assert candidate iRedAPD settings round-trip matches requested sender list
+  ansible.builtin.assert:
+    that:
+      - iredapd_plan_status != 'candidate_mismatch'
+    fail_msg: >-
+      Candidate iRedAPD settings for {{ iredapd_settings_path }} failed
+      post-rewrite AST round-trip verification. No file was written and no
+      service was restarted.
+    quiet: true
+
+- name: Assert candidate iRedAPD settings passed py_compile syntax check
+  ansible.builtin.assert:
+    that:
+      - iredapd_plan_status != 'py_compile_failed'
+    fail_msg: >-
+      Candidate iRedAPD settings for {{ iredapd_settings_path }} failed
+      python3 -m py_compile syntax validation. No file was written and no
+      service was restarted.
+    quiet: true
+
+- name: Assert iRedAPD settings planning completed within deadline
+  ansible.builtin.assert:
+    that:
+      - iredapd_plan_status != 'deadline_exceeded'
+    fail_msg: >-
+      iRedAPD settings planner exceeded iredapd_total_deadline before
+      completing validation. No file was written and no service was restarted.
+    quiet: true
+
+- name: Assert iRedAPD systemd unit state could be queried cleanly
+  ansible.builtin.assert:
+    that:
+      - iredapd_plan_status != 'service_query_failed'
+    fail_msg: >-
+      Failed to query LoadState/ActiveState/InvocationID for
+      {{ iredapd_service_name }}.service cleanly via systemctl show. No file
+      was written and no service was restarted.
+    quiet: true
+
+- name: Assert active iRedAPD service provides InvocationID
+  ansible.builtin.assert:
+    that:
+      - iredapd_plan_status != 'service_no_invocation_id'
+    fail_msg: >-
+      Active unit {{ iredapd_service_name }}.service reported an empty
+      InvocationID (systemd 232 or newer is required for continuous-uptime
+      verification). No file was written and no service was restarted.
+    quiet: true
+
+- name: Assert iRedAPD service is active before applying changes
+  ansible.builtin.assert:
+    that:
+      - iredapd_plan_status != 'service_inactive_baseline'
+    fail_msg: >-
+      Systemd unit {{ iredapd_service_name }}.service is not active. Verify
+      service health or set iredapd_allow_inactive_start: true explicitly for
+      intentional maintenance startup (changed runs only).
+    quiet: true
+
+- name: Assert iRedAPD settings plan succeeded
+  ansible.builtin.assert:
+    that:
+      - iredapd_plan_status == 'ok'
+    fail_msg: >-
+      Failed to plan iRedAPD settings update for {{ iredapd_settings_path }}.
+    quiet: true
+
+- name: Report predicted iRedAPD settings change in check mode
+  ansible.builtin.debug:
+    msg: >-
+      {{ inventory_hostname }}: check mode — {{
+        'ALLOWED_LOGIN_MISMATCH_SENDERS in ' ~ iredapd_settings_path
+        ~ ' would be updated and ' ~ iredapd_service_name
+        ~ ' restarted (candidate passed AST round-trip and py_compile).'
+        if (iredapd_file_changed | bool)
+        else 'ALLOWED_LOGIN_MISMATCH_SENDERS in ' ~ iredapd_settings_path
+        ~ ' is already up to date; no file write or restart would occur.'
+      }}
+  changed_when: iredapd_file_changed | bool
+  when: ansible_check_mode
+
+- name: Apply iRedAPD settings update atomically under lock
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - "{{ lookup('ansible.builtin.file', iredapd_files_dir ~ '/iredapd_settings_tool.py') }}"
+    stdin: >-
+      {{
+        {
+          'mode': 'apply',
+          'settings_path': iredapd_settings_path,
+          'service_name': iredapd_service_name,
+          'backup_dir': iredapd_backup_dir,
+          'backup_retain': iredapd_backup_retain | int,
+          'senders': iredapd_senders_parsed,
+          'allow_inactive_start': iredapd_allow_inactive_start | bool,
+          'health_checks': iredapd_health_checks | int,
+          'health_interval': iredapd_health_interval | int,
+          'total_deadline': iredapd_total_deadline | int,
+          'snapshot': iredapd_plan_snapshot,
+          'candidate_sha256': iredapd_plan_candidate_sha256,
+        } | to_json
+      }}
+  environment:
+    IREDAPD_TOOL_TEST_HOOKS: "0"
+  register: iredapd_apply_exec
+  changed_when: >-
+    (iredapd_apply_exec.rc == 0)
+    and ('"changed": true' in iredapd_apply_exec.stdout)
+  failed_when: false
+  no_log: true
+  diff: false
+  when:
+    - not ansible_check_mode
+    - iredapd_file_changed | bool
+
+- name: Record iRedAPD apply metadata without logging values
+  when:
+    - not ansible_check_mode
+    - iredapd_file_changed | bool
+  block:
+    - name: Decode iRedAPD apply result JSON
+      ansible.builtin.set_fact:
+        iredapd_apply_json: "{{ iredapd_apply_exec.stdout | from_json }}"
+        iredapd_apply_json_ok: "{{ iredapd_apply_exec.rc == 0 }}"
+      no_log: true
+      diff: false
+  rescue:
+    - name: Mark iRedAPD apply result JSON decoding as failed
+      ansible.builtin.set_fact:
+        iredapd_apply_json: {}
+        iredapd_apply_json_ok: false
+      no_log: true
+      diff: false
+
+- name: Extract iRedAPD apply status without logging values
+  ansible.builtin.set_fact:
+    iredapd_apply_status: "{{ iredapd_apply_json.status | default('runner_error') }}"
+    iredapd_apply_reason: "{{ iredapd_apply_json.reason | default('') }}"
+    iredapd_apply_reset_failed_rc: "{{ iredapd_apply_json.reset_failed_rc | default('not_run') }}"
+    iredapd_apply_pycache_warning: "{{ iredapd_apply_json.pycache_warning | default('') }}"
+    iredapd_apply_prune_warning: "{{ iredapd_apply_json.prune_warning | default('') }}"
+  no_log: true
+  diff: false
+  when:
+    - not ansible_check_mode
+    - iredapd_file_changed | bool
+
+- name: Notice when stale __pycache__ cleanup reported a non-fatal warning
+  ansible.builtin.debug:
+    msg: >-
+      {{ inventory_hostname }}: non-fatal notice — stale bytecode cleanup under
+      __pycache__ beside {{ iredapd_settings_path }} reported
+      {{ iredapd_apply_pycache_warning }}.
+  when:
+    - not ansible_check_mode
+    - iredapd_file_changed | bool
+    - (iredapd_apply_pycache_warning | default('') | length) > 0
+
+- name: Notice when backup pruning reported a non-fatal warning
+  ansible.builtin.debug:
+    msg: >-
+      {{ inventory_hostname }}: non-fatal notice — backup pruning in
+      {{ iredapd_backup_dir }} reported {{ iredapd_apply_prune_warning }}.
+  when:
+    - not ansible_check_mode
+    - iredapd_file_changed | bool
+    - (iredapd_apply_prune_warning | default('') | length) > 0
+
+- name: Assert iRedAPD apply runner returned structured status
+  ansible.builtin.assert:
+    that:
+      - iredapd_apply_json_ok | bool
+      - iredapd_apply_status != 'runner_error'
+    fail_msg: >-
+      iRedAPD apply transaction failed unexpectedly before returning a status.
+      Inspect {{ iredapd_backup_dir }} (including any pending-state file) and
+      {{ iredapd_service_name }} status before re-running.
+    quiet: true
+  when:
+    - not ansible_check_mode
+    - iredapd_file_changed | bool
+
+- name: Assert iRedAPD lock was acquired within deadline
+  ansible.builtin.assert:
+    that:
+      - iredapd_apply_status != 'lock_timeout'
+    fail_msg: >-
+      Timed out waiting for exclusive lock in {{ iredapd_backup_dir }}.
+      Nothing was written and {{ iredapd_service_name }} was not restarted.
+    quiet: true
+  when:
+    - not ansible_check_mode
+    - iredapd_file_changed | bool
+
+- name: Assert no interrupted iRedAPD run is pending before apply
+  ansible.builtin.assert:
+    that:
+      - iredapd_apply_status != 'pending_state_exists'
+    fail_msg: >-
+      An interrupted iRedAPD run left a pending-state file in
+      {{ iredapd_backup_dir }}. Inspect the live settings file, the backup
+      directory, and {{ iredapd_service_name }} health manually before removing
+      the pending-state file and re-running.
+    quiet: true
+  when:
+    - not ansible_check_mode
+    - iredapd_file_changed | bool
+
+- name: Assert iRedAPD settings did not change concurrently during the run
+  ansible.builtin.assert:
+    that:
+      - iredapd_apply_status != 'concurrent_modification'
+    fail_msg: "settings.py changed during the run; nothing was written."
+    quiet: true
+  when:
+    - not ansible_check_mode
+    - iredapd_file_changed | bool
+
+- name: Assert iRedAPD systemd unit state could be queried cleanly before apply
+  ansible.builtin.assert:
+    that:
+      - iredapd_apply_status != 'service_query_failed'
+    fail_msg: >-
+      Failed to query LoadState/ActiveState/InvocationID for
+      {{ iredapd_service_name }}.service cleanly via systemctl show before
+      apply. Nothing was written.
+    quiet: true
+  when:
+    - not ansible_check_mode
+    - iredapd_file_changed | bool
+
+- name: Assert active iRedAPD service provides InvocationID before apply
+  ansible.builtin.assert:
+    that:
+      - iredapd_apply_status != 'service_no_invocation_id'
+    fail_msg: >-
+      Active unit {{ iredapd_service_name }}.service reported an empty
+      InvocationID before apply (systemd 232 or newer is required). Nothing
+      was written.
+    quiet: true
+  when:
+    - not ansible_check_mode
+    - iredapd_file_changed | bool
+
+- name: Assert iRedAPD service baseline remained active before apply
+  ansible.builtin.assert:
+    that:
+      - iredapd_apply_status != 'service_inactive_baseline'
+    fail_msg: >-
+      Systemd unit {{ iredapd_service_name }}.service became inactive before
+      apply. Nothing was written.
+    quiet: true
+  when:
+    - not ansible_check_mode
+    - iredapd_file_changed | bool
+
+- name: Assert iRedAPD backup suffix did not overflow 20 digits
+  ansible.builtin.assert:
+    that:
+      - iredapd_apply_status != 'backup_suffix_overflow'
+    fail_msg: >-
+      Backup suffix in {{ iredapd_backup_dir }} would exceed 20 digits.
+      Inspect and prune old backups manually before re-running. Nothing was
+      written and {{ iredapd_service_name }} was not restarted.
+    quiet: true
+  when:
+    - not ansible_check_mode
+    - iredapd_file_changed | bool
+
+- name: Assert iRedAPD backup creation succeeded
+  ansible.builtin.assert:
+    that:
+      - iredapd_apply_status != 'backup_failed'
+    fail_msg: >-
+      Failed to create a durable backup in {{ iredapd_backup_dir }}. Settings
+      were not replaced and {{ iredapd_service_name }} was not restarted.
+    quiet: true
+  when:
+    - not ansible_check_mode
+    - iredapd_file_changed | bool
+
+- name: Assert iRedAPD pending marker publication completed durably
+  ansible.builtin.assert:
+    that:
+      - iredapd_apply_status != 'pending_publish_uncertain'
+    fail_msg: >-
+      PENDING MARKER UNCERTAIN: directory fsync failed after publishing the
+      pending marker in {{ iredapd_backup_dir }}. Both the backup and the
+      pending marker may exist; {{ iredapd_settings_path }} was not replaced
+      and {{ iredapd_service_name }} was not restarted. Reconcile
+      {{ iredapd_backup_dir }} before re-running.
+    quiet: true
+  when:
+    - not ansible_check_mode
+    - iredapd_file_changed | bool
+
+- name: Assert iRedAPD pending marker cleanup succeeded
+  ansible.builtin.assert:
+    that:
+      - iredapd_apply_status != 'pending_cleanup_uncertain'
+    fail_msg: >-
+      PENDING CLEANUP UNCERTAIN: removal or directory fsync of the pending
+      marker in {{ iredapd_backup_dir }} could not be confirmed. Inspect live
+      {{ iredapd_settings_path }}, the backup directory, and
+      {{ iredapd_service_name }} health manually before re-running.
+    quiet: true
+  when:
+    - not ansible_check_mode
+    - iredapd_file_changed | bool
+
+- name: Assert iRedAPD pre-rename staging succeeded
+  ansible.builtin.assert:
+    that:
+      - iredapd_apply_status != 'write_failed_nothing_installed'
+    fail_msg: >-
+      Failed before replacing {{ iredapd_settings_path }}; nothing was
+      installed, the pending marker was cleared if published, and
+      {{ iredapd_service_name }} was not restarted.
+    quiet: true
+  when:
+    - not ansible_check_mode
+    - iredapd_file_changed | bool
+
+- name: Assert iRedAPD settings apply completed within deadline
+  ansible.builtin.assert:
+    that:
+      - iredapd_apply_status != 'deadline_exceeded'
+    fail_msg: >-
+      iRedAPD settings planner exceeded iredapd_total_deadline before
+      completing validation. No file was written and no service was restarted.
+    quiet: true
+  when:
+    - not ansible_check_mode
+    - iredapd_file_changed | bool
+
+- name: Assert compiled cache of old policy could be removed after replace
+  ansible.builtin.assert:
+    that:
+      - not ((iredapd_apply_status == 'commit_uncertain') and (iredapd_apply_reason == 'pycache_unlink_failed'))
+    fail_msg: >-
+      COMMIT UNCERTAIN: a compiled cache of the old policy could not be
+      removed; reconcile before running again. The pending-state file and
+      backup were preserved and {{ iredapd_service_name }} was not restarted.
+    quiet: true
+  when:
+    - not ansible_check_mode
+    - iredapd_file_changed | bool
+
+- name: Assert iRedAPD settings commit completed durably
+  ansible.builtin.assert:
+    that:
+      - iredapd_apply_status != 'commit_uncertain'
+    fail_msg: >-
+      COMMIT UNCERTAIN: {{ iredapd_settings_path }} may be installed after an
+      error at or after atomic rename (directory fsync, read-back digest, or
+      deadline exhaustion). The pending-state file and backup were preserved;
+      reconcile live settings and service policy before clearing the marker or
+      re-running.
+    quiet: true
+  when:
+    - not ansible_check_mode
+    - iredapd_file_changed | bool
+
+- name: Assert iRedAPD rollback did not encounter a concurrent modification conflict
+  ansible.builtin.assert:
+    that:
+      - iredapd_apply_status != 'rollback_conflict'
+    fail_msg: >-
+      {{ iredapd_service_name }} failed sustained health checks after update,
+      and automatic rollback was SKIPPED because {{ iredapd_settings_path }}
+      (content or metadata) or its backup no longer matched this run's
+      snapshot. Both versions and the pending-state file were preserved;
+      nothing was overwritten or restarted.
+    quiet: true
+  when:
+    - not ansible_check_mode
+    - iredapd_file_changed | bool
+
+- name: Assert iRedAPD rollback restore succeeded
+  ansible.builtin.assert:
+    that:
+      - iredapd_apply_status != 'rollback_restore_failed'
+    fail_msg: >-
+      {{ iredapd_service_name }} failed sustained health checks after update,
+      and restoring the backup to {{ iredapd_settings_path }} FAILED. The
+      pending-state file and backup were preserved; recover manually.
+    quiet: true
+  when:
+    - not ansible_check_mode
+    - iredapd_file_changed | bool
+
+- name: Assert iRedAPD recovery restart stayed active after rollback
+  ansible.builtin.assert:
+    that:
+      - iredapd_apply_status != 'rollback_restart_failed'
+    fail_msg: >-
+      {{ iredapd_service_name }} failed sustained health checks after update.
+      Previous settings were restored from backup, but the recovery restart did
+      not stay active (reset-failed rc: {{ iredapd_apply_reset_failed_rc }}).
+      The pending-state file was preserved; investigate service logs
+      immediately.
+    quiet: true
+  when:
+    - not ansible_check_mode
+    - iredapd_file_changed | bool
+
+- name: Assert iRedAPD service stayed active after update (rolled back cleanly)
+  ansible.builtin.assert:
+    that:
+      - iredapd_apply_status != 'rolled_back_active'
+    fail_msg: >-
+      {{ iredapd_service_name }} failed sustained health checks after updating
+      {{ iredapd_settings_path }}. Previous settings were restored from backup,
+      the recovery restart stayed active (reset-failed rc:
+      {{ iredapd_apply_reset_failed_rc }}), and the pending-state file was
+      cleared. Investigate service logs before re-running.
+    quiet: true
+  when:
+    - not ansible_check_mode
+    - iredapd_file_changed | bool
+
+- name: Assert iRedAPD apply transaction succeeded
+  ansible.builtin.assert:
+    that:
+      - iredapd_apply_status == 'ok'
+    fail_msg: >-
+      iRedAPD apply transaction did not complete cleanly for
+      {{ iredapd_settings_path }}.
+    quiet: true
+  when:
+    - not ansible_check_mode
+    - iredapd_file_changed | bool
