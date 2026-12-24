@@ -25,6 +25,9 @@ netbird_packages:
 # management server to join).
 netbird_join: true
 
+# Dedicated non-root sudo user created by bootstrap.yml (CODE-175).
+netbird_ansible_user: ansible
+
 # Where playbook.yml reads the setup key (a 1Password item with that field).
 netbird_setup_key_item: NetBird_bgy_router
 netbird_setup_key_vault: k8s_secrets
