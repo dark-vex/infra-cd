@@ -1,0 +1,19 @@
+---
+# Static inventory for AWX (`iredapd-check` / `iredapd-apply`, admin-only).
+# No real hostnames, FQDNs, or IP addresses are committed here.
+#
+# Replace/add opaque mail-policy node aliases below and create matching
+# SOPS-encrypted files at `host_vars/<alias>.sops.yaml` under the extended
+# AWX ops SOPS rule (owner + AWX ops age keys) defining BOTH:
+#   - `ansible_host`              : real target IP/address
+#   - `iredapd_expected_hostname` : live target short hostname
+#   - `ansible_port`              : optional SSH port (omit only if TCP/22)
+#
+# Play 1 refuses to connect if `ansible_host` or `iredapd_expected_hostname`
+# is missing, empty, or if `ansible_host` matches the inventory alias
+# (case-insensitive, ignoring one trailing dot).
+all:
+  children:
+    iredapd:
+      hosts:
+        mail-node-01: {}

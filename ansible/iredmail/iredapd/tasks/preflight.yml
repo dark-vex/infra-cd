@@ -1,0 +1,320 @@
+---
+# Fail loud, before reading or modifying settings.py, if the host runtime,
+# control parameters, 1Password-sourced sender list, target file, or systemd
+# unit are missing or malformed. Never prints sender addresses or secrets.
+
+- name: Run host runtime and mandatory expected-hostname checks
+  ansible.builtin.import_tasks: preflight_host.yml
+
+- name: Assert iredapd_allow_empty_list is a boolean
+  ansible.builtin.assert:
+    that:
+      - iredapd_allow_empty_list is defined
+      - iredapd_allow_empty_list is boolean
+    fail_msg: "iredapd_allow_empty_list must be a boolean (true or false)."
+    quiet: true
+
+- name: Assert iredapd_allow_inactive_start is a boolean
+  ansible.builtin.assert:
+    that:
+      - iredapd_allow_inactive_start is defined
+      - iredapd_allow_inactive_start is boolean
+    fail_msg: "iredapd_allow_inactive_start must be a boolean (true or false)."
+    quiet: true
+
+- name: Assert iredapd_max_senders is a positive integer
+  ansible.builtin.assert:
+    that:
+      - iredapd_max_senders is defined
+      - iredapd_max_senders is integer
+      - iredapd_max_senders is not boolean
+      - (iredapd_max_senders | int) > 0
+    fail_msg: "iredapd_max_senders must be a positive integer."
+    quiet: true
+
+- name: Assert iredapd_backup_retain is a positive integer
+  ansible.builtin.assert:
+    that:
+      - iredapd_backup_retain is defined
+      - iredapd_backup_retain is integer
+      - iredapd_backup_retain is not boolean
+      - (iredapd_backup_retain | int) > 0
+    fail_msg: "iredapd_backup_retain must be a positive integer."
+    quiet: true
+
+- name: Assert iredapd_health_checks is an integer in 1..30
+  ansible.builtin.assert:
+    that:
+      - iredapd_health_checks is defined
+      - iredapd_health_checks is integer
+      - iredapd_health_checks is not boolean
+      - (iredapd_health_checks | int) >= 1
+      - (iredapd_health_checks | int) <= 30
+    fail_msg: "iredapd_health_checks must be an integer between 1 and 30."
+    quiet: true
+
+- name: Assert iredapd_health_interval is an integer in 1..10
+  ansible.builtin.assert:
+    that:
+      - iredapd_health_interval is defined
+      - iredapd_health_interval is integer
+      - iredapd_health_interval is not boolean
+      - (iredapd_health_interval | int) >= 1
+      - (iredapd_health_interval | int) <= 10
+    fail_msg: "iredapd_health_interval must be an integer between 1 and 10."
+    quiet: true
+
+- name: Assert worst-case health-check budget fits inside 1800s template timeout
+  ansible.builtin.assert:
+    that:
+      - (2 * ((iredapd_health_checks | int) - 1) * (iredapd_health_interval | int) + 120) < 1800
+    fail_msg: >-
+      Worst-case health-check budget (2 * (checks - 1) * interval + 120) must
+      be strictly less than the 1800s AWX template timeout.
+    quiet: true
+
+- name: Assert iredapd_total_deadline is within safe monotonic bounds
+  ansible.builtin.assert:
+    that:
+      - iredapd_total_deadline is defined
+      - iredapd_total_deadline is integer
+      - iredapd_total_deadline is not boolean
+      - (iredapd_total_deadline | int) >= (2 * ((iredapd_health_checks | int) - 1) * (iredapd_health_interval | int) + 120)
+      - (iredapd_total_deadline | int) <= 1680
+    fail_msg: >-
+      iredapd_total_deadline must be an integer between
+      2 * (iredapd_health_checks - 1) * iredapd_health_interval + 120 and 1680
+      seconds.
+    quiet: true
+
+- name: Parse iRedAPD sender list JSON without logging values
+  block:
+    - name: Require raw JSON string before decoding
+      ansible.builtin.assert:
+        that:
+          - iredapd_login_mismatch_senders_raw is defined
+          - iredapd_login_mismatch_senders_raw is string
+          - (iredapd_login_mismatch_senders_raw | trim | length) > 0
+        fail_msg: "iRedAPD sender list raw value must be a non-empty JSON string."
+        quiet: true
+      no_log: true
+      diff: false
+
+    - name: Decode iRedAPD sender list JSON
+      ansible.builtin.set_fact:
+        iredapd_senders_parsed: "{{ iredapd_login_mismatch_senders_raw | from_json }}"
+        iredapd_senders_json_ok: true
+      no_log: true
+      diff: false
+  rescue:
+    - name: Mark iRedAPD sender list JSON decoding as failed without logging values
+      ansible.builtin.set_fact:
+        iredapd_senders_parsed: null
+        iredapd_senders_json_ok: false
+      no_log: true
+      diff: false
+
+- name: Evaluate iRedAPD sender list structure without logging values
+  ansible.builtin.set_fact:
+    iredapd_senders_is_list: >-
+      {{ (iredapd_senders_json_ok | default(false) | bool)
+         and (iredapd_senders_parsed is sequence)
+         and (iredapd_senders_parsed is not string)
+         and (iredapd_senders_parsed is not mapping) }}
+  no_log: true
+  diff: false
+
+- name: Evaluate iRedAPD sender list bounds and element types without logging values
+  ansible.builtin.set_fact:
+    iredapd_senders_empty_ok: >-
+      {{ (not (iredapd_senders_is_list | bool))
+         or ((iredapd_senders_parsed | length) > 0)
+         or (iredapd_allow_empty_list | bool) }}
+    iredapd_senders_cap_ok: >-
+      {{ (not (iredapd_senders_is_list | bool))
+         or ((iredapd_senders_parsed | length) <= (iredapd_max_senders | int)) }}
+    iredapd_senders_all_strings: >-
+      {{ (not (iredapd_senders_is_list | bool))
+         or ((iredapd_senders_parsed | reject('string') | list | length) == 0) }}
+  no_log: true
+  diff: false
+
+- name: Assert iRedAPD sender list is a valid JSON array
+  ansible.builtin.assert:
+    that:
+      - iredapd_senders_is_list | bool
+    fail_msg: >-
+      iRedAPD sender list is missing, invalid JSON, or not a JSON array.
+      Check 1Password item
+      '{{ iredapd_1password_item | default("iRedAPD_Login_Mismatch_Senders") }}'
+      (vault '{{ iredapd_1password_vault | default("k8s_secrets") }}'), field
+      '{{ iredapd_1password_field | default("list") }}'.
+    quiet: true
+
+- name: Assert iRedAPD sender list is not empty unless explicitly allowed
+  ansible.builtin.assert:
+    that:
+      - iredapd_senders_empty_ok | bool
+    fail_msg: >-
+      iRedAPD sender list is empty. Set iredapd_allow_empty_list: true
+      explicitly if clearing ALLOWED_LOGIN_MISMATCH_SENDERS is intentional.
+    quiet: true
+
+- name: Assert iRedAPD sender list does not exceed maximum length
+  ansible.builtin.assert:
+    that:
+      - iredapd_senders_cap_ok | bool
+    fail_msg: >-
+      iRedAPD sender list exceeds iredapd_max_senders ({{ iredapd_max_senders }}).
+      Verify the list in 1Password item
+      '{{ iredapd_1password_item | default("iRedAPD_Login_Mismatch_Senders") }}'
+      or raise iredapd_max_senders intentionally.
+    quiet: true
+
+- name: Assert every iRedAPD sender entry is a string
+  ansible.builtin.assert:
+    that:
+      - iredapd_senders_all_strings | bool
+    fail_msg: >-
+      Every entry in the iRedAPD sender list JSON array must be a string.
+    quiet: true
+
+# Run regex and `unique` strictly AFTER every entry is verified to be a string,
+# so nested lists/dicts never trigger hashability errors inside `unique`.
+- name: Evaluate iRedAPD sender e-mail format and uniqueness without logging values
+  ansible.builtin.set_fact:
+    iredapd_senders_all_valid_emails: >-
+      {%- set _ns = namespace(ok=true) -%}
+      {%- for _e in iredapd_senders_parsed -%}
+        {%- if (
+              (_e | length) == 0
+              or (_e | length) > 254
+              or (_e != (_e | lower))
+              or ((_e | select('equalto', '@') | list | length) != 1)
+              or (_e is search('\s'))
+              or (iredapd_squote in _e)
+              or (iredapd_dquote in _e)
+              or (',' in _e)
+              or (iredapd_backslash in _e)
+              or ('\n' in _e)
+              or ('\r' in _e)
+              or (not (_e is match(_email_re)))
+              or (_e.split('@')[0].startswith('.'))
+              or (_e.split('@')[0].endswith('.'))
+              or ('..' in _e.split('@')[0])
+              or ((_e.split('@')[1] | length) > 253)
+              or (_e.split('@')[1] is search('(^|\.)xn--'))
+            ) -%}
+          {%- set _ns.ok = false -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {{ _ns.ok }}
+    iredapd_senders_no_duplicates: >-
+      {{ (iredapd_senders_parsed | unique | list | length) == (iredapd_senders_parsed | length) }}
+  vars:
+    iredapd_backslash: '\'
+    iredapd_dquote: '"'
+    iredapd_squote: "'"
+    _local_re: '[a-z0-9_%+-](?:[a-z0-9._%+-]{0,62}[a-z0-9_%+-])?'
+    _domain_re: '(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}'
+    _email_re: "{{ '^' ~ _local_re ~ '@' ~ _domain_re ~ '\\Z' }}"
+  no_log: true
+  diff: false
+
+- name: Assert every iRedAPD sender entry is a valid lowercase e-mail address
+  ansible.builtin.assert:
+    that:
+      - iredapd_senders_all_valid_emails | bool
+    fail_msg: >-
+      One or more entries in the iRedAPD sender list are not valid lowercase
+      ASCII e-mail addresses (ASCII-only subset, local part max 64 chars,
+      exactly one '@', no IDN xn-- labels, valid ASCII TLD, and no whitespace,
+      quotes, commas, backslashes, or newlines).
+    quiet: true
+
+- name: Assert iRedAPD sender list has no duplicate entries
+  ansible.builtin.assert:
+    that:
+      - iredapd_senders_no_duplicates | bool
+    fail_msg: >-
+      iRedAPD sender list contains duplicate entries. Remove duplicates in
+      1Password item
+      '{{ iredapd_1password_item | default("iRedAPD_Login_Mismatch_Senders") }}'.
+    quiet: true
+
+- name: Stat iRedAPD settings file
+  ansible.builtin.stat:
+    path: "{{ iredapd_settings_path }}"
+    follow: true
+    get_checksum: false
+    get_mime: false
+  register: iredapd_settings_stat
+  check_mode: false
+
+- name: Assert iRedAPD settings file exists
+  ansible.builtin.assert:
+    that:
+      - iredapd_settings_stat.stat.exists
+      - iredapd_settings_stat.stat.isreg
+    fail_msg: >-
+      iRedAPD settings file {{ iredapd_settings_path }} is missing or not a
+      regular file. Verify iRedAPD is installed on the target host.
+    quiet: true
+
+- name: Assert iredapd_unit_query_timeout is a positive integer
+  ansible.builtin.assert:
+    that:
+      - iredapd_unit_query_timeout is defined
+      - iredapd_unit_query_timeout is integer
+      - iredapd_unit_query_timeout is not boolean
+      - (iredapd_unit_query_timeout | int) > 0
+    fail_msg: "iredapd_unit_query_timeout must be a positive integer."
+    quiet: true
+
+- name: Assert iredapd_unit_query_kill_after is a positive integer
+  ansible.builtin.assert:
+    that:
+      - iredapd_unit_query_kill_after is defined
+      - iredapd_unit_query_kill_after is integer
+      - iredapd_unit_query_kill_after is not boolean
+      - (iredapd_unit_query_kill_after | int) > 0
+    fail_msg: "iredapd_unit_query_kill_after must be a positive integer."
+    quiet: true
+
+- name: Check iRedAPD systemd unit load state
+  ansible.builtin.command:
+    argv:
+      - timeout
+      - "--kill-after={{ iredapd_unit_query_kill_after | default(5) | int }}s"
+      - "{{ iredapd_unit_query_timeout | default(20) | int }}"
+      - systemctl
+      - show
+      - -p
+      - LoadState
+      - --value
+      - "{{ iredapd_service_name }}.service"
+  register: iredapd_unit_load_state
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  no_log: true
+  diff: false
+
+- name: Assert iRedAPD systemd unit query did not time out
+  ansible.builtin.assert:
+    that:
+      - iredapd_unit_load_state.rc not in [124, 137, 143, -9, -15]
+    fail_msg: >-
+      Timed out querying LoadState for {{ iredapd_service_name }}.service via
+      systemctl show. Verify systemd is responsive on the target host.
+    quiet: true
+
+- name: Assert iRedAPD systemd unit is installed
+  ansible.builtin.assert:
+    that:
+      - iredapd_unit_load_state.rc == 0
+      - (iredapd_unit_load_state.stdout | trim) == 'loaded'
+    fail_msg: >-
+      Systemd unit {{ iredapd_service_name }}.service is not installed or not
+      loaded on the target host.
+    quiet: true

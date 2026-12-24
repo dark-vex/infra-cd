@@ -1,16 +1,3572 @@
 ---
-- name: Verify iRedAPD settings update
+- name: Verify converge state, raw bytes, backup invariants, and safety structure
+  hosts: all
+  become: true
+  gather_facts: true
+
+  vars_files:
+    - ../../group_vars/iredapd.yml
+
+  vars:
+    iredapd_files_dir: "{{ playbook_dir }}/../../files"
+    iredapd_expected_hostname: "{{ ansible_facts['hostname'] }}"
+    expected_prefix: |
+      # Synthetic iRedAPD settings for Molecule testing
+      listen_address = "127.0.0.1"
+      listen_port = 7777
+      backend = 'ldap'
+      iredapd_db_password = 'neighbor-db-sentinel-secret'
+      # ALLOWED_LOGIN_MISMATCH_SENDERS = ['commented@example.invalid']
+    expected_suffix: |
+      ALLOWED_LOGIN_MISMATCH_SENDERS_EXTRA = ['keep@example.invalid']
+      plugins = ["reject_null_sender", "wblist_rdns"]
+    original_content: |
+      # Synthetic iRedAPD settings for Molecule testing
+      listen_address = "127.0.0.1"
+      listen_port = 7777
+      backend = 'ldap'
+      iredapd_db_password = 'neighbor-db-sentinel-secret'
+      # ALLOWED_LOGIN_MISMATCH_SENDERS = ['commented@example.invalid']
+      ALLOWED_LOGIN_MISMATCH_SENDERS = []
+      ALLOWED_LOGIN_MISMATCH_SENDERS_EXTRA = ['keep@example.invalid']
+      plugins = ["reject_null_sender", "wblist_rdns"]
+
+  tasks:
+    - name: Stat /opt/iredapd/settings.py
+      ansible.builtin.stat:
+        path: /opt/iredapd/settings.py
+        get_checksum: false
+        get_mime: false
+      register: settings_stat
+
+    - name: Assert /opt/iredapd/settings.py preserved owner, group, and mode
+      ansible.builtin.assert:
+        that:
+          - settings_stat.stat.exists
+          - settings_stat.stat.isreg
+          - settings_stat.stat.pw_name == 'root'
+          - settings_stat.stat.gr_name == 'adm'
+          - settings_stat.stat.mode == '0640'
+        fail_msg: "settings.py did not preserve root:adm 0640 ownership/mode."
+
+    - name: Verify exact parsed list and raw-byte neighbour preservation
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - |
+            import ast, base64, json, sys
+            prefix = base64.b64decode(sys.argv[1])
+            suffix = base64.b64decode(sys.argv[2])
+            expected_list = json.loads(sys.argv[3])
+            with open("/opt/iredapd/settings.py", "rb") as fh:
+                raw = fh.read()
+            tree = ast.parse(raw)
+            found = [
+                ast.literal_eval(n.value)
+                for n in tree.body
+                if isinstance(n, ast.Assign)
+                and len(n.targets) == 1
+                and isinstance(n.targets[0], ast.Name)
+                and n.targets[0].id == "ALLOWED_LOGIN_MISMATCH_SENDERS"
+            ]
+            assert found == [expected_list], f"unexpected value: {found!r}"
+            target_line = (
+                b"ALLOWED_LOGIN_MISMATCH_SENDERS = "
+                + json.dumps(expected_list, ensure_ascii=True).encode("ascii")
+                + b"\n"
+            )
+            assert raw == prefix + target_line + suffix, "raw bytes mismatch"
+          - "{{ expected_prefix | b64encode }}"
+          - "{{ expected_suffix | b64encode }}"
+          - '["alice@example.invalid", "bob@example.invalid"]'
+      changed_when: false
+      no_log: true
+
+    - name: Stat backup directory /var/backups/iredapd
+      ansible.builtin.stat:
+        path: /var/backups/iredapd
+        get_checksum: false
+        get_mime: false
+      register: backup_dir_stat
+
+    - name: Assert backup directory is root:root 0700
+      ansible.builtin.assert:
+        that:
+          - backup_dir_stat.stat.exists
+          - backup_dir_stat.stat.isdir
+          - backup_dir_stat.stat.pw_name == 'root'
+          - backup_dir_stat.stat.gr_name == 'root'
+          - backup_dir_stat.stat.mode == '0700'
+        fail_msg: "/var/backups/iredapd must be root:root mode 0700."
+
+    - name: Stat pending-state marker after converge
+      ansible.builtin.stat:
+        path: /var/backups/iredapd/.iredapd.pending.json
+        get_checksum: false
+        get_mime: false
+      register: pending_after_converge
+
+    - name: Assert pending-state marker was cleared after converge
+      ansible.builtin.assert:
+        that:
+          - not pending_after_converge.stat.exists
+        fail_msg: "Pending-state marker remained after successful converge."
+
+    - name: Find backups in /var/backups/iredapd
+      ansible.builtin.find:
+        paths: /var/backups/iredapd
+        patterns: "settings.py.*"
+        file_type: file
+      register: backups_after_converge
+
+    - name: Assert initial backup exists with mode 0600, root:root, and exact raw bytes
+      ansible.builtin.assert:
+        that:
+          - backups_after_converge.files | length == 1
+          - backups_after_converge.files[0].mode == '0600'
+          - backups_after_converge.files[0].pw_name == 'root'
+          - backups_after_converge.files[0].gr_name == 'root'
+        fail_msg: "Backup file missing or wrong ownership/mode (expected root:root 0600)."
+
+    - name: Verify initial backup matches original settings.py raw bytes
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - |
+            import base64, sys
+            with open(sys.argv[1], "rb") as fh:
+                actual = fh.read()
+            expected = base64.b64decode(sys.argv[2])
+            assert actual == expected, "backup raw bytes differ"
+          - "{{ backups_after_converge.files[0].path }}"
+          - "{{ original_content | b64encode }}"
+      changed_when: false
+      no_log: true
+
+    - name: Assert iredapd.service is active
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - is-active
+          - iredapd
+      register: iredapd_active
+      changed_when: false
+      failed_when: iredapd_active.rc != 0 or (iredapd_active.stdout | trim) != 'active'
+
+    - name: Record iredapd MainPID before no-op rerun
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - show
+          - -p
+          - MainPID
+          - --value
+          - iredapd.service
+      register: pid_before_noop
+      changed_when: false
+
+    - name: Re-run tasks with identical list (must not restart)
+      ansible.builtin.import_tasks: ../../tasks/main.yml
+      vars:
+        iredapd_login_mismatch_senders_raw: '["alice@example.invalid", "bob@example.invalid"]'
+
+    - name: Record iredapd MainPID after no-op rerun
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - show
+          - -p
+          - MainPID
+          - --value
+          - iredapd.service
+      register: pid_after_noop
+      changed_when: false
+
+    - name: Assert unchanged run did not restart iredapd
+      ansible.builtin.assert:
+        that:
+          - (pid_before_noop.stdout | trim) | int > 0
+          - (pid_after_noop.stdout | trim) | int == (pid_before_noop.stdout | trim) | int
+        fail_msg: "iredapd restarted even though settings.py did not change."
+
+    # --- Skewed backup suffixes, total retention=5, overflow, non-ASCII, symlink safety ---
+    - name: Create skewed backup fixture temp dir
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: iredapd-skew-bak.
+      register: skew_dir
+
+    - name: Test backup monotonicity, total retain=5, overflow, lstat symlink safety
+      block:
+        - name: Create symlink target sentinel outside backup dir
+          ansible.builtin.copy:
+            dest: "{{ skew_dir.path }}/symlink-target.txt"
+            mode: "0600"
+            content: "do-not-delete"
+
+        - name: Create isolated backup directory with skewed epochs, non-ASCII, and symlink
+          ansible.builtin.command:
+            argv:
+              - python3
+              - -c
+              - |
+                import os, sys
+                d = os.path.join(sys.argv[1], "backups")
+                os.makedirs(d, mode=0o700)
+                os.chown(d, 0, 0)
+                for s in (1000000001, 9999999991, 9999999992, 9999999993, 9999999994, 9999999995):
+                    p = os.path.join(d, f"settings.py.{s}")
+                    with open(p, "wb") as fh:
+                        fh.write(b"old")
+                    os.chown(p, 0, 0)
+                    os.chmod(p, 0o600)
+                na = os.path.join(d, "settings.py.\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669\u0660")
+                with open(na, "wb") as fh:
+                    fh.write(b"nonascii")
+                os.chown(na, 0, 0)
+                os.chmod(na, 0o600)
+                os.symlink(
+                    os.path.join(sys.argv[1], "symlink-target.txt"),
+                    os.path.join(d, "settings.py.9999999999"),
+                )
+              - "{{ skew_dir.path }}"
+          changed_when: false
+
+        - name: Apply change using skewed backup dir (must retain 5 TOTAL)
+          ansible.builtin.import_tasks: ../../tasks/main.yml
+          vars:
+            iredapd_backup_dir: "{{ skew_dir.path }}/backups"
+            iredapd_login_mismatch_senders_raw: '["carol@example.invalid"]'
+            iredapd_health_checks: 2
+            iredapd_health_interval: 1
+
+        - name: Record iredapd MainPID after changed run
+          ansible.builtin.command:
+            argv:
+              - systemctl
+              - show
+              - -p
+              - MainPID
+              - --value
+              - iredapd.service
+          register: pid_after_change
+          changed_when: false
+
+        - name: Assert changed run restarted iredapd to a new positive PID
+          ansible.builtin.assert:
+            that:
+              - (pid_after_change.stdout | trim) | int > 0
+              - (pid_after_change.stdout | trim) | int != (pid_before_noop.stdout | trim) | int
+            fail_msg: "iredapd did not restart to a new positive PID after settings.py changed."
+
+        - name: Assert exact 5 TOTAL retained backups, non-ASCII file, and symlink untouched
+          ansible.builtin.command:
+            argv:
+              - python3
+              - -c
+              - |
+                import os, stat, sys
+                d = os.path.join(sys.argv[1], "backups")
+                target = os.path.join(sys.argv[1], "symlink-target.txt")
+                names = set(os.listdir(d))
+                expected_regular = {
+                    "settings.py.9999999992",
+                    "settings.py.9999999993",
+                    "settings.py.9999999994",
+                    "settings.py.9999999995",
+                    "settings.py.9999999996",
+                }
+                non_ascii = "settings.py.\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669\u0660"
+                assert "settings.py.1000000001" not in names, "oldest backup not pruned"
+                assert "settings.py.9999999991" not in names, "6th backup not pruned"
+                assert non_ascii in names, "non-ASCII digit file was unexpectedly removed"
+                sym = os.path.join(d, "settings.py.9999999999")
+                assert stat.S_ISLNK(os.lstat(sym).st_mode), "matching symlink removed or replaced"
+                assert os.path.isfile(target), "symlink target removed"
+                actual_regs = {
+                    n for n in names
+                    if n.startswith("settings.py.") and n[12:].isascii() and n[12:].isdigit()
+                    and stat.S_ISREG(os.lstat(os.path.join(d, n)).st_mode)
+                }
+                assert actual_regs == expected_regular, f"unexpected regular backups: {actual_regs}"
+                new_bak = os.path.join(d, "settings.py.9999999996")
+                st = os.lstat(new_bak)
+                assert stat.S_ISREG(st.st_mode) and stat.S_IMODE(st.st_mode) == 0o600
+                assert st.st_uid == 0 and st.st_gid == 0
+              - "{{ skew_dir.path }}"
+          changed_when: false
+
+        - name: Test 20-digit all-nines backup suffix overflow refuses cleanly
+          ansible.builtin.command:
+            argv:
+              - python3
+              - -c
+              - |
+                import os, sys
+                d = os.path.join(sys.argv[1], "overflow")
+                os.makedirs(d, mode=0o700)
+                os.chown(d, 0, 0)
+                p = os.path.join(d, "settings.py." + ("9" * 20))
+                with open(p, "wb") as fh:
+                    fh.write(b"max")
+                os.chown(p, 0, 0)
+                os.chmod(p, 0o600)
+              - "{{ skew_dir.path }}"
+          changed_when: false
+
+        - name: Verify backup suffix overflow fails with exact static task and message
+          block:
+            - name: Run tasks against overflow backup directory
+              ansible.builtin.import_tasks: ../../tasks/main.yml
+              vars:
+                iredapd_backup_dir: "{{ skew_dir.path }}/overflow"
+                iredapd_login_mismatch_senders_raw: '["overflow@example.invalid"]'
+                iredapd_health_checks: 2
+                iredapd_health_interval: 1
+            - name: Fail if overflow was allowed
+              ansible.builtin.fail:
+                msg: "SENTINEL"
+          rescue:
+            - name: Assert exact overflow task and message
+              ansible.builtin.assert:
+                that:
+                  - ansible_failed_task.name == 'Assert iRedAPD backup suffix did not overflow 20 digits'
+                  - >-
+                    ansible_failed_result.msg ==
+                    ('Backup suffix in ' ~ skew_dir.path ~ '/overflow would'
+                     ~ ' exceed 20 digits. Inspect and prune old backups'
+                     ~ ' manually before re-running. Nothing was written and'
+                     ~ ' iredapd was not restarted.')
+      always:
+        - name: Remove skewed backup test directory
+          ansible.builtin.file:
+            path: "{{ skew_dir.path }}"
+            state: absent
+          when: skew_dir is defined and skew_dir.path is defined
+
+    # --- Positive email edge cases (ASCII-only subset, no IDN xn--) ---
+    - name: Apply valid ASCII edge-case local parts
+      ansible.builtin.import_tasks: ../../tasks/main.yml
+      vars:
+        iredapd_login_mismatch_senders_raw: '["_ops@example.invalid", "a+@example.invalid"]'
+        iredapd_health_checks: 2
+        iredapd_health_interval: 1
+
+    - name: Apply empty list with explicit iredapd_allow_empty_list true
+      ansible.builtin.import_tasks: ../../tasks/main.yml
+      vars:
+        iredapd_login_mismatch_senders_raw: '[]'
+        iredapd_allow_empty_list: true
+        iredapd_health_checks: 2
+        iredapd_health_interval: 1
+
+    - name: Assert empty list was written when explicitly allowed
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - |
+            import ast
+            with open("/opt/iredapd/settings.py", "rb") as fh:
+                tree = ast.parse(fh.read())
+            for node in tree.body:
+                if (
+                    isinstance(node, ast.Assign)
+                    and len(node.targets) == 1
+                    and isinstance(node.targets[0], ast.Name)
+                    and node.targets[0].id == "ALLOWED_LOGIN_MISMATCH_SENDERS"
+                ):
+                    assert ast.literal_eval(node.value) == []
+                    break
+            else:
+                raise AssertionError("assignment missing")
+      changed_when: false
+      no_log: true
+
+    - name: Restore converged list
+      ansible.builtin.import_tasks: ../../tasks/main.yml
+      vars:
+        iredapd_login_mismatch_senders_raw: '["alice@example.invalid", "bob@example.invalid"]'
+        iredapd_health_checks: 2
+        iredapd_health_interval: 1
+
+    - name: Verify parsed playbook.yml, group_vars, and tasks/main.yml safety invariants
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_playbook_python }}"
+          - -c
+          - |
+            import json, pathlib, sys, yaml
+
+            role_dir = pathlib.Path(sys.argv[1])
+            pb_text = (role_dir / "playbook.yml").read_text(encoding="utf-8")
+            plays = yaml.safe_load(pb_text)
+            pb_dump = json.dumps(plays)
+            assert "iredapd-data.sops.yaml" not in pb_dump
+            assert "community.sops.load_vars" not in pb_dump
+            assert "user: root" not in pb_text
+            assert "remote_user: root" not in pb_text
+            assert isinstance(plays, list) and len(plays) == 2
+
+            p0, p1 = plays
+            assert p0["hosts"] == "iredapd" and p0["connection"] == "local"
+            assert p0["become"] is False and p0["gather_facts"] is False
+            assert p0["any_errors_fatal"] is True
+            assert p0["tasks"][0]["ansible.builtin.import_tasks"] == "tasks/preflight_target.yml"
+
+            assert p1["hosts"] == "iredapd" and p1["become"] is True
+            assert p1["gather_facts"] is False and p1["serial"] == 1
+            assert p1["any_errors_fatal"] is True
+            pre = p1["pre_tasks"]
+            assert pre[0]["name"] == "Assert Play 1 target guard completed before connecting"
+            assert "ansible.builtin.setup" in pre[1]
+            assert "when" in pre[1]
+            assert pre[2]["name"] == "Assert Play 1 target guard completed before host checks"
+            assert pre[3]["ansible.builtin.import_tasks"] == "tasks/preflight_host.yml"
+            assert pre[4]["name"] == "Assert target and host guards completed before reading 1Password"
+            fetch_task = pre[5]["block"][0]
+            assert fetch_task["no_log"] is True and fetch_task["diff"] is False
+            assert len(fetch_task["when"]) == 2
+            assert pre[6]["name"] == "Assert target and host guards completed for 1Password lookup"
+
+            gv = yaml.safe_load((role_dir / "group_vars" / "iredapd.yml").read_text(encoding="utf-8"))
+            assert gv["iredapd_1password_vault"] == "k8s_secrets"
+            assert gv["iredapd_1password_item"] == "iRedAPD_Login_Mismatch_Senders"
+            assert gv["iredapd_1password_field"] == "list"
+            assert gv["iredapd_allow_empty_list"] is False
+            assert gv["iredapd_allow_inactive_start"] is False
+            assert gv["iredapd_max_nodes_per_run"] == 1
+            assert gv["iredapd_health_checks"] == 5
+            assert gv["iredapd_health_interval"] == 2
+            assert gv["iredapd_total_deadline"] == 600
+
+            main_tasks = yaml.safe_load((role_dir / "tasks" / "main.yml").read_text(encoding="utf-8"))
+            def walk(tasks):
+                for t in tasks:
+                    yield t
+                    for section in ("block", "rescue", "always"):
+                        if section in t:
+                            yield from walk(t[section])
+            by_name = {t["name"]: t for t in walk(main_tasks) if "name" in t}
+            for name in (
+                "Plan iRedAPD settings update with byte-based AST validation",
+                "Decode iRedAPD plan result JSON",
+                "Extract iRedAPD plan fields without logging values",
+                "Apply iRedAPD settings update atomically under lock",
+                "Decode iRedAPD apply result JSON",
+                "Extract iRedAPD apply status without logging values",
+            ):
+                assert by_name[name].get("no_log") is True, f"{name} missing no_log"
+                assert by_name[name].get("diff") is False, f"{name} missing diff: false"
+            for name in (
+                "Plan iRedAPD settings update with byte-based AST validation",
+                "Apply iRedAPD settings update atomically under lock",
+            ):
+                assert by_name[name].get("environment", {}).get("IREDAPD_TOOL_TEST_HOOKS") == "0", (
+                    f"{name} missing IREDAPD_TOOL_TEST_HOOKS: '0'"
+                )
+            assert "Assert iRedAPD settings apply completed within deadline" in by_name
+            assert "Assert compiled cache of old policy could be removed after replace" in by_name
+            assert (
+                "a compiled cache of the old policy could not be removed; reconcile before running again"
+                in by_name["Assert compiled cache of old policy could be removed after replace"]["ansible.builtin.assert"]["fail_msg"]
+            )
+            yaml_files = sorted(
+                set(role_dir.glob("*.yml"))
+                | set(role_dir.glob("*.yaml"))
+                | set((role_dir / "tasks").rglob("*.yml"))
+                | set((role_dir / "tasks").rglob("*.yaml"))
+                | set((role_dir / "group_vars").rglob("*.yml"))
+                | set((role_dir / "group_vars").rglob("*.yaml"))
+            )
+            def _check_hook_key(obj, src):
+                if isinstance(obj, dict):
+                    for k, v in obj.items():
+                        if k == "IREDAPD_TOOL_TEST_HOOKS":
+                            assert v == "0", f"{src}: IREDAPD_TOOL_TEST_HOOKS={v!r} != '0'"
+                        _check_hook_key(v, src)
+                elif isinstance(obj, list):
+                    for elem in obj:
+                        _check_hook_key(elem, src)
+            for ypath in yaml_files:
+                loaded = yaml.safe_load(ypath.read_text(encoding="utf-8"))
+                _check_hook_key(loaded, str(ypath.relative_to(role_dir)))
+            import re
+            opaque_id_re = re.compile(r"\b(?=[a-z0-9]{26}\b)(?=.*[a-z])(?=.*[0-9])[a-z0-9]{26}\b")
+            for red_check in ("group_vars/iredapd.yml", "playbook.yml", "../README.md"):
+                txt = (role_dir / red_check).read_text(encoding="utf-8")
+                assert "k8s_secrets" in txt, f"missing vault name in {red_check}"
+                assert opaque_id_re.search(txt) is None, f"opaque 26-char vault identifier in {red_check}"
+          - "{{ playbook_dir }}/../.."
+      delegate_to: localhost
+      become: false
+      changed_when: false
+
+- name: Verify byte-level parser subset, format preservation, and linear-time scanning
+  hosts: all
+  become: true
+  gather_facts: true
+
+  vars_files:
+    - ../../group_vars/iredapd.yml
+
+  vars:
+    iredapd_files_dir: "{{ playbook_dir }}/../../files"
+    iredapd_expected_hostname: "{{ ansible_facts['hostname'] }}"
+
+  tasks:
+    - name: Run raw-byte parser positive, negative, and 200k-tail performance checks
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - |
+            import json, sys, time
+            tool_src = sys.stdin.read()
+            tool_ns = {}
+            exec(compile(tool_src, "iredapd_settings_tool.py", "exec"), tool_ns)
+
+            senders = ["alice@example.invalid", "bob@example.invalid"]
+            repl = json.dumps(senders, ensure_ascii=True).encode("ascii")
+
+            positives = [
+                (
+                    "inline_comment",
+                    b"backend = 'ldap'\nALLOWED_LOGIN_MISMATCH_SENDERS  =  ['old@example.invalid']  # keep me\n",
+                    b"backend = 'ldap'\nALLOWED_LOGIN_MISMATCH_SENDERS  =  " + repl + b"  # keep me\n",
+                ),
+                (
+                    "crlf",
+                    b"backend = 'ldap'\r\nALLOWED_LOGIN_MISMATCH_SENDERS = []\r\nother = 1\r\n",
+                    b"backend = 'ldap'\r\nALLOWED_LOGIN_MISMATCH_SENDERS = " + repl + b"\r\nother = 1\r\n",
+                ),
+                (
+                    "mixed_endings",
+                    b"a = 1\r\nALLOWED_LOGIN_MISMATCH_SENDERS = []\rb = 2\nc = 3",
+                    b"a = 1\r\nALLOWED_LOGIN_MISMATCH_SENDERS = " + repl + b"\rb = 2\nc = 3",
+                ),
+                (
+                    "no_final_newline",
+                    b"a = 1\nALLOWED_LOGIN_MISMATCH_SENDERS = []",
+                    b"a = 1\nALLOWED_LOGIN_MISMATCH_SENDERS = " + repl,
+                ),
+                (
+                    "u2028_comment",
+                    ("# line\u2028continued\nALLOWED_LOGIN_MISMATCH_SENDERS = []\n").encode("utf-8"),
+                    ("# line\u2028continued\nALLOWED_LOGIN_MISMATCH_SENDERS = ").encode("utf-8") + repl + b"\n",
+                ),
+                (
+                    "hash_in_string",
+                    b"secret = 'abc#def'\nALLOWED_LOGIN_MISMATCH_SENDERS = []\ntail = 'x#y'\n",
+                    b"secret = 'abc#def'\nALLOWED_LOGIN_MISMATCH_SENDERS = " + repl + b"\ntail = 'x#y'\n",
+                ),
+                (
+                    "utf8_bom_preserved",
+                    b"\xef\xbb\xbfALLOWED_LOGIN_MISMATCH_SENDERS = []\nother = 1\n",
+                    b"\xef\xbb\xbfALLOWED_LOGIN_MISMATCH_SENDERS = " + repl + b"\nother = 1\n",
+                ),
+                (
+                    "cr_only_first_line",
+                    b"a = 1\rALLOWED_LOGIN_MISMATCH_SENDERS = []\rb = 2\r",
+                    b"a = 1\rALLOWED_LOGIN_MISMATCH_SENDERS = " + repl + b"\rb = 2\r",
+                ),
+                (
+                    "utf8_cookie_non_ascii_space",
+                    "# coding: utf-8\nALLOWED_LOGIN_MISMATCH_SENDERS = [\"é\"] #ABC\n".encode("utf-8"),
+                    b"# coding: utf-8\nALLOWED_LOGIN_MISMATCH_SENDERS = " + repl + b" #ABC\n",
+                ),
+                (
+                    "ordinary_os_path_join",
+                    b"# comment\nimport os\nBASE_DIR = os.path.join('/opt', 'iredapd')\nALLOWED_LOGIN_MISMATCH_SENDERS = []\n",
+                    b"# comment\nimport os\nBASE_DIR = os.path.join('/opt', 'iredapd')\nALLOWED_LOGIN_MISMATCH_SENDERS = " + repl + b"\n",
+                ),
+            ]
+            for label, src, expected in positives:
+                status, cand = tool_ns["_build_and_verify_candidate"](src, senders)
+                assert status == "ok", f"{label}: status={status}"
+                assert cand == expected, f"{label}: bytes mismatch\n  got={cand!r}\n  exp={expected!r}"
+
+            negatives = [
+                (
+                    "utf7_cookie",
+                    b"# coding: utf-7\nALLOWED_LOGIN_MISMATCH_SENDERS = []\n# +AAo-ALLOWED_LOGIN_MISMATCH_SENDERS = []\n",
+                    "unsupported_encoding",
+                ),
+                (
+                    "latin1_cookie_utf8_bytes",
+                    "# coding: latin-1\nALLOWED_LOGIN_MISMATCH_SENDERS = [\"é\"] #ABC\n".encode("utf-8"),
+                    "unsupported_encoding",
+                ),
+                (
+                    "wildcard_import",
+                    b"from overrides import *\nALLOWED_LOGIN_MISMATCH_SENDERS = []\n",
+                    "unsupported_construct",
+                ),
+                (
+                    "exec_call",
+                    b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\nexec('ALLOWED_LOGIN_MISMATCH_SENDERS = []')\n",
+                    "unsupported_construct",
+                ),
+                (
+                    "globals_call",
+                    b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\nglobals()['ALLOWED_LOGIN_MISMATCH_SENDERS'] = []\n",
+                    "unsupported_construct",
+                ),
+                (
+                    "alias_clear",
+                    b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\nx = ALLOWED_LOGIN_MISMATCH_SENDERS\nx.clear()\n",
+                    "unsupported_construct",
+                ),
+                (
+                    "list_clear",
+                    b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\nlist.clear(ALLOWED_LOGIN_MISMATCH_SENDERS)\n",
+                    "unsupported_construct",
+                ),
+                (
+                    "mutate_append",
+                    b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\nALLOWED_LOGIN_MISMATCH_SENDERS.append('x')\n",
+                    "unsupported_construct",
+                ),
+                (
+                    "non_literal_comp",
+                    b"ALLOWED_LOGIN_MISMATCH_SENDERS = [x for x in []]\n",
+                    "non_literal_original",
+                ),
+                (
+                    "builtins_exec",
+                    b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\nimport builtins\nbuiltins.exec('ALLOWED_LOGIN_MISMATCH_SENDERS = []')\n",
+                    "unsupported_construct",
+                ),
+                (
+                    "builtins_from_globals",
+                    b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\nfrom builtins import globals as g\ng()['ALLOWED_LOGIN_MISMATCH_SENDERS'] = []\n",
+                    "unsupported_construct",
+                ),
+                (
+                    "dunder_builtins",
+                    b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\nx = __builtins__\n",
+                    "unsupported_construct",
+                ),
+                (
+                    "attr_dict",
+                    b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\nobj = None\ny = obj.__dict__\n",
+                    "unsupported_construct",
+                ),
+                (
+                    "import_open_alias",
+                    b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\nfrom os import open as o\n",
+                    "unsupported_construct",
+                ),
+            ]
+            for label, src, expected_status in negatives:
+                status, cand = tool_ns["_build_and_verify_candidate"](src, senders)
+                assert status == expected_status, f"{label}: got={status} exp={expected_status}"
+                assert cand is None
+
+            # Linear-time check: 200,000-character unterminated comment tail
+            long_src = b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\n# " + (b"x" * 200_000)
+            t0 = time.monotonic()
+            status, cand = tool_ns["_build_and_verify_candidate"](long_src, senders)
+            elapsed = time.monotonic() - t0
+            assert status == "ok", f"long_tail: status={status}"
+            assert elapsed < 2.0, f"long_tail took too long: {elapsed:.3f}s"
+            assert cand == b"ALLOWED_LOGIN_MISMATCH_SENDERS = " + repl + b"\n# " + (b"x" * 200_000)
+        stdin: "{{ lookup('ansible.builtin.file', iredapd_files_dir ~ '/iredapd_settings_tool.py') }}"
+      changed_when: false
+      no_log: true
+
+- name: Verify --check --diff prediction and zero leakage (including failing wrappers)
   hosts: all
   become: true
   gather_facts: false
 
   tasks:
-    - name: Read /opt/iredapd/settings.py
-      ansible.builtin.slurp:
-        src: /opt/iredapd/settings.py
-      register: settings_content
+    - name: Record settings.py checksum before check-mode tests
+      ansible.builtin.stat:
+        path: /opt/iredapd/settings.py
+        checksum_algorithm: sha256
+      register: settings_before_check
 
-    - name: Assert ALLOWED_LOGIN_MISMATCH_SENDERS is present
+    - name: Snapshot complete backup names and sha256 hashes before check-mode tests
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - |
+            import hashlib, json, os
+            d = "/var/backups/iredapd"
+            out = {}
+            for name in sorted(os.listdir(d)):
+                if not name.startswith("settings.py."):
+                    continue
+                p = os.path.join(d, name)
+                if os.path.isfile(p) and not os.path.islink(p):
+                    with open(p, "rb") as fh:
+                        out[name] = hashlib.sha256(fh.read()).hexdigest()
+            print(json.dumps(out))
+      register: backups_before_check
+      changed_when: false
+
+    - name: Record MainPID before check-mode tests
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - show
+          - -p
+          - MainPID
+          - --value
+          - iredapd.service
+      register: pid_before_check
+      changed_when: false
+
+    - name: Create temporary directory for leak-test wrappers
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: iredapd-leak.
+      delegate_to: localhost
+      become: false
+      register: leak_dir
+
+    - name: Create temporary directory inside container for failing leak fixtures
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: iredapd-leak-target.
+      register: leak_target_dir
+
+    - name: Run changed, unchanged, failing py_compile, and failing rollback leak tests
+      block:
+        - name: Write check-mode wrapper playbook
+          ansible.builtin.copy:
+            dest: "{{ leak_dir.path }}/wrapper.yml"
+            mode: "0600"
+            content: |
+              ---
+              - name: Leak test wrapper
+                hosts: all
+                become: true
+                gather_facts: true
+                vars_files:
+                  - "{{ role_dir }}/group_vars/iredapd.yml"
+                vars:
+                  iredapd_files_dir: "{{ role_dir }}/files"
+                tasks:
+                  - name: Run iRedAPD tasks
+                    ansible.builtin.import_tasks: "{{ role_dir }}/tasks/main.yml"
+                    vars:
+                      iredapd_expected_hostname: "{% raw %}{{ ansible_facts['hostname'] }}{% endraw %}"
+          vars:
+            role_dir: "{{ playbook_dir }}/../.."
+          delegate_to: localhost
+          become: false
+
+        - name: Run --check --diff with a changed list containing unique sentinels
+          ansible.builtin.command:
+            argv:
+              - ansible-playbook
+              - --check
+              - --diff
+              - --limit
+              - "{{ inventory_hostname }}"
+              - -i
+              - "{{ lookup('env', 'MOLECULE_INVENTORY_FILE') }}"
+              - -e
+              - 'iredapd_login_mismatch_senders_raw=["sentinel-leak-sender-1@example.invalid","sentinel-leak-sender-2@example.invalid"]'
+              - "{{ leak_dir.path }}/wrapper.yml"
+          delegate_to: localhost
+          become: false
+          register: check_changed_out
+          changed_when: false
+          no_log: true
+
+        - name: Assert changed --check --diff predicts change and leaks zero sentinels
+          ansible.builtin.assert:
+            that:
+              - check_changed_out.rc == 0
+              - "'failed=0' in check_changed_out.stdout"
+              - "'would be updated' in check_changed_out.stdout"
+              - "'sentinel-leak-sender-1@example.invalid' not in combined_changed"
+              - "'sentinel-leak-sender-2@example.invalid' not in combined_changed"
+              - "'neighbor-db-sentinel-secret' not in combined_changed"
+              - "'alice@example.invalid' not in combined_changed"
+              - "'bob@example.invalid' not in combined_changed"
+              - "'keep@example.invalid' not in combined_changed"
+              - "'commented@example.invalid' not in combined_changed"
+            fail_msg: "Changed --check --diff failed prediction or leaked sentinel values."
+            quiet: true
+          vars:
+            combined_changed: "{{ check_changed_out.stdout ~ '\n' ~ check_changed_out.stderr }}"
+          no_log: true
+
+        - name: Run --check --diff with the unchanged converged list
+          ansible.builtin.command:
+            argv:
+              - ansible-playbook
+              - --check
+              - --diff
+              - --limit
+              - "{{ inventory_hostname }}"
+              - -i
+              - "{{ lookup('env', 'MOLECULE_INVENTORY_FILE') }}"
+              - -e
+              - 'iredapd_login_mismatch_senders_raw=["alice@example.invalid","bob@example.invalid"]'
+              - "{{ leak_dir.path }}/wrapper.yml"
+          delegate_to: localhost
+          become: false
+          register: check_same_out
+          changed_when: false
+          no_log: true
+
+        - name: Assert unchanged --check --diff reports up-to-date and leaks zero sentinels
+          ansible.builtin.assert:
+            that:
+              - check_same_out.rc == 0
+              - "'failed=0' in check_same_out.stdout"
+              - "'changed=0' in check_same_out.stdout"
+              - "'already up to date' in check_same_out.stdout"
+              - "'neighbor-db-sentinel-secret' not in combined_same"
+              - "'alice@example.invalid' not in combined_same"
+              - "'bob@example.invalid' not in combined_same"
+            fail_msg: "Unchanged --check --diff failed prediction or leaked sentinel values."
+            quiet: true
+          vars:
+            combined_same: "{{ check_same_out.stdout ~ '\n' ~ check_same_out.stderr }}"
+          no_log: true
+
+        # Failing wrapper leak test: py_compile failure with exact JSON event equality + full-file base64 scan
+        - name: Write py_compile failure fixture with plaintext sentinel
+          ansible.builtin.copy:
+            dest: "{{ leak_target_dir.path }}/pycompile-leak.py"
+            mode: "0600"
+            content: |
+              ALLOWED_LOGIN_MISMATCH_SENDERS = []
+              return 'sentinel-leak-pycompile-plain'
+
+        - name: Read py_compile fixture raw bytes as base64 for full-file leak scan
+          ansible.builtin.slurp:
+            src: "{{ leak_target_dir.path }}/pycompile-leak.py"
+          register: pycompile_fixture_b64
+          no_log: true
+
+        - name: Run failing py_compile wrapper under --check --diff with JSON callback
+          ansible.builtin.command:
+            argv:
+              - ansible-playbook
+              - --check
+              - --diff
+              - --limit
+              - "{{ inventory_hostname }}"
+              - -i
+              - "{{ lookup('env', 'MOLECULE_INVENTORY_FILE') }}"
+              - -e
+              - >-
+                {{
+                  {
+                    'iredapd_settings_path': leak_target_dir.path ~ '/pycompile-leak.py',
+                    'iredapd_backup_dir': leak_target_dir.path ~ '/bak-pycompile',
+                    'iredapd_login_mismatch_senders_raw': '["leak-pycompile-sender@example.invalid"]',
+                  } | to_json
+                }}
+              - "{{ leak_dir.path }}/wrapper.yml"
+          environment:
+            ANSIBLE_STDOUT_CALLBACK: ansible.posix.json
+          delegate_to: localhost
+          become: false
+          register: pycompile_leak_out
+          changed_when: false
+          failed_when: false
+          no_log: true
+
+        - name: Assert exact JSON event equality and zero plaintext/base64 leaks for py_compile wrapper
+          ansible.builtin.command:
+            argv:
+              - python3
+              - -c
+              - |
+                import base64, json, sys
+                req = json.loads(sys.stdin.read())
+                assert req["rc"] != 0, "expected failure"
+                combined = req["stdout"] + "\n" + req["stderr"]
+                for s in req["forbidden"]:
+                    assert s not in combined, "leaked sentinel"
+                data = json.loads(req["stdout"])
+                failed = []
+                for play in data.get("plays", []):
+                    for task in play.get("tasks", []):
+                        tname = task.get("task", {}).get("name")
+                        for _, hres in task.get("hosts", {}).items():
+                            if hres.get("failed"):
+                                failed.append((tname, hres.get("msg")))
+                assert len(failed) == 1, f"expected 1 failed event, got {len(failed)}"
+                assert failed[0][0] == req["task"], f"task mismatch: {failed[0][0]!r}"
+                assert failed[0][1] == req["msg"], f"msg mismatch: {failed[0][1]!r}"
+            stdin: >-
+              {{
+                {
+                  'rc': pycompile_leak_out.rc,
+                  'stdout': pycompile_leak_out.stdout,
+                  'stderr': pycompile_leak_out.stderr,
+                  'task': 'Assert candidate iRedAPD settings passed py_compile syntax check',
+                  'msg': 'Candidate iRedAPD settings for ' ~ leak_target_dir.path
+                         ~ '/pycompile-leak.py failed python3 -m py_compile syntax validation.'
+                         ~ ' No file was written and no service was restarted.',
+                  'forbidden': [
+                    'sentinel-leak-pycompile-plain',
+                    'leak-pycompile-sender@example.invalid',
+                    pycompile_fixture_b64.content,
+                  ],
+                } | to_json
+              }}
+          delegate_to: localhost
+          become: false
+          changed_when: false
+          no_log: true
+
+        # Failing wrapper leak test: rollback failure with exact JSON event equality + full-file base64 scan
+        - name: Write rollback leak fixture
+          ansible.builtin.copy:
+            dest: "{{ leak_target_dir.path }}/rollback-leak.py"
+            owner: root
+            group: adm
+            mode: "0640"
+            content: |
+              SECRET = 'sentinel-leak-rollback-plain'
+              ALLOWED_LOGIN_MISMATCH_SENDERS = []
+
+        - name: Read rollback fixture raw bytes as base64 for full-file leak scan
+          ansible.builtin.slurp:
+            src: "{{ leak_target_dir.path }}/rollback-leak.py"
+          register: rb_fixture_b64
+          no_log: true
+
+        - name: Write rollback leak stub script
+          ansible.builtin.copy:
+            dest: "{{ leak_target_dir.path }}/rollback-leak.sh"
+            owner: root
+            group: root
+            mode: "0755"
+            content: |
+              #!/bin/sh
+              if grep -q 'leak-rollback-sender@example.invalid' "{{ leak_target_dir.path }}/rollback-leak.py"; then
+                exit 1
+              fi
+              exec /bin/sleep infinity
+
+        - name: Install rollback leak systemd unit
+          ansible.builtin.copy:
+            dest: /etc/systemd/system/iredapd-leak-rb.service
+            owner: root
+            group: root
+            mode: "0644"
+            content: |
+              [Unit]
+              Description=iRedAPD rollback leak test stub
+              [Service]
+              Type=simple
+              ExecStart=/bin/sh {{ leak_target_dir.path }}/rollback-leak.sh
+              [Install]
+              WantedBy=multi-user.target
+
+        - name: Start rollback leak systemd unit
+          ansible.builtin.systemd:
+            name: iredapd-leak-rb
+            state: started
+            daemon_reload: true
+
+        - name: Run failing rollback wrapper with --diff and JSON callback
+          ansible.builtin.command:
+            argv:
+              - ansible-playbook
+              - --diff
+              - --limit
+              - "{{ inventory_hostname }}"
+              - -i
+              - "{{ lookup('env', 'MOLECULE_INVENTORY_FILE') }}"
+              - -e
+              - >-
+                {{
+                  {
+                    'iredapd_settings_path': leak_target_dir.path ~ '/rollback-leak.py',
+                    'iredapd_service_name': 'iredapd-leak-rb',
+                    'iredapd_backup_dir': leak_target_dir.path ~ '/bak-rb',
+                    'iredapd_health_checks': 2,
+                    'iredapd_health_interval': 1,
+                    'iredapd_login_mismatch_senders_raw': '["leak-rollback-sender@example.invalid"]',
+                  } | to_json
+                }}
+              - "{{ leak_dir.path }}/wrapper.yml"
+          environment:
+            ANSIBLE_STDOUT_CALLBACK: ansible.posix.json
+          delegate_to: localhost
+          become: false
+          register: rb_leak_out
+          changed_when: false
+          failed_when: false
+          no_log: true
+
+        - name: Assert exact JSON event equality and zero plaintext/base64 leaks for rollback wrapper
+          ansible.builtin.command:
+            argv:
+              - python3
+              - -c
+              - |
+                import json, sys
+                req = json.loads(sys.stdin.read())
+                assert req["rc"] != 0, "expected failure"
+                combined = req["stdout"] + "\n" + req["stderr"]
+                for s in req["forbidden"]:
+                    assert s not in combined, "leaked sentinel"
+                data = json.loads(req["stdout"])
+                failed = []
+                for play in data.get("plays", []):
+                    for task in play.get("tasks", []):
+                        tname = task.get("task", {}).get("name")
+                        for _, hres in task.get("hosts", {}).items():
+                            if hres.get("failed"):
+                                failed.append((tname, hres.get("msg")))
+                assert len(failed) == 1, f"expected 1 failed event, got {len(failed)}"
+                assert failed[0][0] == req["task"], f"task mismatch: {failed[0][0]!r}"
+                assert failed[0][1] == req["msg"], f"msg mismatch: {failed[0][1]!r}"
+            stdin: >-
+              {{
+                {
+                  'rc': rb_leak_out.rc,
+                  'stdout': rb_leak_out.stdout,
+                  'stderr': rb_leak_out.stderr,
+                  'task': 'Assert iRedAPD service stayed active after update (rolled back cleanly)',
+                  'msg': 'iredapd-leak-rb failed sustained health checks after updating '
+                         ~ leak_target_dir.path ~ '/rollback-leak.py. Previous settings were'
+                         ~ ' restored from backup, the recovery restart stayed active'
+                         ~ ' (reset-failed rc: 0), and the pending-state file was cleared.'
+                         ~ ' Investigate service logs before re-running.',
+                  'forbidden': [
+                    'sentinel-leak-rollback-plain',
+                    'leak-rollback-sender@example.invalid',
+                    rb_fixture_b64.content,
+                  ],
+                } | to_json
+              }}
+          delegate_to: localhost
+          become: false
+          changed_when: false
+          no_log: true
+      always:
+        - name: Stop rollback leak systemd unit
+          ansible.builtin.systemd:
+            name: iredapd-leak-rb
+            state: stopped
+          failed_when: false
+          no_log: true
+
+        - name: Remove rollback leak systemd unit file
+          ansible.builtin.file:
+            path: /etc/systemd/system/iredapd-leak-rb.service
+            state: absent
+
+        - name: Reload systemd daemon after removing rollback leak unit
+          ansible.builtin.systemd:
+            daemon_reload: true
+
+        - name: Remove temporary leak wrapper directory
+          ansible.builtin.file:
+            path: "{{ leak_dir.path }}"
+            state: absent
+          when: leak_dir is defined and leak_dir.path is defined
+          delegate_to: localhost
+          become: false
+
+        - name: Remove temporary leak target directory
+          ansible.builtin.file:
+            path: "{{ leak_target_dir.path }}"
+            state: absent
+          when: leak_target_dir is defined and leak_target_dir.path is defined
+
+    - name: Verify check mode did not mutate settings.py, backups, or running service
+      ansible.builtin.stat:
+        path: /opt/iredapd/settings.py
+        checksum_algorithm: sha256
+      register: settings_after_check
+
+    - name: Snapshot complete backup names and sha256 hashes after check-mode tests
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - |
+            import hashlib, json, os
+            d = "/var/backups/iredapd"
+            out = {}
+            for name in sorted(os.listdir(d)):
+                if not name.startswith("settings.py."):
+                    continue
+                p = os.path.join(d, name)
+                if os.path.isfile(p) and not os.path.islink(p):
+                    with open(p, "rb") as fh:
+                        out[name] = hashlib.sha256(fh.read()).hexdigest()
+            print(json.dumps(out))
+      register: backups_after_check
+      changed_when: false
+
+    - name: Record MainPID after check-mode tests
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - show
+          - -p
+          - MainPID
+          - --value
+          - iredapd.service
+      register: pid_after_check
+      changed_when: false
+
+    - name: Assert check mode left file, complete backup dict, and MainPID untouched
       ansible.builtin.assert:
-        that: "'ALLOWED_LOGIN_MISMATCH_SENDERS' in (settings_content.content | b64decode)"
-        fail_msg: "ALLOWED_LOGIN_MISMATCH_SENDERS not found in /opt/iredapd/settings.py"
+        that:
+          - settings_after_check.stat.checksum == settings_before_check.stat.checksum
+          - (backups_after_check.stdout | from_json) == (backups_before_check.stdout | from_json)
+          - (pid_after_check.stdout | trim) == (pid_before_check.stdout | trim)
+        fail_msg: "Check mode mutated settings.py, backup set/hashes, or restarted iredapd."
+
+- name: Verify Play 1 guards, trailing-dot alias, multi-node limit, and --start-at-task bypass resistance
+  hosts: localhost
+  connection: local
+  become: false
+  gather_facts: false
+
+  vars:
+    role_playbook: "{{ playbook_dir }}/../../playbook.yml"
+    expected_msg_ansible_host: >-
+      Encrypted ansible_host is missing, empty, or identical to the inventory
+      alias. Create host_vars/mail-test.sops.yaml defining
+      ansible_host and iredapd_expected_hostname (encrypted with SOPS)
+      and ensure the community.sops.sops vars plugin is enabled.
+    expected_msg_ansible_host_dotted: >-
+      Encrypted ansible_host is missing, empty, or identical to the inventory
+      alias. Create host_vars/mail-test..sops.yaml defining
+      ansible_host and iredapd_expected_hostname (encrypted with SOPS)
+      and ensure the community.sops.sops vars plugin is enabled.
+    expected_msg_expected_host: >-
+      Encrypted iredapd_expected_hostname is missing, empty, or contains
+      whitespace. Define iredapd_expected_hostname in
+      host_vars/mail-test.sops.yaml before running this playbook.
+    expected_msg_too_many: >-
+      Too many hosts selected for this run (limit to at most 1 node(s) per
+      launch with --limit <alias>).
+    expected_msg_guard_connect: >-
+      Play 1 target guard did not complete before connecting. Do not use
+      --start-at-task to bypass encrypted host_vars validation.
+    expected_msg_guard_op: >-
+      Target and host identity guards must pass before reading 1Password. Do
+      not use --start-at-task to bypass Play 1 or host verification.
+
+  tasks:
+    - name: Create temporary directory for synthetic inventory fixtures
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: iredapd-target-inv.
+      register: target_inv_dir
+
+    - name: Run Play 1 and --start-at-task negative checks with exact JSON event equality
+      block:
+        - name: Write synthetic guard-play inventories
+          ansible.builtin.copy:
+            dest: "{{ target_inv_dir.path }}/{{ item.file }}"
+            mode: "0600"
+            content: "{{ item.content }}"
+          loop:
+            - file: missing-host.yml
+              content: |
+                all:
+                  children:
+                    iredapd:
+                      hosts:
+                        mail-test:
+                          iredapd_expected_hostname: sentinel-target-expected-host
+            - file: alias-host.yml
+              content: |
+                all:
+                  children:
+                    iredapd:
+                      hosts:
+                        mail-test:
+                          ansible_host: mail-test
+                          iredapd_expected_hostname: sentinel-target-expected-host
+            - file: case-alias-host.yml
+              content: |
+                all:
+                  children:
+                    iredapd:
+                      hosts:
+                        mail-test:
+                          ansible_host: MAIL-TEST
+                          iredapd_expected_hostname: sentinel-target-expected-host
+            - file: dot-alias-host.yml
+              content: |
+                all:
+                  children:
+                    iredapd:
+                      hosts:
+                        mail-test:
+                          ansible_host: mail-test.
+                          iredapd_expected_hostname: sentinel-target-expected-host
+            - file: dotted-inventory-alias.yml
+              content: |
+                all:
+                  children:
+                    iredapd:
+                      hosts:
+                        mail-test.:
+                          ansible_host: mail-test
+                          iredapd_expected_hostname: sentinel-target-expected-host
+            - file: dotted-inventory-both.yml
+              content: |
+                all:
+                  children:
+                    iredapd:
+                      hosts:
+                        mail-test.:
+                          ansible_host: mail-test.
+                          iredapd_expected_hostname: sentinel-target-expected-host
+            - file: missing-expected.yml
+              content: |
+                all:
+                  children:
+                    iredapd:
+                      hosts:
+                        mail-test:
+                          ansible_host: 192.0.2.10
+            - file: empty-expected.yml
+              content: |
+                all:
+                  children:
+                    iredapd:
+                      hosts:
+                        mail-test:
+                          ansible_host: 192.0.2.10
+                          iredapd_expected_hostname: ""
+            - file: two-hosts.yml
+              content: |
+                all:
+                  children:
+                    iredapd:
+                      hosts:
+                        mail-a:
+                          ansible_host: 192.0.2.10
+                          iredapd_expected_hostname: mail-a-host
+                        mail-b:
+                          ansible_host: 192.0.2.11
+                          iredapd_expected_hostname: mail-b-host
+            - file: bypass-docker.yml
+              content: |
+                all:
+                  children:
+                    iredapd:
+                      hosts:
+                        mail-bypass:
+                          ansible_connection: community.docker.docker
+                          ansible_host: iredapd-test
+                          ansible_python_interpreter: /usr/bin/python3
+                          iredapd_expected_hostname: iredapd-test
+            - file: bypass-unreachable.yml
+              content: |
+                all:
+                  children:
+                    iredapd:
+                      hosts:
+                        mail-unreachable:
+                          ansible_connection: ssh
+                          ansible_host: 192.0.2.99
+                          ansible_ssh_common_args: "-o ConnectTimeout=2 -o StrictHostKeyChecking=no"
+                          iredapd_expected_hostname: mail-unreachable
+
+        - name: Execute playbook.yml with ansible.posix.json callback for each negative case
+          ansible.builtin.command:
+            argv: "{{ item.argv }}"
+          environment:
+            OP_CONNECT_HOST: ""
+            OP_CONNECT_TOKEN: "sentinel-bypass-op-token"
+            ANSIBLE_STDOUT_CALLBACK: ansible.posix.json
+          loop:
+            - label: missing-host
+              argv: ["ansible-playbook", "--check", "-i", "{{ target_inv_dir.path }}/missing-host.yml", "{{ role_playbook }}"]
+              task: "Assert encrypted ansible_host is configured before connecting"
+              msg: "{{ expected_msg_ansible_host }}"
+              leak: "sentinel-target-expected-host"
+            - label: alias-host
+              argv: ["ansible-playbook", "--check", "-i", "{{ target_inv_dir.path }}/alias-host.yml", "{{ role_playbook }}"]
+              task: "Assert encrypted ansible_host is configured before connecting"
+              msg: "{{ expected_msg_ansible_host }}"
+              leak: "sentinel-target-expected-host"
+            - label: case-alias-host
+              argv: ["ansible-playbook", "--check", "-i", "{{ target_inv_dir.path }}/case-alias-host.yml", "{{ role_playbook }}"]
+              task: "Assert encrypted ansible_host is configured before connecting"
+              msg: "{{ expected_msg_ansible_host }}"
+              leak: "sentinel-target-expected-host"
+            - label: dot-alias-host
+              argv: ["ansible-playbook", "--check", "-i", "{{ target_inv_dir.path }}/dot-alias-host.yml", "{{ role_playbook }}"]
+              task: "Assert encrypted ansible_host is configured before connecting"
+              msg: "{{ expected_msg_ansible_host }}"
+              leak: "sentinel-target-expected-host"
+            - label: dotted-inventory-alias
+              argv: ["ansible-playbook", "--check", "-i", "{{ target_inv_dir.path }}/dotted-inventory-alias.yml", "{{ role_playbook }}"]
+              task: "Assert encrypted ansible_host is configured before connecting"
+              msg: "{{ expected_msg_ansible_host_dotted }}"
+              leak: "sentinel-target-expected-host"
+            - label: dotted-inventory-both
+              argv: ["ansible-playbook", "--check", "-i", "{{ target_inv_dir.path }}/dotted-inventory-both.yml", "{{ role_playbook }}"]
+              task: "Assert encrypted ansible_host is configured before connecting"
+              msg: "{{ expected_msg_ansible_host_dotted }}"
+              leak: "sentinel-target-expected-host"
+            - label: missing-expected
+              argv: ["ansible-playbook", "--check", "-i", "{{ target_inv_dir.path }}/missing-expected.yml", "{{ role_playbook }}"]
+              task: "Assert encrypted iredapd_expected_hostname is configured before connecting"
+              msg: "{{ expected_msg_expected_host }}"
+              leak: "192.0.2.10"
+            - label: empty-expected
+              argv: ["ansible-playbook", "--check", "-i", "{{ target_inv_dir.path }}/empty-expected.yml", "{{ role_playbook }}"]
+              task: "Assert encrypted iredapd_expected_hostname is configured before connecting"
+              msg: "{{ expected_msg_expected_host }}"
+              leak: "192.0.2.10"
+            - label: two-hosts
+              argv: ["ansible-playbook", "--check", "-i", "{{ target_inv_dir.path }}/two-hosts.yml", "{{ role_playbook }}"]
+              task: "Assert target play host count does not exceed iredapd_max_nodes_per_run"
+              msg: "{{ expected_msg_too_many }}"
+              leak: "192.0.2.10"
+            - label: bypass-record-target
+              argv:
+                - ansible-playbook
+                - --check
+                - --start-at-task
+                - Record controller target guard completion
+                - -i
+                - "{{ target_inv_dir.path }}/bypass-docker.yml"
+                - "{{ role_playbook }}"
+              task: "Assert Play 1 target guard completed before connecting"
+              msg: "{{ expected_msg_guard_connect }}"
+              leak: "sentinel-bypass-op-token"
+            - label: bypass-connect
+              argv:
+                - ansible-playbook
+                - --check
+                - --start-at-task
+                - Assert Play 1 target guard completed before connecting
+                - -i
+                - "{{ target_inv_dir.path }}/bypass-docker.yml"
+                - "{{ role_playbook }}"
+              task: "Assert Play 1 target guard completed before connecting"
+              msg: "{{ expected_msg_guard_connect }}"
+              leak: "sentinel-bypass-op-token"
+            - label: bypass-setup-unreachable
+              argv:
+                - ansible-playbook
+                - --check
+                - --start-at-task
+                - Gather target facts
+                - -i
+                - "{{ target_inv_dir.path }}/bypass-unreachable.yml"
+                - "{{ role_playbook }}"
+              task: "Assert Play 1 target guard completed before host checks"
+              msg: "{{ expected_msg_guard_connect }}"
+              leak: "sentinel-bypass-op-token"
+            - label: bypass-fetch
+              argv:
+                - ansible-playbook
+                - --check
+                - --start-at-task
+                - Fetch iRedAPD sender list from 1Password Connect
+                - -i
+                - "{{ target_inv_dir.path }}/bypass-docker.yml"
+                - "{{ role_playbook }}"
+              task: "Assert target and host guards completed for 1Password lookup"
+              msg: "{{ expected_msg_guard_op }}"
+              leak: "sentinel-bypass-op-token"
+          register: guard_runs
+          changed_when: false
+          failed_when: false
+          no_log: true
+
+        - name: Assert exact failed event task name, exact message equality, and zero leaks
+          ansible.builtin.command:
+            argv:
+              - python3
+              - -c
+              - |
+                import json, sys
+                cases = json.loads(sys.stdin.read())
+                for c in cases:
+                    label = c["label"]
+                    assert c["rc"] != 0, f"{label}: unexpectedly succeeded"
+                    combined = c["stdout"] + "\n" + c["stderr"]
+                    assert c["leak"] not in combined, f"{label}: leaked sentinel"
+                    assert "onepassword" not in combined.lower(), f"{label}: unexpected 1Password reference"
+                    assert "UNREACHABLE" not in combined, f"{label}: connected to target before guard"
+                    data = json.loads(c["stdout"])
+                    failed_events = []
+                    for play in data.get("plays", []):
+                        for task in play.get("tasks", []):
+                            tname = task.get("task", {}).get("name")
+                            for _, hres in task.get("hosts", {}).items():
+                                if hres.get("failed"):
+                                    failed_events.append((tname, hres.get("msg")))
+                    assert len(failed_events) >= 1, f"{label}: no failed event in JSON"
+                    got_task, got_msg = failed_events[0]
+                    assert got_task == c["task"], f"{label}: task {got_task!r} != {c['task']!r}"
+                    assert got_msg == c["msg"], f"{label}: msg {got_msg!r} != {c['msg']!r}"
+            stdin: >-
+              {%- set _out = [] -%}
+              {%- for r in guard_runs.results -%}
+                {%- set _ = _out.append({
+                  'label': r.item.label,
+                  'rc': r.rc,
+                  'stdout': r.stdout,
+                  'stderr': r.stderr,
+                  'task': r.item.task,
+                  'msg': r.item.msg,
+                  'leak': r.item.leak
+                }) -%}
+              {%- endfor -%}
+              {{ _out | to_json }}
+          changed_when: false
+          no_log: true
+      always:
+        - name: Remove temporary synthetic inventory directory
+          ansible.builtin.file:
+            path: "{{ target_inv_dir.path }}"
+            state: absent
+          when: target_inv_dir is defined and target_inv_dir.path is defined
+
+- name: Verify negative preflight, AST subset, hooks, pycache, baseline, crash-loop, and rollback cases
+  hosts: all
+  become: true
+  gather_facts: true
+
+  vars_files:
+    - ../../group_vars/iredapd.yml
+
+  vars:
+    iredapd_files_dir: "{{ playbook_dir }}/../../files"
+    iredapd_expected_hostname: "{{ ansible_facts['hostname'] }}"
+    msg_runtime: "iredapd supports Linux hosts managed by systemd only."
+    msg_expected_missing: >-
+      iredapd_expected_hostname is missing, empty, or contains whitespace.
+      Define the expected target hostname in host_vars/<alias>.sops.yaml
+      before running iredapd.
+    msg_expected_mismatch: >-
+      Target hostname does not match iredapd_expected_hostname. Verify
+      ansible_host and iredapd_expected_hostname in
+      host_vars/<alias>.sops.yaml before proceeding.
+    msg_json_array: >-
+      iRedAPD sender list is missing, invalid JSON, or not a JSON array.
+      Check 1Password item 'iRedAPD_Login_Mismatch_Senders' (vault
+      'k8s_secrets'), field 'list'.
+    msg_empty: >-
+      iRedAPD sender list is empty. Set iredapd_allow_empty_list: true
+      explicitly if clearing ALLOWED_LOGIN_MISMATCH_SENDERS is intentional.
+    msg_cap: >-
+      iRedAPD sender list exceeds iredapd_max_senders (2). Verify the list in
+      1Password item 'iRedAPD_Login_Mismatch_Senders' or raise
+      iredapd_max_senders intentionally.
+    msg_strings: "Every entry in the iRedAPD sender list JSON array must be a string."
+    msg_email: >-
+      One or more entries in the iRedAPD sender list are not valid lowercase
+      ASCII e-mail addresses (ASCII-only subset, local part max 64 chars,
+      exactly one '@', no IDN xn-- labels, valid ASCII TLD, and no whitespace,
+      quotes, commas, backslashes, or newlines).
+    msg_dup: >-
+      iRedAPD sender list contains duplicate entries. Remove duplicates in
+      1Password item 'iRedAPD_Login_Mismatch_Senders'.
+    msg_missing_unit: >-
+      Systemd unit nonexistent-iredapd-unit.service is not installed or not
+      loaded on the target host.
+
+  tasks:
+    # --- Host guard negatives ---
+    - name: Verify non-Linux / non-systemd host fails
+      block:
+        - name: Import preflight with non-systemd facts
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            ansible_facts:
+              system: FreeBSD
+              service_mgr: init
+              hostname: iredapd-test
+            iredapd_login_mismatch_senders_raw: '["alice@example.invalid"]'
+        - name: Fail if non-systemd host passed
+          ansible.builtin.fail:
+            msg: "SENTINEL"
+      rescue:
+        - name: Assert exact task and message for non-systemd host
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert target is a Linux host managed by systemd'
+              - ansible_failed_result.msg == msg_runtime
+
+    - name: Verify empty iredapd_expected_hostname fails
+      block:
+        - name: Import preflight with empty expected hostname
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            iredapd_expected_hostname: ""
+            iredapd_login_mismatch_senders_raw: '["alice@example.invalid"]'
+        - name: Fail if empty expected hostname passed
+          ansible.builtin.fail:
+            msg: "SENTINEL"
+      rescue:
+        - name: Assert exact task and message for empty expected hostname
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert iredapd_expected_hostname is defined and non-empty'
+              - ansible_failed_result.msg == msg_expected_missing
+
+    - name: Verify mismatched iredapd_expected_hostname fails without leaking hostname
+      block:
+        - name: Import preflight with mismatched expected hostname
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            iredapd_expected_hostname: "sentinel-wrong-host"
+            iredapd_login_mismatch_senders_raw: '["alice@example.invalid"]'
+        - name: Fail if mismatched hostname passed
+          ansible.builtin.fail:
+            msg: "SENTINEL"
+      rescue:
+        - name: Assert exact task and message for mismatched hostname
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert target hostname matches expected host'
+              - ansible_failed_result.msg == msg_expected_mismatch
+              - "'sentinel-wrong-host' not in ansible_failed_result.msg"
+              - ansible_facts['hostname'] not in ansible_failed_result.msg
+
+    # --- Health & deadline budget negatives ---
+    - name: Verify health checks > 30 fails
+      block:
+        - name: Import preflight with iredapd_health_checks=31
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            iredapd_health_checks: 31
+            iredapd_login_mismatch_senders_raw: '["alice@example.invalid"]'
+        - name: Fail if passed
+          ansible.builtin.fail:
+            msg: "SENTINEL"
+      rescue:
+        - name: Assert health_checks bound error
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert iredapd_health_checks is an integer in 1..30'
+              - ansible_failed_result.msg == 'iredapd_health_checks must be an integer between 1 and 30.'
+
+    - name: Verify health interval > 10 fails
+      block:
+        - name: Import preflight with iredapd_health_interval=11
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            iredapd_health_interval: 11
+            iredapd_login_mismatch_senders_raw: '["alice@example.invalid"]'
+        - name: Fail if passed
+          ansible.builtin.fail:
+            msg: "SENTINEL"
+      rescue:
+        - name: Assert health_interval bound error
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert iredapd_health_interval is an integer in 1..10'
+              - ansible_failed_result.msg == 'iredapd_health_interval must be an integer between 1 and 10.'
+
+    - name: Verify total_deadline below minimum fails
+      block:
+        - name: Import preflight with iredapd_total_deadline=10
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            iredapd_total_deadline: 10
+            iredapd_login_mismatch_senders_raw: '["alice@example.invalid"]'
+        - name: Fail if passed
+          ansible.builtin.fail:
+            msg: "SENTINEL"
+      rescue:
+        - name: Assert total_deadline bound error
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert iredapd_total_deadline is within safe monotonic bounds'
+              - >-
+                ansible_failed_result.msg ==
+                ('iredapd_total_deadline must be an integer between'
+                 ~ ' 2 * (iredapd_health_checks - 1) * iredapd_health_interval'
+                 ~ ' + 120 and 1680 seconds.')
+
+    # --- Sender validation negatives (incl. ALL IDN xn-- labels) ---
+    - name: Verify empty list without flag fails
+      block:
+        - name: Empty list without flag
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            iredapd_login_mismatch_senders_raw: '[]'
+        - name: Fail if passed
+          ansible.builtin.fail:
+            msg: "SENTINEL"
+      rescue:
+        - name: Assert empty list error
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert iRedAPD sender list is not empty unless explicitly allowed'
+              - ansible_failed_result.msg == msg_empty
+
+    - name: Verify invalid JSON fails
+      block:
+        - name: Import preflight with invalid JSON
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            iredapd_login_mismatch_senders_raw: 'not-json-sentinel'
+        - name: Fail if passed
+          ansible.builtin.fail:
+            msg: "SENTINEL"
+      rescue:
+        - name: Assert invalid JSON error
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert iRedAPD sender list is a valid JSON array'
+              - ansible_failed_result.msg == msg_json_array
+
+    - name: Verify JSON object fails
+      block:
+        - name: Import preflight with JSON object
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            iredapd_login_mismatch_senders_raw: '{"k": "sentinel@example.invalid"}'
+        - name: Fail if passed
+          ansible.builtin.fail:
+            msg: "SENTINEL"
+      rescue:
+        - name: Assert JSON object error
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert iRedAPD sender list is a valid JSON array'
+              - ansible_failed_result.msg == msg_json_array
+
+    - name: Verify length cap fails
+      block:
+        - name: Import preflight exceeding cap
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            iredapd_max_senders: 2
+            iredapd_login_mismatch_senders_raw: '["a@example.invalid", "b@example.invalid", "c@example.invalid"]'
+        - name: Fail if passed
+          ansible.builtin.fail:
+            msg: "SENTINEL"
+      rescue:
+        - name: Assert length cap error
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert iRedAPD sender list does not exceed maximum length'
+              - ansible_failed_result.msg == msg_cap
+
+    - name: Verify non-string and nested entries fail cleanly before unique
+      block:
+        - name: Import preflight with nested dict
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            iredapd_login_mismatch_senders_raw: '[{"nested": 1}]'
+        - name: Fail if passed
+          ansible.builtin.fail:
+            msg: "SENTINEL"
+      rescue:
+        - name: Assert nested dict error
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert every iRedAPD sender entry is a string'
+              - ansible_failed_result.msg == msg_strings
+
+    - name: Verify malformed and IDN A-label e-mail addresses fail
+      ansible.builtin.include_tasks: tasks/verify_bad_email_case.yml
+      loop:
+        - '["bad-no-at.example.invalid"]'
+        - '["a@b@example.invalid"]'
+        - '["Alice@example.invalid"]'
+        - '["alice@localhost"]'
+        - '["alice @example.invalid"]'
+        - '["al''ice@example.invalid"]'
+        - '["al\"ice@example.invalid"]'
+        - '["a,b@example.invalid"]'
+        - '["a\\b@example.invalid"]'
+        - '["alice@example.invalid\n"]'
+        - '[".alice@example.invalid"]'
+        - '["alice.@example.invalid"]'
+        - '["user@example.xn--p1ai"]'
+        - '["a@example.xn--a"]'
+        - '["a@example.xn---"]'
+        - '["a@example.xn--a-"]'
+        - '["a@xn--sub.example.invalid"]'
+      loop_control:
+        loop_var: bad_email_json
+
+    - name: Verify duplicate address fails
+      block:
+        - name: Import preflight with duplicate address
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            iredapd_login_mismatch_senders_raw: '["dup@example.invalid", "dup@example.invalid"]'
+        - name: Fail if passed
+          ansible.builtin.fail:
+            msg: "SENTINEL"
+      rescue:
+        - name: Assert duplicate error
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert iRedAPD sender list has no duplicate entries'
+              - ansible_failed_result.msg == msg_dup
+
+    - name: Verify missing settings file fails
+      block:
+        - name: Import preflight with missing settings path
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            iredapd_settings_path: /tmp/nonexistent-iredapd-settings.py
+            iredapd_login_mismatch_senders_raw: '["alice@example.invalid"]'
+        - name: Fail if passed
+          ansible.builtin.fail:
+            msg: "SENTINEL"
+      rescue:
+        - name: Assert missing settings file error
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert iRedAPD settings file exists'
+              - >-
+                ansible_failed_result.msg ==
+                ('iRedAPD settings file /tmp/nonexistent-iredapd-settings.py is'
+                 ~ ' missing or not a regular file. Verify iRedAPD is installed'
+                 ~ ' on the target host.')
+
+    - name: Verify missing systemd unit fails
+      block:
+        - name: Import preflight with missing unit
+          ansible.builtin.import_tasks: ../../tasks/preflight.yml
+          vars:
+            iredapd_service_name: nonexistent-iredapd-unit
+            iredapd_login_mismatch_senders_raw: '["alice@example.invalid"]'
+        - name: Fail if passed
+          ansible.builtin.fail:
+            msg: "SENTINEL"
+      rescue:
+        - name: Assert missing systemd unit error
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Assert iRedAPD systemd unit is installed'
+              - ansible_failed_result.msg == msg_missing_unit
+
+    # --- Whole-file AST, hooks, pycache, baseline, crash-loop, rollback tests ---
+    - name: Create temporary fixture directory
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: iredapd-neg-fixtures.
+      register: neg_dir
+
+    - name: Run AST, hook, pycache, lock, baseline, crash-loop, and rollback tests
+      block:
+        - name: Write malformed settings.py fixtures
+          ansible.builtin.copy:
+            dest: "{{ neg_dir.path }}/{{ item.file }}"
+            mode: "0600"
+            content: "{{ item.content }}"
+          loop:
+            - file: utf7_cookie.py
+              content: |
+                # coding: utf-7
+                ALLOWED_LOGIN_MISMATCH_SENDERS = []
+                # +AAo-ALLOWED_LOGIN_MISMATCH_SENDERS = []
+            - file: latin1_utf8.py
+              content: |
+                # coding: latin-1
+                ALLOWED_LOGIN_MISMATCH_SENDERS = ["é"] #ABC
+            - file: wildcard_import.py
+              content: |
+                from overrides import *
+                ALLOWED_LOGIN_MISMATCH_SENDERS = []
+            - file: exec_call.py
+              content: |
+                ALLOWED_LOGIN_MISMATCH_SENDERS = []
+                exec("ALLOWED_LOGIN_MISMATCH_SENDERS = []")
+            - file: globals_call.py
+              content: |
+                ALLOWED_LOGIN_MISMATCH_SENDERS = []
+                globals()["ALLOWED_LOGIN_MISMATCH_SENDERS"] = []
+            - file: alias_clear.py
+              content: |
+                ALLOWED_LOGIN_MISMATCH_SENDERS = []
+                x = ALLOWED_LOGIN_MISMATCH_SENDERS
+                x.clear()
+            - file: list_clear.py
+              content: |
+                ALLOWED_LOGIN_MISMATCH_SENDERS = []
+                list.clear(ALLOWED_LOGIN_MISMATCH_SENDERS)
+            - file: non_literal.py
+              content: |
+                ALLOWED_LOGIN_MISMATCH_SENDERS = [x for x in []]
+            - file: zero.py
+              content: "backend = 'ldap'\n"
+            - file: commented.py
+              content: "backend = 'ldap'\n# ALLOWED_LOGIN_MISMATCH_SENDERS = []\n"
+            - file: triple_quoted.py
+              content: |
+                """
+                ALLOWED_LOGIN_MISMATCH_SENDERS = []
+                """
+            - file: duplicate.py
+              content: |
+                ALLOWED_LOGIN_MISMATCH_SENDERS = []
+                ALLOWED_LOGIN_MISMATCH_SENDERS = ['other@example.invalid']
+            - file: semicolon_override.py
+              content: |
+                ALLOWED_LOGIN_MISMATCH_SENDERS = []
+                x = 1; ALLOWED_LOGIN_MISMATCH_SENDERS = ["stale@example.invalid"]
+            - file: semicolon_same_line.py
+              content: |
+                x = 1; ALLOWED_LOGIN_MISMATCH_SENDERS = []
+            - file: if_augassign.py
+              content: |
+                ALLOWED_LOGIN_MISMATCH_SENDERS = []
+                if True: ALLOWED_LOGIN_MISMATCH_SENDERS += ["extra@example.invalid"]
+            - file: mutate_append.py
+              content: |
+                ALLOWED_LOGIN_MISMATCH_SENDERS = []
+                ALLOWED_LOGIN_MISMATCH_SENDERS.append("extra@example.invalid")
+            - file: multiline.py
+              content: |
+                ALLOWED_LOGIN_MISMATCH_SENDERS = [
+                    'a@example.invalid',
+                ]
+            - file: backslash.py
+              content: |
+                ALLOWED_LOGIN_MISMATCH_SENDERS = \
+                    ['a@example.invalid']
+            - file: indented.py
+              content: |
+                if True:
+                    ALLOWED_LOGIN_MISMATCH_SENDERS = []
+            - file: augmented.py
+              content: |
+                ALLOWED_LOGIN_MISMATCH_SENDERS = []
+                ALLOWED_LOGIN_MISMATCH_SENDERS += ['extra@example.invalid']
+            - file: ast_syntax.py
+              content: |
+                ALLOWED_LOGIN_MISMATCH_SENDERS = []
+                BROKEN_SYNTAX = ('sentinel-ast-secret'
+            - file: pycompile_err.py
+              content: |
+                ALLOWED_LOGIN_MISMATCH_SENDERS = []
+                return 'sentinel-pycompile-secret'
+            - file: builtins_exec.py
+              content: |
+                ALLOWED_LOGIN_MISMATCH_SENDERS = []
+                import builtins
+                builtins.exec("ALLOWED_LOGIN_MISMATCH_SENDERS = []")
+            - file: builtins_from_globals.py
+              content: |
+                ALLOWED_LOGIN_MISMATCH_SENDERS = []
+                from builtins import globals as g
+                g()["ALLOWED_LOGIN_MISMATCH_SENDERS"] = []
+            - file: dunder_builtins.py
+              content: |
+                ALLOWED_LOGIN_MISMATCH_SENDERS = []
+                x = __builtins__
+            - file: attr_dict.py
+              content: |
+                ALLOWED_LOGIN_MISMATCH_SENDERS = []
+                obj = None
+                y = obj.__dict__
+            - file: import_open_alias.py
+              content: |
+                ALLOWED_LOGIN_MISMATCH_SENDERS = []
+                from os import open as o
+
+        - name: Verify each malformed settings.py fails with exact task and message
+          ansible.builtin.include_tasks: tasks/verify_bad_settings_case.yml
+          loop:
+            - file: utf7_cookie.py
+              task: "Assert iRedAPD settings file uses a supported UTF-8 encoding"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/utf7_cookie.py declares a PEP 263 encoding cookie'
+                   ~ ' outside the supported UTF-8 subset (utf-8, utf8,'
+                   ~ ' utf-8-sig, utf8-sig). No file was written and no'
+                   ~ ' service was restarted.' }}
+            - file: latin1_utf8.py
+              task: "Assert iRedAPD settings file uses a supported UTF-8 encoding"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/latin1_utf8.py declares a PEP 263 encoding cookie'
+                   ~ ' outside the supported UTF-8 subset (utf-8, utf8,'
+                   ~ ' utf-8-sig, utf8-sig). No file was written and no'
+                   ~ ' service was restarted.' }}
+            - file: wildcard_import.py
+              task: "Assert iRedAPD settings file stays within the supported static subset"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/wildcard_import.py contains an unsupported Python'
+                   ~ ' construct (wildcard import, dynamic namespace,'
+                   ~ ' importlib, exec, eval, open reference, or non-target'
+                   ~ ' Load reference to ALLOWED_LOGIN_MISMATCH_SENDERS). No'
+                   ~ ' file was written and no service was restarted.' }}
+            - file: exec_call.py
+              task: "Assert iRedAPD settings file stays within the supported static subset"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/exec_call.py contains an unsupported Python construct'
+                   ~ ' (wildcard import, dynamic namespace, importlib, exec,'
+                   ~ ' eval, open reference, or non-target Load reference to'
+                   ~ ' ALLOWED_LOGIN_MISMATCH_SENDERS). No file was written'
+                   ~ ' and no service was restarted.' }}
+            - file: globals_call.py
+              task: "Assert iRedAPD settings file stays within the supported static subset"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/globals_call.py contains an unsupported Python construct'
+                   ~ ' (wildcard import, dynamic namespace, importlib, exec,'
+                   ~ ' eval, open reference, or non-target Load reference to'
+                   ~ ' ALLOWED_LOGIN_MISMATCH_SENDERS). No file was written'
+                   ~ ' and no service was restarted.' }}
+            - file: alias_clear.py
+              task: "Assert iRedAPD settings file stays within the supported static subset"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/alias_clear.py contains an unsupported Python construct'
+                   ~ ' (wildcard import, dynamic namespace, importlib, exec,'
+                   ~ ' eval, open reference, or non-target Load reference to'
+                   ~ ' ALLOWED_LOGIN_MISMATCH_SENDERS). No file was written'
+                   ~ ' and no service was restarted.' }}
+            - file: list_clear.py
+              task: "Assert iRedAPD settings file stays within the supported static subset"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/list_clear.py contains an unsupported Python construct'
+                   ~ ' (wildcard import, dynamic namespace, importlib, exec,'
+                   ~ ' eval, open reference, or non-target Load reference to'
+                   ~ ' ALLOWED_LOGIN_MISMATCH_SENDERS). No file was written'
+                   ~ ' and no service was restarted.' }}
+            - file: mutate_append.py
+              task: "Assert iRedAPD settings file stays within the supported static subset"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/mutate_append.py contains an unsupported Python'
+                   ~ ' construct (wildcard import, dynamic namespace,'
+                   ~ ' importlib, exec, eval, open reference, or non-target'
+                   ~ ' Load reference to ALLOWED_LOGIN_MISMATCH_SENDERS). No'
+                   ~ ' file was written and no service was restarted.' }}
+            - file: non_literal.py
+              task: "Assert original ALLOWED_LOGIN_MISMATCH_SENDERS value is a literal sequence of strings"
+              msg: >-
+                {{ 'Original ALLOWED_LOGIN_MISMATCH_SENDERS value in '
+                   ~ neg_dir.path ~ '/non_literal.py is not a literal list,'
+                   ~ ' tuple, or set of strings accepted by ast.literal_eval.'
+                   ~ ' No file was written and no service was restarted.' }}
+            - file: zero.py
+              task: "Assert iRedAPD settings file has an active ALLOWED_LOGIN_MISMATCH_SENDERS assignment"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/zero.py has no active ALLOWED_LOGIN_MISMATCH_SENDERS'
+                   ~ ' assignment (comments and string literals are ignored).' }}
+            - file: commented.py
+              task: "Assert iRedAPD settings file has an active ALLOWED_LOGIN_MISMATCH_SENDERS assignment"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/commented.py has no active ALLOWED_LOGIN_MISMATCH_SENDERS'
+                   ~ ' assignment (comments and string literals are ignored).' }}
+            - file: triple_quoted.py
+              task: "Assert iRedAPD settings file has an active ALLOWED_LOGIN_MISMATCH_SENDERS assignment"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/triple_quoted.py has no active ALLOWED_LOGIN_MISMATCH_SENDERS'
+                   ~ ' assignment (comments and string literals are ignored).' }}
+            - file: duplicate.py
+              task: "Assert iRedAPD settings file has only one ALLOWED_LOGIN_MISMATCH_SENDERS assignment"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/duplicate.py contains two or more active'
+                   ~ ' ALLOWED_LOGIN_MISMATCH_SENDERS assignments.' }}
+            - file: semicolon_override.py
+              task: "Assert iRedAPD settings file has only one ALLOWED_LOGIN_MISMATCH_SENDERS assignment"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/semicolon_override.py contains two or more active'
+                   ~ ' ALLOWED_LOGIN_MISMATCH_SENDERS assignments.' }}
+            - file: semicolon_same_line.py
+              task: "Assert ALLOWED_LOGIN_MISMATCH_SENDERS assignment is unambiguous"
+              msg: >-
+                {{ 'ALLOWED_LOGIN_MISMATCH_SENDERS in ' ~ neg_dir.path
+                   ~ '/semicolon_same_line.py has an ambiguous, indented,'
+                   ~ ' compound, nested, imported, mutated, or semicolon-shared'
+                   ~ ' binding. Review the file manually before running this'
+                   ~ ' playbook.' }}
+            - file: if_augassign.py
+              task: "Assert ALLOWED_LOGIN_MISMATCH_SENDERS assignment is unambiguous"
+              msg: >-
+                {{ 'ALLOWED_LOGIN_MISMATCH_SENDERS in ' ~ neg_dir.path
+                   ~ '/if_augassign.py has an ambiguous, indented,'
+                   ~ ' compound, nested, imported, mutated, or semicolon-shared'
+                   ~ ' binding. Review the file manually before running this'
+                   ~ ' playbook.' }}
+            - file: multiline.py
+              task: "Assert ALLOWED_LOGIN_MISMATCH_SENDERS assignment does not span multiple lines"
+              msg: >-
+                {{ 'ALLOWED_LOGIN_MISMATCH_SENDERS in ' ~ neg_dir.path
+                   ~ '/multiline.py spans multiple lines. Convert it to a'
+                   ~ ' single-line assignment before automating updates.' }}
+            - file: backslash.py
+              task: "Assert ALLOWED_LOGIN_MISMATCH_SENDERS assignment does not span multiple lines"
+              msg: >-
+                {{ 'ALLOWED_LOGIN_MISMATCH_SENDERS in ' ~ neg_dir.path
+                   ~ '/backslash.py spans multiple lines. Convert it to a'
+                   ~ ' single-line assignment before automating updates.' }}
+            - file: indented.py
+              task: "Assert ALLOWED_LOGIN_MISMATCH_SENDERS assignment is unambiguous"
+              msg: >-
+                {{ 'ALLOWED_LOGIN_MISMATCH_SENDERS in ' ~ neg_dir.path
+                   ~ '/indented.py has an ambiguous, indented,'
+                   ~ ' compound, nested, imported, mutated, or semicolon-shared'
+                   ~ ' binding. Review the file manually before running this'
+                   ~ ' playbook.' }}
+            - file: augmented.py
+              task: "Assert ALLOWED_LOGIN_MISMATCH_SENDERS assignment is unambiguous"
+              msg: >-
+                {{ 'ALLOWED_LOGIN_MISMATCH_SENDERS in ' ~ neg_dir.path
+                   ~ '/augmented.py has an ambiguous, indented,'
+                   ~ ' compound, nested, imported, mutated, or semicolon-shared'
+                   ~ ' binding. Review the file manually before running this'
+                   ~ ' playbook.' }}
+            - file: ast_syntax.py
+              task: "Assert iRedAPD settings file has valid Python syntax"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/ast_syntax.py failed full-file Python AST parsing.'
+                   ~ ' No file was written and no service was restarted.' }}
+            - file: pycompile_err.py
+              task: "Assert candidate iRedAPD settings passed py_compile syntax check"
+              msg: >-
+                {{ 'Candidate iRedAPD settings for ' ~ neg_dir.path
+                   ~ '/pycompile_err.py failed python3 -m py_compile syntax'
+                   ~ ' validation. No file was written and no service was'
+                   ~ ' restarted.' }}
+            - file: builtins_exec.py
+              task: "Assert iRedAPD settings file stays within the supported static subset"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/builtins_exec.py contains an unsupported Python'
+                   ~ ' construct (wildcard import, dynamic namespace,'
+                   ~ ' importlib, exec, eval, open reference, or non-target'
+                   ~ ' Load reference to ALLOWED_LOGIN_MISMATCH_SENDERS). No'
+                   ~ ' file was written and no service was restarted.' }}
+            - file: builtins_from_globals.py
+              task: "Assert iRedAPD settings file stays within the supported static subset"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/builtins_from_globals.py contains an unsupported Python'
+                   ~ ' construct (wildcard import, dynamic namespace,'
+                   ~ ' importlib, exec, eval, open reference, or non-target'
+                   ~ ' Load reference to ALLOWED_LOGIN_MISMATCH_SENDERS). No'
+                   ~ ' file was written and no service was restarted.' }}
+            - file: dunder_builtins.py
+              task: "Assert iRedAPD settings file stays within the supported static subset"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/dunder_builtins.py contains an unsupported Python'
+                   ~ ' construct (wildcard import, dynamic namespace,'
+                   ~ ' importlib, exec, eval, open reference, or non-target'
+                   ~ ' Load reference to ALLOWED_LOGIN_MISMATCH_SENDERS). No'
+                   ~ ' file was written and no service was restarted.' }}
+            - file: attr_dict.py
+              task: "Assert iRedAPD settings file stays within the supported static subset"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/attr_dict.py contains an unsupported Python'
+                   ~ ' construct (wildcard import, dynamic namespace,'
+                   ~ ' importlib, exec, eval, open reference, or non-target'
+                   ~ ' Load reference to ALLOWED_LOGIN_MISMATCH_SENDERS). No'
+                   ~ ' file was written and no service was restarted.' }}
+            - file: import_open_alias.py
+              task: "Assert iRedAPD settings file stays within the supported static subset"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/import_open_alias.py contains an unsupported Python'
+                   ~ ' construct (wildcard import, dynamic namespace,'
+                   ~ ' importlib, exec, eval, open reference, or non-target'
+                   ~ ' Load reference to ALLOWED_LOGIN_MISMATCH_SENDERS). No'
+                   ~ ' file was written and no service was restarted.' }}
+          loop_control:
+            loop_var: bad_settings_case
+
+        # --- Transaction hook tests, chmod race, commit_uncertain, stale .pyc, lock_timeout ---
+        - name: Verify transaction hooks, symlink retarget, chmod conflict, EIO commit_uncertain, stale pyc, and lock_timeout
+          ansible.builtin.command:
+            argv:
+              - python3
+              - -c
+              - |
+                import fcntl, hashlib, json, os, stat, subprocess, sys
+                req = json.loads(sys.stdin.read())
+                tool_src, base_dir = req["tool_src"], req["base_dir"]
+
+                def run_tool(payload, extra_env=None):
+                    env = dict(os.environ)
+                    env.pop("IREDAPD_TOOL_TEST_HOOKS", None)
+                    env.pop("IREDAPD_TEST_HOOK_STAGE", None)
+                    env.pop("IREDAPD_TEST_HOOK_ACTION", None)
+                    env.pop("IREDAPD_TEST_HOOK_TARGET", None)
+                    env.pop("IREDAPD_TEST_HOOK_ALT", None)
+                    env.pop("IREDAPD_TEST_HOOK_MODE", None)
+                    if extra_env:
+                        env.update(extra_env)
+                    r = subprocess.run(
+                        [sys.executable, "-c", tool_src],
+                        input=json.dumps(payload),
+                        text=True,
+                        capture_output=True,
+                        env=env,
+                        check=True,
+                    )
+                    return json.loads(r.stdout)
+
+                def get_pid():
+                    r = subprocess.run(
+                        ["systemctl", "show", "-p", "MainPID", "--value", "iredapd.service"],
+                        text=True, capture_output=True, check=True,
+                    )
+                    return r.stdout.strip()
+
+                # 1. Hook MUST be ignored without IREDAPD_TOOL_TEST_HOOKS=1
+                h0_file = os.path.join(base_dir, "hook-ignored.py")
+                h0_bak = os.path.join(base_dir, "bak-hook-ignored")
+                with open(h0_file, "wb") as fh:
+                    fh.write(b"pw = 'old'\nALLOWED_LOGIN_MISMATCH_SENDERS = []\n")
+                os.chmod(h0_file, 0o640)
+                p0 = run_tool({
+                    "mode": "plan", "settings_path": h0_file, "service_name": "iredapd",
+                    "backup_dir": h0_bak, "senders": ["a@example.invalid"], "allow_inactive_start": False,
+                })
+                assert p0["status"] == "ok"
+                a0 = run_tool(
+                    {
+                        "mode": "apply", "settings_path": h0_file, "service_name": "iredapd",
+                        "backup_dir": h0_bak, "backup_retain": 5, "senders": ["a@example.invalid"],
+                        "allow_inactive_start": False, "health_checks": 2, "health_interval": 1,
+                        "total_deadline": 120, "snapshot": p0["snapshot"], "candidate_sha256": p0["candidate_sha256"],
+                    },
+                    extra_env={
+                        "IREDAPD_TEST_HOOK_STAGE": "before_forward_rename",
+                        "IREDAPD_TEST_HOOK_ACTION": "mutate_file",
+                        "IREDAPD_TEST_HOOK_TARGET": h0_file,
+                    },
+                )
+                assert a0["status"] == "ok" and a0["changed"] is True, a0
+                with open(h0_file, "rb") as fh:
+                    assert b"pw = 'old'" in fh.read(), "hook fired without IREDAPD_TOOL_TEST_HOOKS=1"
+
+                # 2. before_forward_rename + mutate_file -> concurrent_modification
+                h1_file = os.path.join(base_dir, "hook-mutate.py")
+                h1_bak = os.path.join(base_dir, "bak-hook-mutate")
+                with open(h1_file, "wb") as fh:
+                    fh.write(b"pw = 'old'\nALLOWED_LOGIN_MISMATCH_SENDERS = []\n")
+                os.chmod(h1_file, 0o640)
+                p1 = run_tool({
+                    "mode": "plan", "settings_path": h1_file, "service_name": "iredapd",
+                    "backup_dir": h1_bak, "senders": ["a@example.invalid"], "allow_inactive_start": False,
+                })
+                a1 = run_tool(
+                    {
+                        "mode": "apply", "settings_path": h1_file, "service_name": "iredapd",
+                        "backup_dir": h1_bak, "backup_retain": 5, "senders": ["a@example.invalid"],
+                        "allow_inactive_start": False, "health_checks": 2, "health_interval": 1,
+                        "total_deadline": 120, "snapshot": p1["snapshot"], "candidate_sha256": p1["candidate_sha256"],
+                    },
+                    extra_env={
+                        "IREDAPD_TOOL_TEST_HOOKS": "1",
+                        "IREDAPD_TEST_HOOK_STAGE": "before_forward_rename",
+                        "IREDAPD_TEST_HOOK_ACTION": "mutate_file",
+                        "IREDAPD_TEST_HOOK_TARGET": h1_file,
+                    },
+                )
+                assert a1["status"] == "concurrent_modification" and a1["changed"] is False, a1
+                with open(h1_file, "rb") as fh:
+                    assert b"pw = 'hook-rotated'" in fh.read()
+                assert not os.path.exists(os.path.join(h1_bak, ".iredapd.pending.json"))
+
+                # 3. before_forward_rename + retarget_symlink -> concurrent_modification
+                h2_old = os.path.join(base_dir, "sym-old.py")
+                h2_new = os.path.join(base_dir, "sym-new.py")
+                h2_link = os.path.join(base_dir, "sym-link.py")
+                h2_bak = os.path.join(base_dir, "bak-sym")
+                with open(h2_old, "wb") as fh:
+                    fh.write(b"pw = 'old'\nALLOWED_LOGIN_MISMATCH_SENDERS = []\n")
+                with open(h2_new, "wb") as fh:
+                    fh.write(b"pw = 'new-target'\nALLOWED_LOGIN_MISMATCH_SENDERS = []\n")
+                os.symlink(h2_old, h2_link)
+                p2 = run_tool({
+                    "mode": "plan", "settings_path": h2_link, "service_name": "iredapd",
+                    "backup_dir": h2_bak, "senders": ["a@example.invalid"], "allow_inactive_start": False,
+                })
+                a2 = run_tool(
+                    {
+                        "mode": "apply", "settings_path": h2_link, "service_name": "iredapd",
+                        "backup_dir": h2_bak, "backup_retain": 5, "senders": ["a@example.invalid"],
+                        "allow_inactive_start": False, "health_checks": 2, "health_interval": 1,
+                        "total_deadline": 120, "snapshot": p2["snapshot"], "candidate_sha256": p2["candidate_sha256"],
+                    },
+                    extra_env={
+                        "IREDAPD_TOOL_TEST_HOOKS": "1",
+                        "IREDAPD_TEST_HOOK_STAGE": "before_forward_rename",
+                        "IREDAPD_TEST_HOOK_ACTION": "retarget_symlink",
+                        "IREDAPD_TEST_HOOK_TARGET": h2_link,
+                        "IREDAPD_TEST_HOOK_ALT": h2_new,
+                    },
+                )
+                assert a2["status"] == "concurrent_modification" and a2["changed"] is False, a2
+                with open(h2_old, "rb") as fh:
+                    assert b"ALLOWED_LOGIN_MISMATCH_SENDERS = []" in fh.read()
+                with open(h2_new, "rb") as fh:
+                    assert b"pw = 'new-target'" in fh.read()
+                assert not os.path.exists(os.path.join(h2_bak, ".iredapd.pending.json"))
+
+                # 4. chmod between plan and apply -> concurrent_modification
+                h3_file = os.path.join(base_dir, "chmod-race.py")
+                h3_bak = os.path.join(base_dir, "bak-chmod-race")
+                with open(h3_file, "wb") as fh:
+                    fh.write(b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\n")
+                os.chmod(h3_file, 0o640)
+                p3 = run_tool({
+                    "mode": "plan", "settings_path": h3_file, "service_name": "iredapd",
+                    "backup_dir": h3_bak, "senders": ["a@example.invalid"], "allow_inactive_start": False,
+                })
+                os.chmod(h3_file, 0o644)
+                a3 = run_tool({
+                    "mode": "apply", "settings_path": h3_file, "service_name": "iredapd",
+                    "backup_dir": h3_bak, "backup_retain": 5, "senders": ["a@example.invalid"],
+                    "allow_inactive_start": False, "health_checks": 2, "health_interval": 1,
+                    "total_deadline": 120, "snapshot": p3["snapshot"], "candidate_sha256": p3["candidate_sha256"],
+                })
+                assert a3["status"] == "concurrent_modification" and a3["changed"] is False, a3
+                assert stat.S_IMODE(os.stat(h3_file).st_mode) == 0o644
+
+                # 5. after_replace_fsync + raise_eio -> commit_uncertain, marker+backup kept, installed, no restart
+                h4_file = os.path.join(base_dir, "eio.py")
+                h4_bak = os.path.join(base_dir, "bak-eio")
+                with open(h4_file, "wb") as fh:
+                    fh.write(b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\n")
+                os.chmod(h4_file, 0o640)
+                pid_before = get_pid()
+                p4 = run_tool({
+                    "mode": "plan", "settings_path": h4_file, "service_name": "iredapd",
+                    "backup_dir": h4_bak, "senders": ["eio@example.invalid"], "allow_inactive_start": False,
+                })
+                a4 = run_tool(
+                    {
+                        "mode": "apply", "settings_path": h4_file, "service_name": "iredapd",
+                        "backup_dir": h4_bak, "backup_retain": 5, "senders": ["eio@example.invalid"],
+                        "allow_inactive_start": False, "health_checks": 2, "health_interval": 1,
+                        "total_deadline": 120, "snapshot": p4["snapshot"], "candidate_sha256": p4["candidate_sha256"],
+                    },
+                    extra_env={
+                        "IREDAPD_TOOL_TEST_HOOKS": "1",
+                        "IREDAPD_TEST_HOOK_STAGE": "after_replace_fsync",
+                        "IREDAPD_TEST_HOOK_ACTION": "raise_eio",
+                    },
+                )
+                assert a4["status"] == "commit_uncertain" and a4["changed"] is True, a4
+                assert os.path.exists(os.path.join(h4_bak, ".iredapd.pending.json"))
+                assert any(n.startswith("settings.py.") for n in os.listdir(h4_bak))
+                with open(h4_file, "rb") as fh:
+                    assert b"eio@example.invalid" in fh.read()
+                assert get_pid() == pid_before, "service restarted despite commit_uncertain"
+
+                # 6. Stale __pycache__ invalidation (regular + same-dir symlink + cross-dir symlink)
+                import importlib.machinery, importlib.util, py_compile
+
+                def _consts_has(mod_name, path, needle):
+                    loader = importlib.machinery.SourceFileLoader(mod_name, path)
+                    code = loader.get_code(mod_name)
+                    return needle in code.co_consts
+
+                # 6a. Regular file (equal-size same-second edit + symlink untouched)
+                pyc_dir = os.path.join(base_dir, "pyc-case")
+                pyc_cache = os.path.join(pyc_dir, "__pycache__")
+                pyc_bak = os.path.join(base_dir, "bak-pyc")
+                os.makedirs(pyc_cache, mode=0o755)
+                pyc_src = os.path.join(pyc_dir, "settings.py")
+                with open(pyc_src, "wb") as fh:
+                    fh.write(b'ALLOWED_LOGIN_MISMATCH_SENDERS = ["b@example.invalid"]\n')
+                os.chmod(pyc_src, 0o640)
+                stale_pyc = py_compile.compile(pyc_src, doraise=True)
+                pyc_link_target = os.path.join(base_dir, "pyc-target.bin")
+                with open(pyc_link_target, "wb") as fh:
+                    fh.write(b"keep")
+                pyc_link = os.path.join(pyc_cache, "settings.cpython-link.pyc")
+                os.symlink(pyc_link_target, pyc_link)
+                p5 = run_tool({
+                    "mode": "plan", "settings_path": pyc_src, "service_name": "iredapd",
+                    "backup_dir": pyc_bak, "senders": ["a@example.invalid"], "allow_inactive_start": False,
+                })
+                a5 = run_tool({
+                    "mode": "apply", "settings_path": pyc_src, "service_name": "iredapd",
+                    "backup_dir": pyc_bak, "backup_retain": 5, "senders": ["a@example.invalid"],
+                    "allow_inactive_start": False, "health_checks": 2, "health_interval": 1,
+                    "total_deadline": 120, "snapshot": p5["snapshot"], "candidate_sha256": p5["candidate_sha256"],
+                })
+                assert a5["status"] == "ok" and a5["changed"] is True, a5
+                assert not os.path.exists(stale_pyc), "stale regular .pyc was not removed"
+                assert stat.S_ISLNK(os.lstat(pyc_link).st_mode), ".pyc symlink was removed"
+                assert os.path.isfile(pyc_link_target)
+                assert _consts_has("settings_reg", pyc_src, "a@example.invalid")
+                assert not _consts_has("settings_reg", pyc_src, "b@example.invalid")
+
+                # 6b. Same-directory symlink: settings.py -> other.py
+                sym_same_dir = os.path.join(base_dir, "pyc-sym-same")
+                sym_same_bak = os.path.join(base_dir, "bak-pyc-sym-same")
+                os.makedirs(sym_same_dir, mode=0o755)
+                sym_same_real = os.path.join(sym_same_dir, "other.py")
+                sym_same_link = os.path.join(sym_same_dir, "settings.py")
+                with open(sym_same_real, "wb") as fh:
+                    fh.write(b'ALLOWED_LOGIN_MISMATCH_SENDERS = ["b@example.invalid"]\n')
+                os.chmod(sym_same_real, 0o640)
+                os.symlink(sym_same_real, sym_same_link)
+                pyc_same_real = py_compile.compile(sym_same_real, doraise=True)
+                pyc_same_link = py_compile.compile(sym_same_link, doraise=True)
+                assert _consts_has("settings_same", sym_same_link, "b@example.invalid")
+                ps = run_tool({
+                    "mode": "plan", "settings_path": sym_same_link, "service_name": "iredapd",
+                    "backup_dir": sym_same_bak, "senders": ["a@example.invalid"], "allow_inactive_start": False,
+                })
+                as_ = run_tool({
+                    "mode": "apply", "settings_path": sym_same_link, "service_name": "iredapd",
+                    "backup_dir": sym_same_bak, "backup_retain": 5, "senders": ["a@example.invalid"],
+                    "allow_inactive_start": False, "health_checks": 2, "health_interval": 1,
+                    "total_deadline": 120, "snapshot": ps["snapshot"], "candidate_sha256": ps["candidate_sha256"],
+                })
+                assert as_["status"] == "ok" and as_["changed"] is True, as_
+                assert not os.path.exists(pyc_same_real), "same-dir real .pyc survived"
+                assert not os.path.exists(pyc_same_link), "same-dir link .pyc survived"
+                assert _consts_has("settings_same2", sym_same_link, "a@example.invalid")
+                assert not _consts_has("settings_same2", sym_same_link, "b@example.invalid")
+
+                # 6c. Cross-directory symlink: dir_a/settings.py -> dir_b/other.py
+                dir_a = os.path.join(base_dir, "pyc-dir-a")
+                dir_b = os.path.join(base_dir, "pyc-dir-b")
+                sym_x_bak = os.path.join(base_dir, "bak-pyc-sym-x")
+                os.makedirs(dir_a, mode=0o755)
+                os.makedirs(dir_b, mode=0o755)
+                sym_x_real = os.path.join(dir_b, "other.py")
+                sym_x_link = os.path.join(dir_a, "settings.py")
+                with open(sym_x_real, "wb") as fh:
+                    fh.write(b'ALLOWED_LOGIN_MISMATCH_SENDERS = ["b@example.invalid"]\n')
+                os.chmod(sym_x_real, 0o640)
+                os.symlink(sym_x_real, sym_x_link)
+                pyc_x_real = py_compile.compile(sym_x_real, doraise=True)
+                pyc_x_link = py_compile.compile(sym_x_link, doraise=True)
+                assert _consts_has("settings_x", sym_x_link, "b@example.invalid")
+                px = run_tool({
+                    "mode": "plan", "settings_path": sym_x_link, "service_name": "iredapd",
+                    "backup_dir": sym_x_bak, "senders": ["a@example.invalid"], "allow_inactive_start": False,
+                })
+                ax = run_tool({
+                    "mode": "apply", "settings_path": sym_x_link, "service_name": "iredapd",
+                    "backup_dir": sym_x_bak, "backup_retain": 5, "senders": ["a@example.invalid"],
+                    "allow_inactive_start": False, "health_checks": 2, "health_interval": 1,
+                    "total_deadline": 120, "snapshot": px["snapshot"], "candidate_sha256": px["candidate_sha256"],
+                })
+                assert ax["status"] == "ok" and ax["changed"] is True, ax
+                assert not os.path.exists(pyc_x_real), "cross-dir real .pyc survived"
+                assert not os.path.exists(pyc_x_link), "cross-dir link .pyc survived"
+                assert _consts_has("settings_x2", sym_x_link, "a@example.invalid")
+                assert not _consts_has("settings_x2", sym_x_link, "b@example.invalid")
+
+                # 6c-i. (a) __pycache__ is a symlink to another directory (mtime shift prevents staleness)
+                pc_symdir_base = os.path.join(base_dir, "pyc-symdir")
+                pc_symdir_real = os.path.join(base_dir, "pyc-symdir-real")
+                pc_symdir_bak = os.path.join(base_dir, "bak-pyc-symdir")
+                os.makedirs(pc_symdir_base, mode=0o755)
+                os.makedirs(pc_symdir_real, mode=0o755)
+                os.symlink(pc_symdir_real, os.path.join(pc_symdir_base, "__pycache__"))
+                pc_symdir_src = os.path.join(pc_symdir_base, "settings.py")
+                with open(pc_symdir_src, "wb") as fh:
+                    fh.write(b'ALLOWED_LOGIN_MISMATCH_SENDERS = ["b@example.invalid"]\n')
+                os.chmod(pc_symdir_src, 0o640)
+                orig_symdir_sec = os.stat(pc_symdir_src).st_mtime_ns // 1_000_000_000
+                py_compile.compile(pc_symdir_src, doraise=True)
+                assert _consts_has("settings_sd0", pc_symdir_src, "b@example.invalid")
+                psd = run_tool({
+                    "mode": "plan", "settings_path": pc_symdir_src, "service_name": "iredapd",
+                    "backup_dir": pc_symdir_bak, "senders": ["a@example.invalid"], "allow_inactive_start": False,
+                })
+                asd = run_tool({
+                    "mode": "apply", "settings_path": pc_symdir_src, "service_name": "iredapd",
+                    "backup_dir": pc_symdir_bak, "backup_retain": 5, "senders": ["a@example.invalid"],
+                    "allow_inactive_start": False, "health_checks": 2, "health_interval": 1,
+                    "total_deadline": 120, "snapshot": psd["snapshot"], "candidate_sha256": psd["candidate_sha256"],
+                })
+                assert asd["status"] == "ok" and asd["changed"] is True, asd
+                assert asd.get("pycache_warning") == "pycache_cleanup_failed", asd
+                assert (os.stat(pc_symdir_src).st_mtime_ns // 1_000_000_000) != orig_symdir_sec
+                assert _consts_has("settings_sd1", pc_symdir_src, "a@example.invalid")
+                assert not _consts_has("settings_sd1", pc_symdir_src, "b@example.invalid")
+
+                # 6c-ii. (b) Exact cache file name is a symlink to saved old .pyc
+                pc_symf_base = os.path.join(base_dir, "pyc-symfile")
+                pc_symf_bak = os.path.join(base_dir, "bak-pyc-symfile")
+                os.makedirs(pc_symf_base, mode=0o755)
+                pc_symf_src = os.path.join(pc_symf_base, "settings.py")
+                with open(pc_symf_src, "wb") as fh:
+                    fh.write(b'ALLOWED_LOGIN_MISMATCH_SENDERS = ["b@example.invalid"]\n')
+                os.chmod(pc_symf_src, 0o640)
+                orig_symf_sec = os.stat(pc_symf_src).st_mtime_ns // 1_000_000_000
+                compiled_path = py_compile.compile(pc_symf_src, doraise=True)
+                saved_pyc = os.path.join(base_dir, "saved-old.pyc")
+                os.replace(compiled_path, saved_pyc)
+                os.symlink(saved_pyc, compiled_path)
+                assert _consts_has("settings_sf0", pc_symf_src, "b@example.invalid")
+                psf = run_tool({
+                    "mode": "plan", "settings_path": pc_symf_src, "service_name": "iredapd",
+                    "backup_dir": pc_symf_bak, "senders": ["a@example.invalid"], "allow_inactive_start": False,
+                })
+                asf = run_tool({
+                    "mode": "apply", "settings_path": pc_symf_src, "service_name": "iredapd",
+                    "backup_dir": pc_symf_bak, "backup_retain": 5, "senders": ["a@example.invalid"],
+                    "allow_inactive_start": False, "health_checks": 2, "health_interval": 1,
+                    "total_deadline": 120, "snapshot": psf["snapshot"], "candidate_sha256": psf["candidate_sha256"],
+                })
+                assert asf["status"] == "ok" and asf["changed"] is True, asf
+                assert asf.get("pycache_warning") == "pycache_cleanup_failed", asf
+                assert (os.stat(pc_symf_src).st_mtime_ns // 1_000_000_000) != orig_symf_sec
+                assert _consts_has("settings_sf1", pc_symf_src, "a@example.invalid")
+                assert not _consts_has("settings_sf1", pc_symf_src, "b@example.invalid")
+
+                # 6c-iii. (c) EIO on unlink of a regular .pyc -> commit_uncertain, no restart, marker+backup kept
+                pc_eio_base = os.path.join(base_dir, "pyc-eio")
+                pc_eio_bak = os.path.join(base_dir, "bak-pyc-eio")
+                os.makedirs(pc_eio_base, mode=0o755)
+                pc_eio_src = os.path.join(pc_eio_base, "settings.py")
+                with open(pc_eio_src, "wb") as fh:
+                    fh.write(b'ALLOWED_LOGIN_MISMATCH_SENDERS = ["b@example.invalid"]\n')
+                os.chmod(pc_eio_src, 0o640)
+                py_compile.compile(pc_eio_src, doraise=True)
+                pid_before_pyc_eio = get_pid()
+                ppe = run_tool({
+                    "mode": "plan", "settings_path": pc_eio_src, "service_name": "iredapd",
+                    "backup_dir": pc_eio_bak, "senders": ["a@example.invalid"], "allow_inactive_start": False,
+                })
+                ape = run_tool(
+                    {
+                        "mode": "apply", "settings_path": pc_eio_src, "service_name": "iredapd",
+                        "backup_dir": pc_eio_bak, "backup_retain": 5, "senders": ["a@example.invalid"],
+                        "allow_inactive_start": False, "health_checks": 2, "health_interval": 1,
+                        "total_deadline": 120, "snapshot": ppe["snapshot"], "candidate_sha256": ppe["candidate_sha256"],
+                    },
+                    extra_env={
+                        "IREDAPD_TOOL_TEST_HOOKS": "1",
+                        "IREDAPD_TEST_HOOK_STAGE": "unlink_regular_pyc",
+                        "IREDAPD_TEST_HOOK_ACTION": "raise_eio",
+                    },
+                )
+                assert ape["status"] == "commit_uncertain", ape
+                assert ape.get("reason") == "pycache_unlink_failed", ape
+                assert ape["changed"] is True, ape
+                assert os.path.exists(os.path.join(pc_eio_bak, ".iredapd.pending.json"))
+                assert any(n.startswith("settings.py.") for n in os.listdir(pc_eio_bak))
+                assert get_pid() == pid_before_pyc_eio, "service restarted despite pycache_unlink_failed"
+
+                # 6d. Filesystem error visibility: prune EIO, pending_publish_uncertain, pending_cleanup_uncertain
+                err_file = os.path.join(base_dir, "err-prune.py")
+                err_bak = os.path.join(base_dir, "bak-err-prune")
+                os.makedirs(err_bak, mode=0o700)
+                with open(os.path.join(err_bak, "settings.py.1000000001"), "wb") as fh:
+                    fh.write(b"old")
+                with open(err_file, "wb") as fh:
+                    fh.write(b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\n")
+                os.chmod(err_file, 0o640)
+                pe = run_tool({
+                    "mode": "plan", "settings_path": err_file, "service_name": "iredapd",
+                    "backup_dir": err_bak, "senders": ["p@example.invalid"], "allow_inactive_start": False,
+                })
+                ae = run_tool(
+                    {
+                        "mode": "apply", "settings_path": err_file, "service_name": "iredapd",
+                        "backup_dir": err_bak, "backup_retain": 1, "senders": ["p@example.invalid"],
+                        "allow_inactive_start": False, "health_checks": 2, "health_interval": 1,
+                        "total_deadline": 120, "snapshot": pe["snapshot"], "candidate_sha256": pe["candidate_sha256"],
+                    },
+                    extra_env={
+                        "IREDAPD_TOOL_TEST_HOOKS": "1",
+                        "IREDAPD_TEST_HOOK_STAGE": "prune_backup_lstat",
+                        "IREDAPD_TEST_HOOK_ACTION": "raise_eio",
+                    },
+                )
+                assert ae["status"] == "ok" and ae.get("prune_warning") == "backup_prune_failed", ae
+
+                pp_file = os.path.join(base_dir, "err-pending-pub.py")
+                pp_bak = os.path.join(base_dir, "bak-err-pending-pub")
+                with open(pp_file, "wb") as fh:
+                    fh.write(b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\n")
+                os.chmod(pp_file, 0o640)
+                ppp = run_tool({
+                    "mode": "plan", "settings_path": pp_file, "service_name": "iredapd",
+                    "backup_dir": pp_bak, "senders": ["pp@example.invalid"], "allow_inactive_start": False,
+                })
+                app = run_tool(
+                    {
+                        "mode": "apply", "settings_path": pp_file, "service_name": "iredapd",
+                        "backup_dir": pp_bak, "backup_retain": 5, "senders": ["pp@example.invalid"],
+                        "allow_inactive_start": False, "health_checks": 2, "health_interval": 1,
+                        "total_deadline": 120, "snapshot": ppp["snapshot"], "candidate_sha256": ppp["candidate_sha256"],
+                    },
+                    extra_env={
+                        "IREDAPD_TOOL_TEST_HOOKS": "1",
+                        "IREDAPD_TEST_HOOK_STAGE": "after_pending_replace_fsync",
+                        "IREDAPD_TEST_HOOK_ACTION": "raise_eio",
+                    },
+                )
+                assert app["status"] == "pending_publish_uncertain" and app["changed"] is False, app
+                assert os.path.exists(os.path.join(pp_bak, ".iredapd.pending.json"))
+                assert any(n.startswith("settings.py.") for n in os.listdir(pp_bak))
+                with open(pp_file, "rb") as fh:
+                    assert b"ALLOWED_LOGIN_MISMATCH_SENDERS = []" in fh.read()
+
+                pc_file = os.path.join(base_dir, "err-pending-clr.py")
+                pc_bak = os.path.join(base_dir, "bak-err-pending-clr")
+                with open(pc_file, "wb") as fh:
+                    fh.write(b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\n")
+                os.chmod(pc_file, 0o640)
+                pcp = run_tool({
+                    "mode": "plan", "settings_path": pc_file, "service_name": "iredapd",
+                    "backup_dir": pc_bak, "senders": ["pc@example.invalid"], "allow_inactive_start": False,
+                })
+                apc = run_tool(
+                    {
+                        "mode": "apply", "settings_path": pc_file, "service_name": "iredapd",
+                        "backup_dir": pc_bak, "backup_retain": 5, "senders": ["pc@example.invalid"],
+                        "allow_inactive_start": False, "health_checks": 2, "health_interval": 1,
+                        "total_deadline": 120, "snapshot": pcp["snapshot"], "candidate_sha256": pcp["candidate_sha256"],
+                    },
+                    extra_env={
+                        "IREDAPD_TOOL_TEST_HOOKS": "1",
+                        "IREDAPD_TEST_HOOK_STAGE": "before_forward_rename,clear_pending_marker",
+                        "IREDAPD_TEST_HOOK_ACTION": "raise_eio",
+                    },
+                )
+                assert apc["status"] == "pending_cleanup_uncertain" and apc["changed"] is False, apc
+                assert os.path.exists(os.path.join(pc_bak, ".iredapd.pending.json"))
+                with open(pc_file, "rb") as fh:
+                    assert b"ALLOWED_LOGIN_MISMATCH_SENDERS = []" in fh.read()
+
+                pc2_file = os.path.join(base_dir, "err-pending-clr2.py")
+                pc2_bak = os.path.join(base_dir, "bak-err-pending-clr2")
+                with open(pc2_file, "wb") as fh:
+                    fh.write(b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\n")
+                os.chmod(pc2_file, 0o640)
+                pcp2 = run_tool({
+                    "mode": "plan", "settings_path": pc2_file, "service_name": "iredapd",
+                    "backup_dir": pc2_bak, "senders": ["pc2@example.invalid"], "allow_inactive_start": False,
+                })
+                apc2 = run_tool(
+                    {
+                        "mode": "apply", "settings_path": pc2_file, "service_name": "iredapd",
+                        "backup_dir": pc2_bak, "backup_retain": 5, "senders": ["pc2@example.invalid"],
+                        "allow_inactive_start": False, "health_checks": 2, "health_interval": 1,
+                        "total_deadline": 120, "snapshot": pcp2["snapshot"], "candidate_sha256": pcp2["candidate_sha256"],
+                    },
+                    extra_env={
+                        "IREDAPD_TOOL_TEST_HOOKS": "1",
+                        "IREDAPD_TEST_HOOK_STAGE": "clear_pending_marker",
+                        "IREDAPD_TEST_HOOK_ACTION": "raise_eio",
+                    },
+                )
+                assert apc2["status"] == "pending_cleanup_uncertain" and apc2["changed"] is True, apc2
+                assert os.path.exists(os.path.join(pc2_bak, ".iredapd.pending.json"))
+
+                # 7. lock_timeout with LOCK_EX held
+                lk_file = os.path.join(base_dir, "lock-test.py")
+                lk_bak = os.path.join(base_dir, "bak-lock")
+                os.makedirs(lk_bak, mode=0o700)
+                with open(lk_file, "wb") as fh:
+                    fh.write(b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\n")
+                p6 = run_tool({
+                    "mode": "plan", "settings_path": lk_file, "service_name": "iredapd",
+                    "backup_dir": lk_bak, "senders": ["lk@example.invalid"], "allow_inactive_start": False,
+                })
+                lock_fd = os.open(os.path.join(lk_bak, ".iredapd.lock"), os.O_CREAT | os.O_RDWR, 0o600)
+                try:
+                    fcntl.flock(lock_fd, fcntl.LOCK_EX)
+                    a6 = run_tool({
+                        "mode": "apply", "settings_path": lk_file, "service_name": "iredapd",
+                        "backup_dir": lk_bak, "backup_retain": 5, "senders": ["lk@example.invalid"],
+                        "allow_inactive_start": False, "health_checks": 2, "health_interval": 1,
+                        "total_deadline": 2, "snapshot": p6["snapshot"], "candidate_sha256": p6["candidate_sha256"],
+                    })
+                    assert a6["status"] == "lock_timeout" and a6["changed"] is False, a6
+                finally:
+                    fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                    os.close(lock_fd)
+            stdin: >-
+              {{
+                {
+                  'tool_src': lookup('ansible.builtin.file', iredapd_files_dir ~ '/iredapd_settings_tool.py'),
+                  'base_dir': neg_dir.path,
+                } | to_json
+              }}
+          changed_when: false
+          no_log: true
+
+        # --- Pending-state marker blocks run ---
+        - name: Create pending-state fixture directory
+          ansible.builtin.file:
+            path: "{{ neg_dir.path }}/bak-pending"
+            state: directory
+            owner: root
+            group: root
+            mode: "0700"
+
+        - name: Seed pending-state marker file
+          ansible.builtin.copy:
+            dest: "{{ neg_dir.path }}/bak-pending/.iredapd.pending.json"
+            owner: root
+            group: root
+            mode: "0600"
+            content: '{"backup_name":"settings.py.1000000001"}'
+
+        - name: Verify pending-state marker stops run immediately
+          block:
+            - name: Run tasks with pending-state marker present
+              ansible.builtin.import_tasks: ../../tasks/main.yml
+              vars:
+                iredapd_backup_dir: "{{ neg_dir.path }}/bak-pending"
+                iredapd_login_mismatch_senders_raw: '["alice@example.invalid"]'
+            - name: Fail if pending marker was ignored
+              ansible.builtin.fail:
+                msg: "SENTINEL"
+          rescue:
+            - name: Assert exact task and message for pending state
+              ansible.builtin.assert:
+                that:
+                  - ansible_failed_task.name == 'Assert no interrupted iRedAPD run is pending'
+                  - >-
+                    ansible_failed_result.msg ==
+                    ('An interrupted iRedAPD run left a pending-state file in '
+                     ~ neg_dir.path ~ '/bak-pending. Inspect the live settings'
+                     ~ ' file, the backup directory, and iredapd health manually'
+                     ~ ' before removing the pending-state file and re-running.')
+
+        # --- Inactive baseline service tests (unchanged vs changed) ---
+        - name: Create inactive baseline unit fixture
+          ansible.builtin.copy:
+            dest: /etc/systemd/system/iredapd-inactive-test.service
+            mode: "0644"
+            content: |
+              [Unit]
+              Description=iRedAPD inactive baseline test
+              [Service]
+              Type=simple
+              ExecStart=/bin/sleep infinity
+              [Install]
+              WantedBy=multi-user.target
+
+        - name: Reload systemd for inactive baseline unit
+          ansible.builtin.systemd:
+            daemon_reload: true
+
+        - name: Write valid fixture for inactive baseline test
+          ansible.builtin.copy:
+            dest: "{{ neg_dir.path }}/inactive-valid.py"
+            mode: "0640"
+            owner: root
+            group: adm
+            content: "ALLOWED_LOGIN_MISMATCH_SENDERS = []\n"
+
+        - name: Verify unchanged stopped unit refuses without flag and stays inactive
+          block:
+            - name: Run unchanged tasks against stopped unit without opt-in
+              ansible.builtin.import_tasks: ../../tasks/main.yml
+              vars:
+                iredapd_settings_path: "{{ neg_dir.path }}/inactive-valid.py"
+                iredapd_service_name: iredapd-inactive-test
+                iredapd_backup_dir: "{{ neg_dir.path }}/bak-inactive"
+                iredapd_allow_empty_list: true
+                iredapd_login_mismatch_senders_raw: '[]'
+            - name: Fail if stopped unit passed
+              ansible.builtin.fail:
+                msg: "SENTINEL"
+          rescue:
+            - name: Assert exact task and message for inactive baseline refusal
+              ansible.builtin.assert:
+                that:
+                  - ansible_failed_task.name == 'Assert iRedAPD service is active before applying changes'
+                  - >-
+                    ansible_failed_result.msg ==
+                    ('Systemd unit iredapd-inactive-test.service is not active.'
+                     ~ ' Verify service health or set'
+                     ~ ' iredapd_allow_inactive_start: true explicitly for'
+                     ~ ' intentional maintenance startup (changed runs only).')
+
+        - name: Verify unchanged stopped unit with opt-in succeeds and does NOT start unit
+          ansible.builtin.import_tasks: ../../tasks/main.yml
+          vars:
+            iredapd_settings_path: "{{ neg_dir.path }}/inactive-valid.py"
+            iredapd_service_name: iredapd-inactive-test
+            iredapd_backup_dir: "{{ neg_dir.path }}/bak-inactive"
+            iredapd_allow_empty_list: true
+            iredapd_allow_inactive_start: true
+            iredapd_login_mismatch_senders_raw: '[]'
+
+        - name: Independently verify unchanged stopped unit remained inactive
+          ansible.builtin.command:
+            argv:
+              - systemctl
+              - is-active
+              - iredapd-inactive-test
+          register: inactive_after_noop
+          changed_when: false
+          failed_when: (inactive_after_noop.stdout | trim) != 'inactive'
+
+        - name: Verify changed stopped unit starts when iredapd_allow_inactive_start is true
+          ansible.builtin.import_tasks: ../../tasks/main.yml
+          vars:
+            iredapd_settings_path: "{{ neg_dir.path }}/inactive-valid.py"
+            iredapd_service_name: iredapd-inactive-test
+            iredapd_backup_dir: "{{ neg_dir.path }}/bak-inactive"
+            iredapd_allow_inactive_start: true
+            iredapd_health_checks: 2
+            iredapd_health_interval: 1
+            iredapd_login_mismatch_senders_raw: '["alice@example.invalid"]'
+
+        - name: Independently verify changed stopped unit is now active
+          ansible.builtin.command:
+            argv:
+              - systemctl
+              - is-active
+              - iredapd-inactive-test
+          register: inactive_after_start
+          changed_when: false
+          failed_when: inactive_after_start.rc != 0 or (inactive_after_start.stdout | trim) != 'active'
+
+        # --- Fast crash-loop caught via InvocationID change ---
+        - name: Write crash-loop fixture
+          ansible.builtin.copy:
+            dest: "{{ neg_dir.path }}/crashloop.py"
+            owner: root
+            group: adm
+            mode: "0640"
+            content: "backend = 'ldap'\nALLOWED_LOGIN_MISMATCH_SENDERS = []\n"
+
+        - name: Write crash-loop stub script (exits after 0.4s so systemd restarts rapidly)
+          ansible.builtin.copy:
+            dest: "{{ neg_dir.path }}/crashloop.sh"
+            mode: "0755"
+            content: |
+              #!/bin/sh
+              if grep -q 'trigger-crashloop@example.invalid' "{{ neg_dir.path }}/crashloop.py"; then
+                sleep 0.4
+                exit 1
+              fi
+              exec /bin/sleep infinity
+
+        - name: Install crash-loop systemd unit (Restart=always, RestartSec=0, StartLimitIntervalSec=0)
+          ansible.builtin.copy:
+            dest: /etc/systemd/system/iredapd-crashloop-test.service
+            mode: "0644"
+            content: |
+              [Unit]
+              Description=iRedAPD crash-loop InvocationID test stub
+              StartLimitIntervalSec=0
+              [Service]
+              Type=simple
+              Restart=always
+              RestartSec=0
+              ExecStart=/bin/sh {{ neg_dir.path }}/crashloop.sh
+              [Install]
+              WantedBy=multi-user.target
+
+        - name: Start crash-loop unit
+          ansible.builtin.systemd:
+            name: iredapd-crashloop-test
+            state: started
+            daemon_reload: true
+
+        - name: Verify crash-loop triggers rollback via InvocationID change
+          block:
+            - name: Run tasks against crash-loop unit
+              ansible.builtin.import_tasks: ../../tasks/main.yml
+              vars:
+                iredapd_settings_path: "{{ neg_dir.path }}/crashloop.py"
+                iredapd_service_name: iredapd-crashloop-test
+                iredapd_backup_dir: "{{ neg_dir.path }}/bak-crashloop"
+                iredapd_health_checks: 4
+                iredapd_health_interval: 1
+                iredapd_login_mismatch_senders_raw: '["trigger-crashloop@example.invalid"]'
+            - name: Fail if crash-loop was missed
+              ansible.builtin.fail:
+                msg: "SENTINEL"
+          rescue:
+            - name: Assert exact task for crash-loop clean rollback
+              ansible.builtin.assert:
+                that:
+                  - ansible_failed_task.name == 'Assert iRedAPD service stayed active after update (rolled back cleanly)'
+
+        - name: Independently verify crash-loop unit is active after rollback
+          ansible.builtin.command:
+            argv:
+              - systemctl
+              - is-active
+              - iredapd-crashloop-test
+          register: crashloop_after_rb
+          changed_when: false
+          failed_when: crashloop_after_rb.rc != 0 or (crashloop_after_rb.stdout | trim) != 'active'
+
+        # --- Delayed-exit (3s) sustained health check & clean rollback ---
+        - name: Write delayed-exit fixture (root:adm 0640)
+          ansible.builtin.copy:
+            dest: "{{ neg_dir.path }}/delayed.py"
+            owner: root
+            group: adm
+            mode: "0640"
+            content: "backend = 'ldap'\nALLOWED_LOGIN_MISMATCH_SENDERS = []\n"
+
+        - name: Record delayed fixture checksum before test
+          ansible.builtin.stat:
+            path: "{{ neg_dir.path }}/delayed.py"
+            checksum_algorithm: sha256
+          register: delayed_before
+
+        - name: Write delayed-exit stub script (starts, sleeps 3s, exits 1)
+          ansible.builtin.copy:
+            dest: "{{ neg_dir.path }}/delayed.sh"
+            mode: "0755"
+            content: |
+              #!/bin/sh
+              if grep -q 'trigger-delayed@example.invalid' "{{ neg_dir.path }}/delayed.py"; then
+                sleep 3
+                exit 1
+              fi
+              exec /bin/sleep infinity
+
+        - name: Install delayed-exit systemd unit
+          ansible.builtin.copy:
+            dest: /etc/systemd/system/iredapd-delayed-test.service
+            mode: "0644"
+            content: |
+              [Unit]
+              Description=iRedAPD delayed-exit test stub
+              [Service]
+              Type=simple
+              ExecStart=/bin/sh {{ neg_dir.path }}/delayed.sh
+              [Install]
+              WantedBy=multi-user.target
+
+        - name: Start delayed-exit test unit
+          ansible.builtin.systemd:
+            name: iredapd-delayed-test
+            state: started
+            daemon_reload: true
+
+        - name: Verify delayed-exit triggers sustained health check failure and clean rollback
+          block:
+            - name: Run tasks against delayed-exit unit
+              ansible.builtin.import_tasks: ../../tasks/main.yml
+              vars:
+                iredapd_settings_path: "{{ neg_dir.path }}/delayed.py"
+                iredapd_service_name: iredapd-delayed-test
+                iredapd_backup_dir: "{{ neg_dir.path }}/bak-delayed"
+                iredapd_health_checks: 4
+                iredapd_health_interval: 2
+                iredapd_login_mismatch_senders_raw: '["trigger-delayed@example.invalid"]'
+            - name: Fail if delayed exit was missed
+              ansible.builtin.fail:
+                msg: "SENTINEL"
+          rescue:
+            - name: Assert exact task and message for delayed-exit rollback
+              ansible.builtin.assert:
+                that:
+                  - ansible_failed_task.name == 'Assert iRedAPD service stayed active after update (rolled back cleanly)'
+                  - >-
+                    ansible_failed_result.msg ==
+                    ('iredapd-delayed-test failed sustained health checks after'
+                     ~ ' updating ' ~ neg_dir.path ~ '/delayed.py. Previous'
+                     ~ ' settings were restored from backup, the recovery'
+                     ~ ' restart stayed active (reset-failed rc: 0), and the'
+                     ~ ' pending-state file was cleared. Investigate service'
+                     ~ ' logs before re-running.')
+
+        - name: Independently verify delayed-exit unit is active after clean rollback
+          ansible.builtin.command:
+            argv:
+              - systemctl
+              - is-active
+              - iredapd-delayed-test
+          register: delayed_active
+          changed_when: false
+          failed_when: delayed_active.rc != 0 or (delayed_active.stdout | trim) != 'active'
+
+        - name: Stat delayed fixture and pending marker after rollback
+          ansible.builtin.stat:
+            path: "{{ neg_dir.path }}/delayed.py"
+            checksum_algorithm: sha256
+          register: delayed_after
+
+        - name: Stat delayed pending marker
+          ansible.builtin.stat:
+            path: "{{ neg_dir.path }}/bak-delayed/.iredapd.pending.json"
+            get_checksum: false
+            get_mime: false
+          register: delayed_pending
+
+        - name: Assert delayed rollback restored bytes, metadata, and cleared pending marker
+          ansible.builtin.assert:
+            that:
+              - delayed_after.stat.checksum == delayed_before.stat.checksum
+              - delayed_after.stat.pw_name == 'root'
+              - delayed_after.stat.gr_name == 'adm'
+              - delayed_after.stat.mode == '0640'
+              - not delayed_pending.stat.exists
+
+        # --- Rollback conflict test (metadata-only change via before_rollback_rename hook) ---
+        - name: Write rollback-conflict fixture
+          ansible.builtin.copy:
+            dest: "{{ neg_dir.path }}/conflict.py"
+            owner: root
+            group: adm
+            mode: "0640"
+            content: "backend = 'ldap'\nALLOWED_LOGIN_MISMATCH_SENDERS = []\n"
+
+        - name: Write rollback-conflict stub script (exits 1 when trigger present)
+          ansible.builtin.copy:
+            dest: "{{ neg_dir.path }}/conflict.sh"
+            mode: "0755"
+            content: |
+              #!/bin/sh
+              for f in "{{ neg_dir.path }}/conflict.py" \
+                       "{{ neg_dir.path }}/conflict-mtime.py" \
+                       "{{ neg_dir.path }}/conflict-inode.py"; do
+                if [ -f "$f" ] && grep -q 'trigger-conflict@example.invalid' "$f"; then
+                  exit 1
+                fi
+              done
+              exec /bin/sleep infinity
+
+        - name: Install rollback-conflict unit
+          ansible.builtin.copy:
+            dest: /etc/systemd/system/iredapd-conflict-test.service
+            mode: "0644"
+            content: |
+              [Unit]
+              Description=iRedAPD rollback-conflict test stub
+              [Service]
+              Type=simple
+              ExecStart=/bin/sh {{ neg_dir.path }}/conflict.sh
+              [Install]
+              WantedBy=multi-user.target
+
+        - name: Start rollback-conflict unit
+          ansible.builtin.systemd:
+            name: iredapd-conflict-test
+            state: started
+            daemon_reload: true
+
+        - name: Verify rollback skips overwrite on metadata-only change via before_rollback_rename hook
+          ansible.builtin.command:
+            argv:
+              - python3
+              - -c
+              - |
+                import json, os, stat, subprocess, sys
+                req = json.loads(sys.stdin.read())
+                tool_src, base_dir = req["tool_src"], req["base_dir"]
+                cfile = os.path.join(base_dir, "conflict.py")
+                cbak = os.path.join(base_dir, "bak-conflict")
+                p = subprocess.run(
+                    [sys.executable, "-c", tool_src],
+                    input=json.dumps({
+                        "mode": "plan", "settings_path": cfile, "service_name": "iredapd-conflict-test",
+                        "backup_dir": cbak, "senders": ["trigger-conflict@example.invalid"], "allow_inactive_start": False,
+                    }),
+                    text=True, capture_output=True, check=True,
+                )
+                po = json.loads(p.stdout)
+                assert po["status"] == "ok"
+                env = dict(os.environ)
+                env.update({
+                    "IREDAPD_TOOL_TEST_HOOKS": "1",
+                    "IREDAPD_TEST_HOOK_STAGE": "before_rollback_rename",
+                    "IREDAPD_TEST_HOOK_ACTION": "chmod_file",
+                    "IREDAPD_TEST_HOOK_TARGET": cfile,
+                    "IREDAPD_TEST_HOOK_MODE": "0644",
+                })
+                a = subprocess.run(
+                    [sys.executable, "-c", tool_src],
+                    input=json.dumps({
+                        "mode": "apply", "settings_path": cfile, "service_name": "iredapd-conflict-test",
+                        "backup_dir": cbak, "backup_retain": 5, "senders": ["trigger-conflict@example.invalid"],
+                        "allow_inactive_start": False, "health_checks": 2, "health_interval": 1,
+                        "total_deadline": 120, "snapshot": po["snapshot"], "candidate_sha256": po["candidate_sha256"],
+                    }),
+                    text=True, capture_output=True, env=env, check=True,
+                )
+                ao = json.loads(a.stdout)
+                assert ao["status"] == "rollback_conflict" and ao["changed"] is True, ao
+                assert stat.S_IMODE(os.stat(cfile).st_mode) == 0o644
+                with open(cfile, "rb") as fh:
+                    assert b"trigger-conflict@example.invalid" in fh.read()
+                assert os.path.exists(os.path.join(cbak, ".iredapd.pending.json"))
+
+                def _reset_conflict_unit(prev_file):
+                    with open(prev_file, "wb") as fh:
+                        fh.write(b"backend = 'ldap'\nALLOWED_LOGIN_MISMATCH_SENDERS = []\n")
+                    os.chmod(prev_file, 0o640)
+                    subprocess.run(["systemctl", "reset-failed", "iredapd-conflict-test"], check=False)
+                    subprocess.run(["systemctl", "restart", "iredapd-conflict-test"], check=True)
+
+                # mtime-only change during failed restart -> rollback_conflict
+                _reset_conflict_unit(cfile)
+                mfile = os.path.join(base_dir, "conflict-mtime.py")
+                mbak = os.path.join(base_dir, "bak-conflict-mtime")
+                with open(mfile, "wb") as fh:
+                    fh.write(b"backend = 'ldap'\nALLOWED_LOGIN_MISMATCH_SENDERS = []\n")
+                os.chmod(mfile, 0o640)
+                pm = subprocess.run(
+                    [sys.executable, "-c", tool_src],
+                    input=json.dumps({
+                        "mode": "plan", "settings_path": mfile, "service_name": "iredapd-conflict-test",
+                        "backup_dir": mbak, "senders": ["trigger-conflict@example.invalid"], "allow_inactive_start": False,
+                    }),
+                    text=True, capture_output=True, check=True,
+                )
+                pmo = json.loads(pm.stdout)
+                assert pmo["status"] == "ok"
+                env_m = dict(os.environ)
+                env_m.update({
+                    "IREDAPD_TOOL_TEST_HOOKS": "1",
+                    "IREDAPD_TEST_HOOK_STAGE": "before_rollback_rename",
+                    "IREDAPD_TEST_HOOK_ACTION": "touch_mtime",
+                    "IREDAPD_TEST_HOOK_TARGET": mfile,
+                })
+                am = subprocess.run(
+                    [sys.executable, "-c", tool_src],
+                    input=json.dumps({
+                        "mode": "apply", "settings_path": mfile, "service_name": "iredapd-conflict-test",
+                        "backup_dir": mbak, "backup_retain": 5, "senders": ["trigger-conflict@example.invalid"],
+                        "allow_inactive_start": False, "health_checks": 2, "health_interval": 1,
+                        "total_deadline": 120, "snapshot": pmo["snapshot"], "candidate_sha256": pmo["candidate_sha256"],
+                    }),
+                    text=True, capture_output=True, env=env_m, check=True,
+                )
+                amo = json.loads(am.stdout)
+                assert amo["status"] == "rollback_conflict" and amo["changed"] is True, amo
+                assert os.path.exists(os.path.join(mbak, ".iredapd.pending.json"))
+
+                # same-bytes replacement inode during failed restart -> rollback_conflict
+                _reset_conflict_unit(mfile)
+                ifile = os.path.join(base_dir, "conflict-inode.py")
+                ibak = os.path.join(base_dir, "bak-conflict-inode")
+                with open(ifile, "wb") as fh:
+                    fh.write(b"backend = 'ldap'\nALLOWED_LOGIN_MISMATCH_SENDERS = []\n")
+                os.chmod(ifile, 0o640)
+                pi = subprocess.run(
+                    [sys.executable, "-c", tool_src],
+                    input=json.dumps({
+                        "mode": "plan", "settings_path": ifile, "service_name": "iredapd-conflict-test",
+                        "backup_dir": ibak, "senders": ["trigger-conflict@example.invalid"], "allow_inactive_start": False,
+                    }),
+                    text=True, capture_output=True, check=True,
+                )
+                pio = json.loads(pi.stdout)
+                assert pio["status"] == "ok"
+                env_i = dict(os.environ)
+                env_i.update({
+                    "IREDAPD_TOOL_TEST_HOOKS": "1",
+                    "IREDAPD_TEST_HOOK_STAGE": "before_rollback_rename",
+                    "IREDAPD_TEST_HOOK_ACTION": "replace_same_bytes_inode",
+                    "IREDAPD_TEST_HOOK_TARGET": ifile,
+                })
+                ai = subprocess.run(
+                    [sys.executable, "-c", tool_src],
+                    input=json.dumps({
+                        "mode": "apply", "settings_path": ifile, "service_name": "iredapd-conflict-test",
+                        "backup_dir": ibak, "backup_retain": 5, "senders": ["trigger-conflict@example.invalid"],
+                        "allow_inactive_start": False, "health_checks": 2, "health_interval": 1,
+                        "total_deadline": 120, "snapshot": pio["snapshot"], "candidate_sha256": pio["candidate_sha256"],
+                    }),
+                    text=True, capture_output=True, env=env_i, check=True,
+                )
+                aio = json.loads(ai.stdout)
+                assert aio["status"] == "rollback_conflict" and aio["changed"] is True, aio
+                assert os.path.exists(os.path.join(ibak, ".iredapd.pending.json"))
+
+                # Active unit reporting empty InvocationID -> service_no_invocation_id before write
+                # Place shim outside /tmp (mounted noexec in Debian 12 Molecule container).
+                shim_dir = "/usr/local/lib/iredapd-noid-bin"
+                os.makedirs(shim_dir, mode=0o755, exist_ok=True)
+                shim = os.path.join(shim_dir, "systemctl")
+                with open(shim, "w", encoding="utf-8") as fh:
+                    fh.write(
+                        "#!/bin/sh\n"
+                        "if [ \"$1\" = \"show\" ] && printf '%s' \"$*\" | grep -q 'iredapd-hung-test.service'; then\n"
+                        "  trap '' TERM\n"
+                        "  sleep 30\n"
+                        "  exit 0\n"
+                        "fi\n"
+                        "if [ \"$1\" = \"show\" ] && printf '%s' \"$*\" | grep -q 'iredapd-noid-test.service'; then\n"
+                        "  if printf '%s' \"$*\" | grep -q -- '--value'; then\n"
+                        "    printf 'loaded\\n'\n"
+                        "  else\n"
+                        "    printf 'LoadState=loaded\\nActiveState=active\\nSubState=running\\nInvocationID=\\n'\n"
+                        "  fi\n"
+                        "  exit 0\n"
+                        "fi\n"
+                        "exec /usr/bin/systemctl \"$@\"\n"
+                    )
+                os.chmod(shim, 0o755)
+                noid_file = os.path.join(base_dir, "noid.py")
+                noid_bak = os.path.join(base_dir, "bak-noid")
+                with open(noid_file, "wb") as fh:
+                    fh.write(b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\n")
+                os.chmod(noid_file, 0o640)
+                env_noid = dict(os.environ)
+                env_noid["PATH"] = shim_dir + ":" + env_noid.get("PATH", "/usr/bin:/bin")
+                pn = subprocess.run(
+                    [sys.executable, "-c", tool_src],
+                    input=json.dumps({
+                        "mode": "plan", "settings_path": noid_file, "service_name": "iredapd-noid-test",
+                        "backup_dir": noid_bak, "senders": ["noid@example.invalid"], "allow_inactive_start": False,
+                    }),
+                    text=True, capture_output=True, env=env_noid, check=True,
+                )
+                assert json.loads(pn.stdout)["status"] == "service_no_invocation_id", pn.stdout
+                with open(noid_file, "rb") as fh:
+                    assert fh.read() == b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\n"
+            stdin: >-
+              {{
+                {
+                  'tool_src': lookup('ansible.builtin.file', iredapd_files_dir ~ '/iredapd_settings_tool.py'),
+                  'base_dir': neg_dir.path,
+                } | to_json
+              }}
+          changed_when: false
+          no_log: true
+
+        - name: Verify tasks/main.yml fails visibly with service_no_invocation_id before write
+          block:
+            - name: Run tasks against active unit reporting empty InvocationID
+              ansible.builtin.import_tasks: ../../tasks/main.yml
+              vars:
+                iredapd_settings_path: "{{ neg_dir.path }}/noid.py"
+                iredapd_service_name: iredapd-noid-test
+                iredapd_backup_dir: "{{ neg_dir.path }}/bak-noid"
+                iredapd_login_mismatch_senders_raw: '["noid@example.invalid"]'
+              environment:
+                PATH: "/usr/local/lib/iredapd-noid-bin:/usr/bin:/bin"
+            - name: Fail if empty InvocationID passed
+              ansible.builtin.fail:
+                msg: "SENTINEL"
+          rescue:
+            - name: Assert exact task and message for empty InvocationID
+              ansible.builtin.assert:
+                that:
+                  - ansible_failed_task.name == 'Assert active iRedAPD service provides InvocationID'
+                  - >-
+                    ansible_failed_result.msg ==
+                    ('Active unit iredapd-noid-test.service reported an empty'
+                     ~ ' InvocationID (systemd 232 or newer is required for'
+                     ~ ' continuous-uptime verification). No file was written'
+                     ~ ' and no service was restarted.')
+
+        # --- Hung TERM-resistant systemctl show in preflight ---
+        - name: Record monotonic start time before hung systemctl preflight test
+          ansible.builtin.command:
+            argv:
+              - python3
+              - -c
+              - "import time; print(time.monotonic())"
+          register: hung_t0
+          changed_when: false
+
+        - name: Verify TERM-resistant systemctl show times out with bounded wall time
+          block:
+            - name: Import preflight against hung TERM-resistant systemctl shim
+              ansible.builtin.import_tasks: ../../tasks/preflight.yml
+              vars:
+                iredapd_service_name: iredapd-hung-test
+                iredapd_unit_query_timeout: 1
+                iredapd_unit_query_kill_after: 1
+                iredapd_login_mismatch_senders_raw: '["alice@example.invalid"]'
+              environment:
+                PATH: "/usr/local/lib/iredapd-noid-bin:/usr/bin:/bin"
+            - name: Fail if hung systemctl passed
+              ansible.builtin.fail:
+                msg: "SENTINEL"
+          rescue:
+            - name: Assert exact task and static timeout message for hung systemctl show
+              ansible.builtin.assert:
+                that:
+                  - ansible_failed_task.name == 'Assert iRedAPD systemd unit query did not time out'
+                  - >-
+                    ansible_failed_result.msg ==
+                    ('Timed out querying LoadState for iredapd-hung-test.service'
+                     ~ ' via systemctl show. Verify systemd is responsive on'
+                     ~ ' the target host.')
+
+        - name: Assert hung systemctl show returned in bounded wall time (< 10s)
+          ansible.builtin.command:
+            argv:
+              - python3
+              - -c
+              - |
+                import sys, time
+                elapsed = time.monotonic() - float(sys.argv[1])
+                assert elapsed < 10.0, f"hung systemctl exceeded bound: {elapsed:.2f}s"
+              - "{{ hung_t0.stdout | trim }}"
+          changed_when: false
+
+        # --- (d) Rollback with candidate .pyc surviving in symlinked __pycache__ ---
+        - name: Create directories for rollback candidate-pyc test
+          ansible.builtin.file:
+            path: "{{ neg_dir.path }}/{{ item }}"
+            state: directory
+            mode: "0755"
+          loop:
+            - rb-pyc-dir
+            - rb-pyc-real-cache
+
+        - name: Symlink __pycache__ so candidate .pyc survives cleanup on rollback
+          ansible.builtin.file:
+            src: "{{ neg_dir.path }}/rb-pyc-real-cache"
+            dest: "{{ neg_dir.path }}/rb-pyc-dir/__pycache__"
+            state: link
+
+        - name: Write rollback candidate-pyc fixture
+          ansible.builtin.copy:
+            dest: "{{ neg_dir.path }}/rb-pyc-dir/settings.py"
+            owner: root
+            group: adm
+            mode: "0640"
+            content: |
+              ALLOWED_LOGIN_MISMATCH_SENDERS = ["b@example.invalid"]
+
+        - name: Write rollback candidate-pyc stub script (compiles candidate .pyc then exits 1)
+          ansible.builtin.copy:
+            dest: "{{ neg_dir.path }}/rb-pyc.sh"
+            mode: "0755"
+            content: |
+              #!/bin/sh
+              if grep -q 'a@example.invalid' "{{ neg_dir.path }}/rb-pyc-dir/settings.py"; then
+                python3 -c 'import py_compile, sys; py_compile.compile(sys.argv[1], doraise=True)' "{{ neg_dir.path }}/rb-pyc-dir/settings.py"
+                exit 1
+              fi
+              exec /bin/sleep infinity
+
+        - name: Install rollback candidate-pyc unit
+          ansible.builtin.copy:
+            dest: /etc/systemd/system/iredapd-rb-pyc-test.service
+            mode: "0644"
+            content: |
+              [Unit]
+              Description=iRedAPD rollback candidate-pyc test stub
+              [Service]
+              Type=simple
+              ExecStart=/bin/sh {{ neg_dir.path }}/rb-pyc.sh
+              [Install]
+              WantedBy=multi-user.target
+
+        - name: Start rollback candidate-pyc unit
+          ansible.builtin.systemd:
+            name: iredapd-rb-pyc-test
+            state: started
+            daemon_reload: true
+
+        - name: Verify rollback reverts mtime and loader returns original list despite surviving candidate .pyc
+          ansible.builtin.command:
+            argv:
+              - python3
+              - -c
+              - |
+                import importlib.machinery, json, os, subprocess, sys
+                req = json.loads(sys.stdin.read())
+                tool_src, base_dir = req["tool_src"], req["base_dir"]
+                sfile = os.path.join(base_dir, "rb-pyc-dir", "settings.py")
+                sbak = os.path.join(base_dir, "bak-rb-pyc")
+                orig_sec = os.stat(sfile).st_mtime_ns // 1_000_000_000
+                p = subprocess.run(
+                    [sys.executable, "-c", tool_src],
+                    input=json.dumps({
+                        "mode": "plan", "settings_path": sfile, "service_name": "iredapd-rb-pyc-test",
+                        "backup_dir": sbak, "senders": ["a@example.invalid"], "allow_inactive_start": False,
+                    }),
+                    text=True, capture_output=True, check=True,
+                )
+                po = json.loads(p.stdout)
+                assert po["status"] == "ok"
+                a = subprocess.run(
+                    [sys.executable, "-c", tool_src],
+                    input=json.dumps({
+                        "mode": "apply", "settings_path": sfile, "service_name": "iredapd-rb-pyc-test",
+                        "backup_dir": sbak, "backup_retain": 5, "senders": ["a@example.invalid"],
+                        "allow_inactive_start": False, "health_checks": 2, "health_interval": 1,
+                        "total_deadline": 120, "snapshot": po["snapshot"], "candidate_sha256": po["candidate_sha256"],
+                    }),
+                    text=True, capture_output=True, check=True,
+                )
+                ao = json.loads(a.stdout)
+                assert ao["status"] == "rolled_back_active", ao
+                assert ao.get("pycache_warning") == "pycache_cleanup_failed", ao
+                restored_sec = os.stat(sfile).st_mtime_ns // 1_000_000_000
+                assert restored_sec == orig_sec, f"restored_sec={restored_sec} != orig_sec={orig_sec}"
+                code = importlib.machinery.SourceFileLoader("settings_rb_d", sfile).get_code("settings_rb_d")
+                assert "b@example.invalid" in code.co_consts, code.co_consts
+                assert "a@example.invalid" not in code.co_consts, code.co_consts
+            stdin: >-
+              {{
+                {
+                  'tool_src': lookup('ansible.builtin.file', iredapd_files_dir ~ '/iredapd_settings_tool.py'),
+                  'base_dir': neg_dir.path,
+                } | to_json
+              }}
+          changed_when: false
+          no_log: true
+
+        # --- Recovery restart failure test ---
+        - name: Write recovery-fail fixture
+          ansible.builtin.copy:
+            dest: "{{ neg_dir.path }}/recfail.py"
+            owner: root
+            group: adm
+            mode: "0640"
+            content: "backend = 'ldap'\nALLOWED_LOGIN_MISMATCH_SENDERS = []\n"
+
+        - name: Write recovery-fail stub script
+          ansible.builtin.copy:
+            dest: "{{ neg_dir.path }}/recfail.sh"
+            mode: "0755"
+            content: |
+              #!/bin/sh
+              if grep -q 'trigger-recfail@example.invalid' "{{ neg_dir.path }}/recfail.py"; then
+                touch "{{ neg_dir.path }}/recfail.tripped"
+                exit 1
+              fi
+              if [ -f "{{ neg_dir.path }}/recfail.tripped" ]; then
+                exit 1
+              fi
+              exec /bin/sleep infinity
+
+        - name: Install recovery-fail unit
+          ansible.builtin.copy:
+            dest: /etc/systemd/system/iredapd-recfail-test.service
+            mode: "0644"
+            content: |
+              [Unit]
+              Description=iRedAPD recovery-fail test stub
+              [Service]
+              Type=simple
+              ExecStart=/bin/sh {{ neg_dir.path }}/recfail.sh
+              [Install]
+              WantedBy=multi-user.target
+
+        - name: Start recovery-fail unit
+          ansible.builtin.systemd:
+            name: iredapd-recfail-test
+            state: started
+            daemon_reload: true
+
+        - name: Verify failed recovery restart produces distinct visible failure and keeps pending marker
+          block:
+            - name: Run tasks against recovery-fail unit
+              ansible.builtin.import_tasks: ../../tasks/main.yml
+              vars:
+                iredapd_settings_path: "{{ neg_dir.path }}/recfail.py"
+                iredapd_service_name: iredapd-recfail-test
+                iredapd_backup_dir: "{{ neg_dir.path }}/bak-recfail"
+                iredapd_health_checks: 2
+                iredapd_health_interval: 1
+                iredapd_login_mismatch_senders_raw: '["trigger-recfail@example.invalid"]'
+            - name: Fail if recovery failure was masked
+              ansible.builtin.fail:
+                msg: "SENTINEL"
+          rescue:
+            - name: Assert exact task and message for failed recovery restart
+              ansible.builtin.assert:
+                that:
+                  - ansible_failed_task.name == 'Assert iRedAPD recovery restart stayed active after rollback'
+                  - >-
+                    ansible_failed_result.msg ==
+                    ('iredapd-recfail-test failed sustained health checks after'
+                     ~ ' update. Previous settings were restored from backup,'
+                     ~ ' but the recovery restart did not stay active'
+                     ~ ' (reset-failed rc: 0). The pending-state file was'
+                     ~ ' preserved; investigate service logs immediately.')
+
+        - name: Independently verify recovery-fail unit is NOT active
+          ansible.builtin.command:
+            argv:
+              - systemctl
+              - is-active
+              - iredapd-recfail-test
+          register: recfail_active
+          changed_when: false
+          failed_when: (recfail_active.stdout | trim) == 'active'
+
+        # --- Rollback restore failure test (verified read-only bind mount, conditional non-lazy unmount) ---
+        - name: Create subdirectory for read-only rollback restore failure test
+          ansible.builtin.file:
+            path: "{{ neg_dir.path }}/ro-target"
+            state: directory
+            mode: "0755"
+
+        - name: Write ro-target fixture
+          ansible.builtin.copy:
+            dest: "{{ neg_dir.path }}/ro-target/ro.py"
+            owner: root
+            group: adm
+            mode: "0640"
+            content: "backend = 'ldap'\nALLOWED_LOGIN_MISMATCH_SENDERS = []\n"
+
+        - name: Write ro-target stub script (verifies mount rc and /proc/mounts ro)
+          ansible.builtin.copy:
+            dest: "{{ neg_dir.path }}/ro-fail.sh"
+            mode: "0755"
+            content: |
+              #!/bin/sh
+              if grep -q 'trigger-ro@example.invalid' "{{ neg_dir.path }}/ro-target/ro.py"; then
+                mount --bind "{{ neg_dir.path }}/ro-target" "{{ neg_dir.path }}/ro-target" || exit 2
+                mount -o remount,ro,bind "{{ neg_dir.path }}/ro-target" || exit 3
+                awk '$2 == "{{ neg_dir.path }}/ro-target" && $4 ~ /(^|,)ro(,|$)/ { found=1 } END { exit found ? 0 : 1 }' /proc/mounts || exit 4
+                touch "{{ neg_dir.path }}/ro-mount-ok"
+                exit 1
+              fi
+              exec /bin/sleep infinity
+
+        - name: Install ro-target unit
+          ansible.builtin.copy:
+            dest: /etc/systemd/system/iredapd-ro-test.service
+            mode: "0644"
+            content: |
+              [Unit]
+              Description=iRedAPD rollback-restore-fail test stub
+              [Service]
+              Type=simple
+              ExecStart=/bin/sh {{ neg_dir.path }}/ro-fail.sh
+              [Install]
+              WantedBy=multi-user.target
+
+        - name: Start ro-target unit
+          ansible.builtin.systemd:
+            name: iredapd-ro-test
+            state: started
+            daemon_reload: true
+
+        - name: Verify rollback restore failure produces distinct visible failure
+          block:
+            - name: Run tasks against ro-target unit
+              ansible.builtin.import_tasks: ../../tasks/main.yml
+              vars:
+                iredapd_settings_path: "{{ neg_dir.path }}/ro-target/ro.py"
+                iredapd_service_name: iredapd-ro-test
+                iredapd_backup_dir: "{{ neg_dir.path }}/bak-ro"
+                iredapd_health_checks: 2
+                iredapd_health_interval: 1
+                iredapd_login_mismatch_senders_raw: '["trigger-ro@example.invalid"]'
+            - name: Fail if restore failure was masked
+              ansible.builtin.fail:
+                msg: "SENTINEL"
+          rescue:
+            - name: Assert exact task and message for rollback restore failure
+              ansible.builtin.assert:
+                that:
+                  - ansible_failed_task.name == 'Assert iRedAPD rollback restore succeeded'
+                  - >-
+                    ansible_failed_result.msg ==
+                    ('iredapd-ro-test failed sustained health checks after'
+                     ~ ' update, and restoring the backup to '
+                     ~ neg_dir.path ~ '/ro-target/ro.py FAILED. The'
+                     ~ ' pending-state file and backup were preserved; recover'
+                     ~ ' manually.')
+
+        - name: Stop ro-target unit before conditional non-lazy unmount
+          ansible.builtin.systemd:
+            name: iredapd-ro-test
+            state: stopped
+
+        - name: Assert read-only bind mount succeeded and unmount cleanly (non-lazy)
+          ansible.builtin.command:
+            argv:
+              - /bin/sh
+              - -ec
+              - |
+                test -f "{{ neg_dir.path }}/ro-mount-ok"
+                if awk '$2 == "{{ neg_dir.path }}/ro-target" { found=1 } END { exit found ? 0 : 1 }' /proc/mounts; then
+                  umount "{{ neg_dir.path }}/ro-target"
+                fi
+                if awk '$2 == "{{ neg_dir.path }}/ro-target" { found=1 } END { exit found ? 0 : 1 }' /proc/mounts; then
+                  echo "mount remained" >&2
+                  exit 1
+                fi
+          changed_when: false
+
+        - name: Assert candidate, backup, and pending marker remained after restore failure
+          ansible.builtin.command:
+            argv:
+              - python3
+              - -c
+              - |
+                import os, sys
+                base = sys.argv[1]
+                with open(os.path.join(base, "ro-target", "ro.py"), "rb") as fh:
+                    assert b"trigger-ro@example.invalid" in fh.read()
+                bdir = os.path.join(base, "bak-ro")
+                assert os.path.exists(os.path.join(bdir, ".iredapd.pending.json"))
+                assert any(n.startswith("settings.py.") for n in os.listdir(bdir))
+              - "{{ neg_dir.path }}"
+          changed_when: false
+      always:
+        - name: Stop temporary test units
+          ansible.builtin.systemd:
+            name: "{{ item }}"
+            state: stopped
+          loop:
+            - iredapd-inactive-test
+            - iredapd-crashloop-test
+            - iredapd-delayed-test
+            - iredapd-conflict-test
+            - iredapd-rb-pyc-test
+            - iredapd-recfail-test
+            - iredapd-ro-test
+          failed_when: false
+          no_log: true
+
+        - name: Conditional non-lazy fallback unmount for ro-target
+          ansible.builtin.command:
+            argv:
+              - /bin/sh
+              - -ec
+              - |
+                if awk '$2 == "{{ neg_dir.path }}/ro-target" { found=1 } END { exit found ? 0 : 1 }' /proc/mounts; then
+                  umount "{{ neg_dir.path }}/ro-target"
+                fi
+          changed_when: false
+          failed_when: false
+
+        - name: Remove temporary test unit files
+          ansible.builtin.file:
+            path: "/etc/systemd/system/{{ item }}.service"
+            state: absent
+          loop:
+            - iredapd-inactive-test
+            - iredapd-crashloop-test
+            - iredapd-delayed-test
+            - iredapd-conflict-test
+            - iredapd-rb-pyc-test
+            - iredapd-recfail-test
+            - iredapd-ro-test
+
+        - name: Reload systemd daemon after removing temporary units
+          ansible.builtin.systemd:
+            daemon_reload: true
+
+        - name: Remove temporary systemctl shim directory
+          ansible.builtin.file:
+            path: /usr/local/lib/iredapd-noid-bin
+            state: absent
+
+        - name: Remove temporary negative fixture directory
+          ansible.builtin.file:
+            path: "{{ neg_dir.path }}"
+            state: absent
+          when: neg_dir is defined and neg_dir.path is defined
