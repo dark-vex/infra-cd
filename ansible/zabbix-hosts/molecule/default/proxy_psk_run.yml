@@ -19,6 +19,7 @@
             zabbix_hosts_renames: {}
             zabbix_hosts_new_psk: false
             zabbix_hosts_templates: [Linux by Zabbix agent]
+            zabbix_hosts_files_dir: "{{ playbook_dir }}/../../files"
             zabbix_hosts_proxy_psk_enable: "{{ run.enable | default(true) }}"
             zabbix_hosts_proxy_psk_name: "{{ run.proxy | default('test-proxy') }}"
             zabbix_hosts_proxy_psk_mode: "{{ run.mode | default('mixed') }}"
