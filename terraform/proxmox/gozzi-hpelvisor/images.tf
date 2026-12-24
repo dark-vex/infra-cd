@@ -23,42 +23,15 @@ moved {
 }
 
 # VM cloud images: pinned to dated immutable HTTPS releases with official checksums
-# (matching the resource attributes in terraform/proxmox/runners/images.tf, CODE-175).
-# removed { destroy = false } avoids a destroy/create race on the type change from
-# proxmox_virtual_environment_file to proxmox_download_file; overwrite_unmanaged = true
-# replaces the existing file with a checksum-verified copy. Remove the removed blocks
-# and flip overwrite_unmanaged back to false in a follow-up PR once applied.
-# Any future VM referencing these images should compose
-# "${res.datastore_id}:${res.content_type}/${res.file_name}" instead of res.id so
-# future image bumps do not replace VMs (see runners/images.tf).
-removed {
-  from = proxmox_virtual_environment_file.gozzi_ubuntu_22_04_cloud
-  lifecycle {
-    destroy = false
-  }
-}
-
-removed {
-  from = proxmox_virtual_environment_file.gozzi_debian_13_cloud
-  lifecycle {
-    destroy = false
-  }
-}
-
-removed {
-  from = proxmox_virtual_environment_file.hpelvisor_ubuntu_22_04_cloud
-  lifecycle {
-    destroy = false
-  }
-}
-
-removed {
-  from = proxmox_virtual_environment_file.hpelvisor_debian_13_cloud
-  lifecycle {
-    destroy = false
-  }
-}
-
+# (matching terraform/proxmox/runners/images.tf, CODE-175).
+# Dated file_name values are a one-off dodge for the pre-existing unmanaged rolling
+# files on local:iso/: when checksum is set and a same-named file already exists,
+# Proxmox VE aborts with "TASK ERROR: checksum mismatch" instead of "file already
+# exists", so bpg/proxmox v0.127's overwrite_unmanaged = true deletion path never
+# triggers. Once managed here, future bumps should keep file_name fixed and update
+# only url/checksum so any future VM composing
+# "${res.datastore_id}:${res.content_type}/${res.file_name}" (instead of res.id)
+# avoids replacement (see runners/images.tf).
 ## Ubuntu 22.04 cloud image for VMs
 resource "proxmox_download_file" "gozzi_ubuntu_22_04_cloud" {
   provider     = proxmox.gozzi_pve
@@ -67,11 +40,11 @@ resource "proxmox_download_file" "gozzi_ubuntu_22_04_cloud" {
   #node_name    = "gozzi-01-bio"
   node_name           = "gozzi-pve"
   url                 = "https://cloud-images.ubuntu.com/releases/jammy/release-20261213/ubuntu-22.04-server-cloudimg-amd64.img"
-  file_name           = "jammy-server-cloudimg-amd64.img"
+  file_name           = "jammy-server-cloudimg-amd64-20261213.img"
   checksum_algorithm  = "sha256"
   checksum            = "3b788f8261b332ecda073aae2d3eed458b54a824479c045a4902bc4861932143"
   overwrite           = false
-  overwrite_unmanaged = true
+  overwrite_unmanaged = false
 }
 
 ## Debian 13 Trixie cloud image for VMs
@@ -81,11 +54,11 @@ resource "proxmox_download_file" "gozzi_debian_13_cloud" {
   datastore_id        = "local"
   node_name           = "gozzi-pve"
   url                 = "https://cloud.debian.org/images/cloud/trixie/20261217-2695/debian-13-generic-amd64-20261217-2695.raw"
-  file_name           = "debian-13-generic-amd64.img"
+  file_name           = "debian-13-generic-amd64-20261217-2695.img"
   checksum_algorithm  = "sha512"
   checksum            = "c7cb2190d19945ccc8f2d7ac4714298ac30cc34ed09e73b3aa3b8caa51ea96079c05c4ef52aa183855d93cc186bfc28905c0ed2354d895d805ca542bc15fc904"
   overwrite           = false
-  overwrite_unmanaged = true
+  overwrite_unmanaged = false
 }
 
 # ============================================================================
@@ -116,11 +89,11 @@ resource "proxmox_download_file" "hpelvisor_ubuntu_22_04_cloud" {
   datastore_id        = "local"
   node_name           = "hpelvisor"
   url                 = "https://cloud-images.ubuntu.com/releases/jammy/release-20261213/ubuntu-22.04-server-cloudimg-amd64.img"
-  file_name           = "jammy-server-cloudimg-amd64.img"
+  file_name           = "jammy-server-cloudimg-amd64-20261213.img"
   checksum_algorithm  = "sha256"
   checksum            = "3b788f8261b332ecda073aae2d3eed458b54a824479c045a4902bc4861932143"
   overwrite           = false
-  overwrite_unmanaged = true
+  overwrite_unmanaged = false
 }
 
 ## Debian 13 Trixie cloud image for VMs
@@ -130,9 +103,9 @@ resource "proxmox_download_file" "hpelvisor_debian_13_cloud" {
   datastore_id        = "local"
   node_name           = "hpelvisor"
   url                 = "https://cloud.debian.org/images/cloud/trixie/20261217-2695/debian-13-generic-amd64-20261217-2695.raw"
-  file_name           = "debian-13-generic-amd64.img"
+  file_name           = "debian-13-generic-amd64-20261217-2695.img"
   checksum_algorithm  = "sha512"
   checksum            = "c7cb2190d19945ccc8f2d7ac4714298ac30cc34ed09e73b3aa3b8caa51ea96079c05c4ef52aa183855d93cc186bfc28905c0ed2354d895d805ca542bc15fc904"
   overwrite           = false
-  overwrite_unmanaged = true
+  overwrite_unmanaged = false
 }
