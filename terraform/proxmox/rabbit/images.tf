@@ -38,30 +38,15 @@ moved {
 }
 
 # VM cloud images: pinned to dated immutable HTTPS releases with official checksums
-# (matching the resource attributes in terraform/proxmox/runners/images.tf, CODE-175).
-# Migrating from proxmox_virtual_environment_file to proxmox_download_file changes
-# resource type (a moved block cannot bridge it), so removed { destroy = false }
-# forgets the old state address without racing a destroy against the new create;
-# overwrite_unmanaged = true lets the new download replace the existing file cleanly
-# with a checksum-verified copy. Remove the removed blocks and flip overwrite_unmanaged
-# back to false in a follow-up PR once applied.
-# Any future VM referencing these images should compose
-# "${res.datastore_id}:${res.content_type}/${res.file_name}" instead of res.id so
-# future image bumps do not replace VMs (see runners/images.tf).
-removed {
-  from = proxmox_virtual_environment_file.rabbit_ubuntu_22_04_cloud
-  lifecycle {
-    destroy = false
-  }
-}
-
-removed {
-  from = proxmox_virtual_environment_file.rabbit_debian_11_cloud
-  lifecycle {
-    destroy = false
-  }
-}
-
+# (matching terraform/proxmox/runners/images.tf, CODE-175).
+# Dated file_name values are a one-off dodge for the pre-existing unmanaged rolling
+# files on local:iso/: when checksum is set and a same-named file already exists,
+# Proxmox VE aborts with "TASK ERROR: checksum mismatch" instead of "file already
+# exists", so bpg/proxmox v0.127's overwrite_unmanaged = true deletion path never
+# triggers. Once managed here, future bumps should keep file_name fixed and update
+# only url/checksum so any future VM composing
+# "${res.datastore_id}:${res.content_type}/${res.file_name}" (instead of res.id)
+# avoids replacement (see runners/images.tf).
 # Ubuntu 22.04 cloud image for VMs
 resource "proxmox_download_file" "rabbit_ubuntu_22_04_cloud" {
   provider            = proxmox.rabbit
@@ -69,11 +54,11 @@ resource "proxmox_download_file" "rabbit_ubuntu_22_04_cloud" {
   datastore_id        = "local"
   node_name           = "rabbit-01-psp"
   url                 = "https://cloud-images.ubuntu.com/releases/jammy/release-20261213/ubuntu-22.04-server-cloudimg-amd64.img"
-  file_name           = "jammy-server-cloudimg-amd64.img"
+  file_name           = "jammy-server-cloudimg-amd64-20261213.img"
   checksum_algorithm  = "sha256"
   checksum            = "3b788f8261b332ecda073aae2d3eed458b54a824479c045a4902bc4861932143"
   overwrite           = false
-  overwrite_unmanaged = true
+  overwrite_unmanaged = false
 }
 
 # Debian 11 cloud image (bullseye reached LTS EOL in August 2026; pinned to its final
@@ -84,9 +69,9 @@ resource "proxmox_download_file" "rabbit_debian_11_cloud" {
   datastore_id        = "local"
   node_name           = "rabbit-01-psp"
   url                 = "https://cloud.debian.org/images/cloud/bullseye/20260821-2577/debian-11-genericcloud-amd64-20260821-2577.qcow2"
-  file_name           = "debian-11-genericcloud-amd64.img"
+  file_name           = "debian-11-genericcloud-amd64-20260821-2577.img"
   checksum_algorithm  = "sha512"
   checksum            = "eca21286cadc03444eba75c35c30869707c39867b7cd4a78fa315a021243e21898d2675f5de2c5d8bd1e33753d01a7364cd1f479dbcbd7ea83d72612219ffda5"
   overwrite           = false
-  overwrite_unmanaged = true
+  overwrite_unmanaged = false
 }
