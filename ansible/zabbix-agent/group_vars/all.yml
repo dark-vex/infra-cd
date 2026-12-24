@@ -14,11 +14,28 @@ zabbix_agent_listen_port: 10050
 # Refuse a machine whose own hostname differs from the NetBox name (first label), so a
 # stale address can never put an agent on the wrong guest. Override per host only.
 zabbix_agent_check_hostname: true
-# Empty = listen on every interface (the agent default). Set it per host or per
-# site to confine the agent to the management address; the access control is the
-# source address in zabbix_agent_server plus, once zabbix_agent_tls_mode is `psk`, the
-# pre-shared key (CODE-124 step 1).
+# Empty = listen on every interface (the agent default). Supported forms (CODE-175):
+#   ""             -> all interfaces
+#   "ansible_host" -> bind strictly to the host's canonical NetBox primary IP
+#   "<ip>[,<ip>]"  -> explicit canonical IP(s)
+# Bound addresses are validated against ansible_facts['all_ipv4_addresses'] /
+# all_ipv6_addresses (plus loopback) before writing the config, so a stale NetBox
+# IP refuses cleanly instead of breaking the agent restart. Wildcards (0.0.0.0/::)
+# are rejected. Enable per site (sites_<slug>.sops.yaml) or per host.
 zabbix_agent_listen_ip: ""
+# Optional override for the canonical NetBox primary IP used by ListenIP="ansible_host"
+# and zabbix_agent_server_by_subnet (CODE-175). Leave unset normally (reads ansible_host);
+# pass -e zabbix_agent_primary_ip=<netbox-ip> whenever overriding -e ansible_host=<alt-ip>
+# from a workstation so ListenIP and subnet matching stay on the polled NetBox IP.
+# (AWX's awx_target_address only sets ssh HostName and does not affect ansible_host.)
+# zabbix_agent_primary_ip: ""
+# Optional per-subnet Server= override (CODE-175). When non-empty, each entry is
+# {cidr: "<canonical network CIDR>", servers: [<addr>, ...]} (kept in SOPS
+# group_vars/sites_<slug>.sops.yaml so CIDRs and addresses stay encrypted). The
+# host's canonical primary IP (zabbix_agent_primary_ip, else ansible_host, else
+# default_ipv4.address when neither is defined) must match EXACTLY one entry;
+# zero, multiple, or malformed entries fail closed.
+zabbix_agent_server_by_subnet: []
 # Official Zabbix apt repository (the server is 7.0.x; an agent must not be newer than
 # the server, so keep this on the server's major). Ubuntu 24.04 ships no zabbix-agent
 # package at all, and one version everywhere beats a mix of distribution packages.

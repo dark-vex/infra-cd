@@ -1,5 +1,5 @@
 ansible_host: ENC[AES256_GCM,data:fUSboMJmHNzEDrUr,iv:xJKX6mLb5jd/Rzhw9k/q1pPCuGC0hppguPdYUTHiYis=,tag:z00iBPXvKj24FI+AyceoMA==,type:str]
-ansible_user: ENC[AES256_GCM,data:e+c0nw==,iv:YMHFkeU9c70eIR1aEC5QP16UZltrn9dIeczmaq8BAxI=,tag:WI2eF84zNj0LXItjWD7r0g==,type:str]
+ansible_user: ENC[AES256_GCM,data:3i+xRF+lYQ==,iv:gLbWxuJc2rxawdl8ZwrzpYpkR2KRzF7ACBwKN5wZN6Q=,tag:yJQgytRbRoHYeBJ5v1JmZg==,type:str]
 netbird_management_url: ENC[AES256_GCM,data:mutbA66814JKN653MzbWjJL9eX2z,iv:n7lsj4c2WJQlct1XmcdybDwLxdV2cYHmoItTSVldSa0=,tag:sJaXImH9Fku70cbAjPlotg==,type:str]
 netbird_expected_hostname: ENC[AES256_GCM,data:PgagejBeGWDlOxY=,iv:BxGW1r2y2rdg2g//h3qo15SO6nSzms44e4C1aTXHgaM=,tag:r31SkW3lK7Jdn+npJtAgtw==,type:str]
 sops:
@@ -22,7 +22,7 @@ sops:
             oxEzxWgylG3EPTA7pVDRY754QNkpyhkuQQyyi17K3JhdyR8WbuMslg==
             -----END AGE ENCRYPTED FILE-----
           recipient: age1n06yuugkyqaet6g6hz7vjryktvd6e7jan92m5n73x7nvr3frty3ssz9pdy
-    lastmodified: "2026-12-24T10:56:26Z"
-    mac: ENC[AES256_GCM,data:EMYGwZDGzEwD9bpqLbT9C+IU8VjsOkhAdFJdw7Us90hofiv+3JppAdHPmRZpj+vSuWhK6+luDGOLVMIKqhmENs7K23jBCV5QwJErnybdlRXaN/8BL+/bCEGbSIwhUZXZQqrJTXtqWICvJc2A5xtGYhDUCI/yWFIxGW+yViGeK+8=,iv:xjUeOQM2ABXIEKSR3TgPR58p4bWb5+QcvvL3hcSOX6c=,tag:Nok8Wb9tD7643o57q/2ZeQ==,type:str]
+    lastmodified: "2026-12-24T20:44:00Z"
+    mac: ENC[AES256_GCM,data:9Sy4JoRKuBnvvPswb42jo5fCgrMnPEwXxPH5I8qnsCNiGxXCKPGpoeZpOcvWtwHrKohC1pScA9Ojv6bT/HShG5dQJC/FEdGSeMTaAmk4m/sC6hK6/uyoQWJyVPsDvX9rnoITeo4Xw5DXoH8hAep7Rk7HsscceTaS8a5BAqSrAhU=,iv:tY3blWW+ObOmD6nXCUMGpB7Ngyj7bfiy6dWRjyFBrtk=,tag:vmvpv3tckC6M3gsFM0iSQA==,type:str]
     unencrypted_suffix: _unencrypted
     version: 3.13.3
