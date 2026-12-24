@@ -153,3 +153,295 @@
 
     - name: A real run puts the unit back
       ansible.builtin.import_tasks: ../../tasks/main.yml
+
+# --- bootstrap-user.yml tests (CODE-175) -----------------------------------------------
+- name: Bootstrap user refusals (root username, empty/malformed/invalid-base64 keys, unmanaged account, wrong hostname)
+  hosts: all
+  become: true
+  gather_facts: true
+
+  vars:
+    netbird_expected_hostname: "{{ inventory_hostname }}"
+    fake_ssh_key_1: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBTGIUy4+nTUQxMKW/SCz1PYE5JBK86OVx1XQh7fMXde molecule-1@example.invalid"
+    fake_ssh_key_2: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINhu8tAiWTNDu0EJ7zw3IONCXUpGz5X28rG7lkmGE8/M molecule-2@example.invalid"
+
+  vars_files:
+    - ../../group_vars/netbird_peers.yml
+
+  tasks:
+    - name: root username is refused
+      block:
+        - name: Run bootstrap with root
+          ansible.builtin.include_tasks: ../../tasks/bootstrap-user.yml
+          vars:
+            netbird_ansible_user: root
+            netbird_ansible_authorized_keys: ["{{ fake_ssh_key_1 }}"]
+        - name: Not reached
+          ansible.builtin.fail:
+            msg: Expected root username refusal
+      rescue:
+        - name: Confirm root refusal
+          ansible.builtin.assert:
+            that: "'valid non-root Unix username' in ansible_failed_result.msg"
+
+    - name: Empty SSH key list is refused
+      block:
+        - name: Run bootstrap with empty keys
+          ansible.builtin.include_tasks: ../../tasks/bootstrap-user.yml
+          vars:
+            netbird_ansible_authorized_keys: []
+        - name: Not reached
+          ansible.builtin.fail:
+            msg: Expected empty key list refusal
+      rescue:
+        - name: Confirm empty key refusal
+          ansible.builtin.assert:
+            that: "'valid single-line SSH' in ansible_failed_result.msg"
+
+    - name: Malformed SSH key is refused
+      block:
+        - name: Run bootstrap with malformed key
+          ansible.builtin.include_tasks: ../../tasks/bootstrap-user.yml
+          vars:
+            netbird_ansible_authorized_keys: ["not-a-valid-key"]
+        - name: Not reached
+          ansible.builtin.fail:
+            msg: Expected malformed key refusal
+      rescue:
+        - name: Confirm malformed key refusal
+          ansible.builtin.assert:
+            that: "'valid single-line SSH' in ansible_failed_result.msg"
+
+    - name: Invalid base64 key with valid prefix is refused by ssh-keygen
+      block:
+        - name: Run bootstrap with bogus ed25519 key material
+          ansible.builtin.include_tasks: ../../tasks/bootstrap-user.yml
+          vars:
+            netbird_ansible_authorized_keys: ["ssh-ed25519 notvalidbase64key=="]
+        - name: Not reached
+          ansible.builtin.fail:
+            msg: Expected ssh-keygen refusal
+      rescue:
+        - name: Confirm ssh-keygen refusal
+          ansible.builtin.assert:
+            that: "'ssh-keygen -l' in ansible_failed_result.msg"
+
+    - name: Wrong hostname is refused
+      block:
+        - name: Run bootstrap with wrong hostname
+          ansible.builtin.include_tasks: ../../tasks/bootstrap-user.yml
+          vars:
+            netbird_expected_hostname: some-other-host
+            netbird_ansible_authorized_keys: ["{{ fake_ssh_key_1 }}"]
+        - name: Not reached
+          ansible.builtin.fail:
+            msg: Expected hostname mismatch refusal
+      rescue:
+        - name: Confirm wrong hostname refusal
+          ansible.builtin.assert:
+            that: "'not the expected host' in ansible_failed_result.msg"
+
+    - name: Unmanaged pre-existing account is refused without adopt flag
+      block:
+        - name: Create an unmanaged pre-existing user
+          ansible.builtin.user:
+            name: unmanaged-test
+            shell: /bin/bash
+            create_home: true
+            comment: "Pre-existing manual account"
+
+        - name: Attempt bootstrap targeting the unmanaged user
+          ansible.builtin.include_tasks: ../../tasks/bootstrap-user.yml
+          vars:
+            netbird_ansible_user: unmanaged-test
+            netbird_ansible_authorized_keys: ["{{ fake_ssh_key_1 }}"]
+        - name: Not reached
+          ansible.builtin.fail:
+            msg: Expected unmanaged account refusal
+      rescue:
+        - name: Confirm unmanaged account refusal
+          ansible.builtin.assert:
+            that: "'not managed by ansible/netbird-peer' in ansible_failed_result.msg"
+      always:
+        - name: Remove unmanaged test account
+          ansible.builtin.user:
+            name: unmanaged-test
+            state: absent
+            remove: true
+
+- name: Set root password and test bootstrap-user check mode on a fresh host
+  hosts: all
+  become: true
+  gather_facts: true
+
+  tasks:
+    - name: Give root a known password hash so locking P -> L is genuinely tested
+      ansible.builtin.user:
+        name: root
+        password: "{{ 'MoleculeThrowawayPass!123' | password_hash('sha512') }}"
+
+    - name: Confirm root password is set (status P) before bootstrap
+      ansible.builtin.command: passwd -S root
+      register: root_passwd_before
+      changed_when: false
+      failed_when: root_passwd_before.stdout.split()[1] != 'P'
+
+- name: Bootstrap user check mode on a fresh host (real CLI --check sets ansible_check_mode)
+  hosts: all
+  become: true
+  gather_facts: true
+
+  vars_files:
+    - ../../group_vars/netbird_peers.yml
+
+  tasks:
+    - name: Run bootstrap-user.yml with real CLI --check against the fresh host
+      delegate_to: localhost
+      become: false
+      block:
+        - name: Create temporary check-mode playbook
+          ansible.builtin.tempfile:
+            state: file
+            suffix: .yml
+          register: check_pb
+
+        - name: Write temporary check-mode playbook
+          ansible.builtin.copy:
+            dest: "{{ check_pb.path }}"
+            mode: "0600"
+            content: |
+              - hosts: all
+                become: true
+                gather_facts: true
+                vars:
+                  netbird_expected_hostname: "{{ inventory_hostname }}"
+                  netbird_ansible_user: "{{ netbird_ansible_user }}"
+                  netbird_ansible_authorized_keys:
+                    - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBTGIUy4+nTUQxMKW/SCz1PYE5JBK86OVx1XQh7fMXde molecule-1@example.invalid"
+                    - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINhu8tAiWTNDu0EJ7zw3IONCXUpGz5X28rG7lkmGE8/M molecule-2@example.invalid"
+                tasks:
+                  - ansible.builtin.import_tasks: "{{ playbook_dir }}/../../tasks/bootstrap-user.yml"
+
+        - name: Run temporary playbook with --check
+          ansible.builtin.command:
+            argv:
+              - ansible-playbook
+              - --check
+              - -i
+              - "{{ ansible_inventory_sources[0] }}"
+              - --limit
+              - "{{ inventory_hostname }}"
+              - "{{ check_pb.path }}"
+          register: bootstrap_check_run
+          changed_when: false
+          failed_when: >-
+            bootstrap_check_run.rc != 0
+            or ('cannot preview installing authorized_keys' not in bootstrap_check_run.stdout)
+      always:
+        - name: Remove temporary check-mode playbook
+          ansible.builtin.file:
+            path: "{{ check_pb.path }}"
+            state: absent
+          when: check_pb is defined and check_pb.path is defined
+
+    - name: Confirm user was not created in check mode
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ netbird_ansible_user }}"
+        fail_key: false
+
+    - name: Assert check mode left no user behind
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['getent_passwd'][netbird_ansible_user] is not defined
+            or ansible_facts['getent_passwd'][netbird_ansible_user] is none
+
+- name: Bootstrap user two-key converge, real idempotence, and root lock
+  hosts: all
+  become: true
+  gather_facts: true
+
+  vars:
+    netbird_expected_hostname: "{{ inventory_hostname }}"
+    netbird_ansible_authorized_keys:
+      - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBTGIUy4+nTUQxMKW/SCz1PYE5JBK86OVx1XQh7fMXde molecule-1@example.invalid"
+      - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINhu8tAiWTNDu0EJ7zw3IONCXUpGz5X28rG7lkmGE8/M molecule-2@example.invalid"
+
+  vars_files:
+    - ../../group_vars/netbird_peers.yml
+
+  tasks:
+    - name: Run bootstrap-user.yml for real
+      ansible.builtin.import_tasks: ../../tasks/bootstrap-user.yml
+
+    - name: Verify idempotence with a real second ansible-playbook run
+      delegate_to: localhost
+      become: false
+      block:
+        - name: Create temporary idempotence playbook
+          ansible.builtin.tempfile:
+            state: file
+            suffix: .yml
+          register: idem_pb
+
+        - name: Write temporary idempotence playbook
+          ansible.builtin.copy:
+            dest: "{{ idem_pb.path }}"
+            mode: "0600"
+            content: |
+              - hosts: all
+                become: true
+                gather_facts: true
+                vars:
+                  netbird_expected_hostname: "{{ inventory_hostname }}"
+                  netbird_ansible_user: "{{ netbird_ansible_user }}"
+                  netbird_ansible_authorized_keys:
+                    - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBTGIUy4+nTUQxMKW/SCz1PYE5JBK86OVx1XQh7fMXde molecule-1@example.invalid"
+                    - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINhu8tAiWTNDu0EJ7zw3IONCXUpGz5X28rG7lkmGE8/M molecule-2@example.invalid"
+                tasks:
+                  - ansible.builtin.import_tasks: "{{ playbook_dir }}/../../tasks/bootstrap-user.yml"
+
+        - name: Run temporary idempotence playbook
+          ansible.builtin.command:
+            argv:
+              - ansible-playbook
+              - -i
+              - "{{ ansible_inventory_sources[0] }}"
+              - --limit
+              - "{{ inventory_hostname }}"
+              - "{{ idem_pb.path }}"
+          register: bootstrap_idempotence
+          changed_when: false
+          failed_when: >-
+            bootstrap_idempotence.rc != 0
+            or ('changed=0' not in bootstrap_idempotence.stdout)
+      always:
+        - name: Remove temporary idempotence playbook
+          ansible.builtin.file:
+            path: "{{ idem_pb.path }}"
+            state: absent
+          when: idem_pb is defined and idem_pb.path is defined
+
+    - name: Verify passwordless sudo works as the ansible user
+      ansible.builtin.command: su -s /bin/sh {{ netbird_ansible_user }} -c "sudo -n true"
+      changed_when: false
+
+    - name: Verify authorized_keys contains both managed keys
+      ansible.builtin.slurp:
+        src: "/home/{{ netbird_ansible_user }}/.ssh/authorized_keys"
+      register: auth_keys
+
+    - name: Assert both keys are present
+      ansible.builtin.assert:
+        that:
+          - "'IBTGIUy4+nTUQxMKW/SCz1PYE5JBK86OVx1XQh7fMXde' in (auth_keys.content | b64decode)"
+          - "'INhu8tAiWTNDu0EJ7zw3IONCXUpGz5X28rG7lkmGE8/M' in (auth_keys.content | b64decode)"
+
+    - name: Check root password status after bootstrap
+      ansible.builtin.command: passwd -S root
+      register: root_passwd_status
+      changed_when: false
+
+    - name: Assert root password transitioned from P to L (locked)
+      ansible.builtin.assert:
+        that: root_passwd_status.stdout.split()[1] == 'L'

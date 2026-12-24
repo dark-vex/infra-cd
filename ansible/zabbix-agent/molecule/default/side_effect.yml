@@ -198,6 +198,420 @@
     - name: Import the handlers
       ansible.builtin.import_tasks: ../../handlers/main.yml
 
+# --- Per-subnet Server= and ListenIP (CODE-175) --------------------------------------
+# Uses RFC 5737 addresses for the non-matching subnet and the container's own IPv4 for
+# the matching subnet / ListenIP="ansible_host" test. Cleared cleanly before TLS-PSK.
+- name: Per-subnet Server= selects only the matching subnet and ListenIP=ansible_host binds local IP
+  hosts: agent-debian12
+  become: true
+  gather_facts: true
+  force_handlers: true
+
+  vars:
+    zabbix_agent_server: 192.0.2.20
+
+  vars_files:
+    - ../../group_vars/all.yml
+
+  pre_tasks:
+    - name: Compute the container's own /24 subnet and set per-subnet Server= plus ListenIP=ansible_host
+      ansible.builtin.set_fact:
+        zabbix_agent_templates_dir: "{{ playbook_dir }}/../../templates"
+        zabbix_agent_repo_version: ""
+        zabbix_agent_tls_mode: "off"
+        zabbix_agent_primary_ip: "{{ ansible_facts['default_ipv4']['address'] }}"
+        zabbix_agent_listen_ip: ansible_host
+        zabbix_agent_server_by_subnet:
+          - cidr: "{{ (ansible_facts['default_ipv4']['address'] ~ '/24') | ansible.utils.ipaddr('network/prefix') }}"
+            servers:
+              - 192.0.2.20
+              - 192.0.2.250
+          - cidr: 198.51.100.0/24
+            servers:
+              - 198.51.100.10
+              - 198.51.100.250
+
+  tasks:
+    - name: Run the Zabbix agent tasks
+      ansible.builtin.import_tasks: ../../tasks/main.yml
+
+  post_tasks:
+    - name: Read the rendered agent configuration
+      ansible.builtin.slurp:
+        src: /etc/zabbix/zabbix_agentd.conf
+      register: scoped_conf
+
+    - name: Only the matching subnet servers and the host IP are written
+      ansible.builtin.assert:
+        that:
+          - "'Server=192.0.2.20,192.0.2.250' in (scoped_conf.content | b64decode).splitlines()"
+          - "('ListenIP=' ~ ansible_facts['default_ipv4']['address']) in (scoped_conf.content | b64decode).splitlines()"
+          - "'198.51.100.10' not in (scoped_conf.content | b64decode)"
+
+    - name: The agent listens on the bound IP
+      ansible.builtin.wait_for:
+        host: "{{ ansible_facts['default_ipv4']['address'] }}"
+        port: 10050
+        timeout: 20
+
+  handlers:
+    - name: Import the handlers
+      ansible.builtin.import_tasks: ../../handlers/main.yml
+
+- name: Explicit ListenIP=127.0.0.1 is accepted and applied
+  hosts: agent-debian12
+  become: true
+  gather_facts: true
+  force_handlers: true
+
+  vars:
+    zabbix_agent_server: 192.0.2.20
+
+  vars_files:
+    - ../../group_vars/all.yml
+
+  pre_tasks:
+    - name: Set explicit loopback ListenIP
+      ansible.builtin.set_fact:
+        zabbix_agent_templates_dir: "{{ playbook_dir }}/../../templates"
+        zabbix_agent_repo_version: ""
+        zabbix_agent_tls_mode: "off"
+        zabbix_agent_server_by_subnet: []
+        zabbix_agent_listen_ip: "127.0.0.1"
+
+  tasks:
+    - name: Run the Zabbix agent tasks
+      ansible.builtin.import_tasks: ../../tasks/main.yml
+
+  post_tasks:
+    - name: Read the rendered agent configuration
+      ansible.builtin.slurp:
+        src: /etc/zabbix/zabbix_agentd.conf
+      register: loopback_conf
+
+    - name: Loopback ListenIP is written and running
+      ansible.builtin.assert:
+        that:
+          - "'ListenIP=127.0.0.1' in (loopback_conf.content | b64decode).splitlines()"
+
+    - name: The agent listens on loopback
+      ansible.builtin.wait_for:
+        host: "127.0.0.1"
+        port: 10050
+        timeout: 20
+
+  handlers:
+    - name: Import the handlers
+      ansible.builtin.import_tasks: ../../handlers/main.yml
+
+- name: Per-subnet Server= refusals (no match, overlap, host bits, empty servers)
+  hosts: agent-debian12
+  become: true
+  gather_facts: true
+
+  vars:
+    zabbix_agent_server: 192.0.2.20
+
+  vars_files:
+    - ../../group_vars/all.yml
+
+  pre_tasks:
+    - name: Base facts for subnet refusal checks
+      ansible.builtin.set_fact:
+        zabbix_agent_templates_dir: "{{ playbook_dir }}/../../templates"
+        zabbix_agent_repo_version: ""
+        zabbix_agent_tls_mode: "off"
+        zabbix_agent_listen_ip: ""
+        zabbix_agent_primary_ip: "{{ ansible_facts['default_ipv4']['address'] }}"
+
+  tasks:
+    - name: No matching subnet is refused
+      block:
+        - name: Run with unmatched subnet
+          ansible.builtin.include_tasks: ../../tasks/main.yml
+          vars:
+            zabbix_agent_server_by_subnet:
+              - cidr: 198.51.100.0/24
+                servers: ["192.0.2.10"]
+        - name: Not reached
+          ansible.builtin.fail:
+            msg: Expected unmatched subnet refusal
+      rescue:
+        - name: Confirm unmatched subnet refusal
+          ansible.builtin.assert:
+            that: "'matched 0 entries' in ansible_failed_result.msg"
+
+    - name: Overlapping subnets are refused
+      block:
+        - name: Run with overlapping subnets
+          ansible.builtin.include_tasks: ../../tasks/main.yml
+          vars:
+            zabbix_agent_server_by_subnet:
+              - cidr: "{{ (ansible_facts['default_ipv4']['address'] ~ '/24') | ansible.utils.ipaddr('network/prefix') }}"
+                servers: ["192.0.2.10"]
+              - cidr: "{{ (ansible_facts['default_ipv4']['address'] ~ '/16') | ansible.utils.ipaddr('network/prefix') }}"
+                servers: ["192.0.2.20"]
+        - name: Not reached
+          ansible.builtin.fail:
+            msg: Expected overlapping subnet refusal
+      rescue:
+        - name: Confirm overlapping subnet refusal
+          ansible.builtin.assert:
+            that: "'matched 2 entries' in ansible_failed_result.msg"
+
+    - name: Non-network CIDR with host bits is refused
+      block:
+        - name: Run with host bits set
+          ansible.builtin.include_tasks: ../../tasks/main.yml
+          vars:
+            zabbix_agent_server_by_subnet:
+              - cidr: 192.0.2.1/24
+                servers: ["192.0.2.10"]
+        - name: Not reached
+          ansible.builtin.fail:
+            msg: Expected host-bits CIDR refusal
+      rescue:
+        - name: Confirm canonical CIDR refusal
+          ansible.builtin.assert:
+            that: "'canonical non-/0' in ansible_failed_result.msg"
+
+    - name: Empty servers list is refused
+      block:
+        - name: Run with empty servers
+          ansible.builtin.include_tasks: ../../tasks/main.yml
+          vars:
+            zabbix_agent_server_by_subnet:
+              - cidr: 192.0.2.0/24
+                servers: []
+        - name: Not reached
+          ansible.builtin.fail:
+            msg: Expected empty servers refusal
+      rescue:
+        - name: Confirm empty servers refusal
+          ansible.builtin.assert:
+            that: "'non-empty string or list' in ansible_failed_result.msg"
+
+    - name: Unrestricted 0.0.0.0/0 server token is refused
+      block:
+        - name: Run with 0.0.0.0/0 server token
+          ansible.builtin.include_tasks: ../../tasks/main.yml
+          vars:
+            zabbix_agent_server_by_subnet:
+              - cidr: 192.0.2.0/24
+                servers: ["0.0.0.0/0"]
+        - name: Not reached
+          ansible.builtin.fail:
+            msg: Expected 0.0.0.0/0 server token refusal
+      rescue:
+        - name: Confirm 0.0.0.0/0 server refusal
+          ansible.builtin.assert:
+            that: "'strict DNS hostnames' in ansible_failed_result.msg"
+
+    - name: Null zabbix_agent_server_by_subnet fails closed
+      block:
+        - name: Run with null subnet mapping
+          ansible.builtin.include_tasks: ../../tasks/main.yml
+          vars:
+            zabbix_agent_server_by_subnet: null
+        - name: Not reached
+          ansible.builtin.fail:
+            msg: Expected null subnet mapping refusal
+      rescue:
+        - name: Confirm null subnet mapping refusal
+          ansible.builtin.assert:
+            that: "'not null' in ansible_failed_result.msg"
+
+    - name: Invalid explicit zabbix_agent_primary_ip does not fall back to default_ipv4
+      block:
+        - name: Run with invalid zabbix_agent_primary_ip
+          ansible.builtin.include_tasks: ../../tasks/main.yml
+          vars:
+            zabbix_agent_primary_ip: "bad.example.invalid"
+            zabbix_agent_server_by_subnet:
+              - cidr: "{{ (ansible_facts['default_ipv4']['address'] ~ '/24') | ansible.utils.ipaddr('network/prefix') }}"
+                servers: ["192.0.2.10"]
+        - name: Not reached
+          ansible.builtin.fail:
+            msg: Expected invalid zabbix_agent_primary_ip refusal
+      rescue:
+        - name: Confirm invalid zabbix_agent_primary_ip refusal
+          ansible.builtin.assert:
+            that: "'no canonical non-wildcard IPv4/IPv6' in ansible_failed_result.msg"
+
+    - name: Single-address /32 CIDR is accepted
+      check_mode: true
+      block:
+        - name: Run with /32 subnet CIDR
+          ansible.builtin.include_tasks: ../../tasks/main.yml
+          vars:
+            zabbix_agent_primary_ip: "{{ ansible_facts['default_ipv4']['address'] }}"
+            zabbix_agent_server_by_subnet:
+              - cidr: "{{ ansible_facts['default_ipv4']['address'] }}/32"
+                servers: ["192.0.2.30"]
+
+  handlers:
+    - name: Import the handlers
+      ansible.builtin.import_tasks: ../../handlers/main.yml
+
+- name: ListenIP refusals (unassigned, wildcard, non-IP, bad ansible_host, duplicate)
+  hosts: agent-debian12
+  become: true
+  gather_facts: true
+
+  vars:
+    zabbix_agent_server: 192.0.2.20
+
+  vars_files:
+    - ../../group_vars/all.yml
+
+  pre_tasks:
+    - name: Base facts for ListenIP refusal checks
+      ansible.builtin.set_fact:
+        zabbix_agent_templates_dir: "{{ playbook_dir }}/../../templates"
+        zabbix_agent_repo_version: ""
+        zabbix_agent_tls_mode: "off"
+        zabbix_agent_server_by_subnet: []
+
+  tasks:
+    - name: Unassigned IP is refused
+      block:
+        - name: Run with unassigned IP
+          ansible.builtin.include_tasks: ../../tasks/main.yml
+          vars:
+            zabbix_agent_listen_ip: "192.0.2.99"
+        - name: Not reached
+          ansible.builtin.fail:
+            msg: Expected unassigned IP refusal
+      rescue:
+        - name: Confirm unassigned IP refusal
+          ansible.builtin.assert:
+            that: "'not present on any local interface' in ansible_failed_result.msg"
+
+    - name: Wildcard IP is refused
+      block:
+        - name: Run with wildcard IP
+          ansible.builtin.include_tasks: ../../tasks/main.yml
+          vars:
+            zabbix_agent_listen_ip: "0.0.0.0"
+        - name: Not reached
+          ansible.builtin.fail:
+            msg: Expected wildcard IP refusal
+      rescue:
+        - name: Confirm wildcard IP refusal
+          ansible.builtin.assert:
+            that: "'non-wildcard IP addresses' in ansible_failed_result.msg"
+
+    - name: Non-IP hostname is refused
+      block:
+        - name: Run with hostname
+          ansible.builtin.include_tasks: ../../tasks/main.yml
+          vars:
+            zabbix_agent_listen_ip: "bad.example.invalid"
+        - name: Not reached
+          ansible.builtin.fail:
+            msg: Expected non-IP refusal
+      rescue:
+        - name: Confirm non-IP refusal
+          ansible.builtin.assert:
+            that: "'non-wildcard IP addresses' in ansible_failed_result.msg"
+
+    - name: ansible_host mode refuses non-IP ansible_host
+      block:
+        - name: Run with non-IP ansible_host
+          ansible.builtin.include_tasks: ../../tasks/main.yml
+          vars:
+            zabbix_agent_listen_ip: ansible_host
+            zabbix_agent_primary_ip: "bad.example.invalid"
+        - name: Not reached
+          ansible.builtin.fail:
+            msg: Expected bad ansible_host refusal
+      rescue:
+        - name: Confirm bad ansible_host refusal
+          ansible.builtin.assert:
+            that: "'missing, a wildcard, or not a canonical IP' in ansible_failed_result.msg"
+
+    - name: Duplicate ListenIP entries are refused
+      block:
+        - name: Run with duplicate IPs
+          ansible.builtin.include_tasks: ../../tasks/main.yml
+          vars:
+            zabbix_agent_listen_ip: "127.0.0.1,127.0.0.1"
+        - name: Not reached
+          ansible.builtin.fail:
+            msg: Expected duplicate IP refusal
+      rescue:
+        - name: Confirm duplicate IP refusal
+          ansible.builtin.assert:
+            that: "'duplicate-free' in ansible_failed_result.msg"
+
+    - name: Null ListenIP fails closed instead of exposing all interfaces
+      block:
+        - name: Run with null ListenIP
+          ansible.builtin.include_tasks: ../../tasks/main.yml
+          vars:
+            zabbix_agent_listen_ip: null
+        - name: Not reached
+          ansible.builtin.fail:
+            msg: Expected null ListenIP refusal
+      rescue:
+        - name: Confirm null ListenIP refusal
+          ansible.builtin.assert:
+            that: "'must be a string' in ansible_failed_result.msg"
+
+    - name: Boolean ListenIP fails closed
+      block:
+        - name: Run with false ListenIP
+          ansible.builtin.include_tasks: ../../tasks/main.yml
+          vars:
+            zabbix_agent_listen_ip: false
+        - name: Not reached
+          ansible.builtin.fail:
+            msg: Expected boolean ListenIP refusal
+      rescue:
+        - name: Confirm boolean ListenIP refusal
+          ansible.builtin.assert:
+            that: "'must be a string' in ansible_failed_result.msg"
+
+- name: Clear per-subnet Server= and ListenIP before TLS-PSK plays
+  hosts: agent-debian12
+  become: true
+  gather_facts: true
+  force_handlers: true
+
+  vars:
+    zabbix_agent_server: 192.0.2.20
+
+  vars_files:
+    - ../../group_vars/all.yml
+
+  pre_tasks:
+    - name: Clear CODE-175 facts so subsequent TLS-PSK plays see defaults
+      ansible.builtin.set_fact:
+        zabbix_agent_templates_dir: "{{ playbook_dir }}/../../templates"
+        zabbix_agent_repo_version: ""
+        zabbix_agent_tls_mode: "off"
+        zabbix_agent_server_by_subnet: []
+        zabbix_agent_listen_ip: ""
+
+  tasks:
+    - name: Run the Zabbix agent tasks
+      ansible.builtin.import_tasks: ../../tasks/main.yml
+
+  post_tasks:
+    - name: Read the agent configuration after clearing ListenIP
+      ansible.builtin.slurp:
+        src: /etc/zabbix/zabbix_agentd.conf
+      register: cleared_conf
+
+    - name: ListenIP line is removed cleanly
+      ansible.builtin.assert:
+        that:
+          - (cleared_conf.content | b64decode).splitlines() | select('match', '^ListenIP=') | list | length == 0
+
+  handlers:
+    - name: Import the handlers
+      ansible.builtin.import_tasks: ../../handlers/main.yml
+
 # --- TLS-PSK (CODE-124) ---------------------------------------------------------------
 # The whole rollout on one host, with the real handshakes: off -> mixed -> psk -> mixed ->
 # off. The master is the fake one of vars/tls_test_vector.yml, whose expected key and

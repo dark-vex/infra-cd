@@ -1,0 +1,11 @@
+---
+# Example SOPS-encrypted host_vars for zabbix-proxy-lgu.
+# Copy to host_vars/zabbix-proxy-lgu.sops.yaml, replace the RFC 2606/5737
+# placeholders with real values, and encrypt with:
+#   sops -e -i host_vars/zabbix-proxy-lgu.sops.yaml
+# (uses the ansible/** rule in .sops.yaml).
+ansible_host: 192.0.2.31
+zabbix_proxy_hostname: zabbix-proxy-example
+zabbix_proxy_expected_hostname: zabbix-proxy-example
+zabbix_proxy_server: zabbix.example.invalid
+zabbix_proxy_source_ip: 192.0.2.31

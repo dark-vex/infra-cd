@@ -15,6 +15,17 @@
           - "'tasks/main.yml' in playbook_text"
           - "'community.general.onepassword' in playbook_text"
 
+    - name: Read bootstrap.yml wiring
+      ansible.builtin.set_fact:
+        bootstrap_text: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../../bootstrap.yml') }}"
+
+    - name: bootstrap.yml imports bootstrap-user.yml, pins root, and reads keys from 1Password
+      ansible.builtin.assert:
+        that:
+          - "'tasks/bootstrap-user.yml' in bootstrap_text"
+          - "'ansible_user: root' in bootstrap_text"
+          - "'community.general.onepassword' in bootstrap_text"
+
 - name: Verify the peer
   hosts: all
   become: true

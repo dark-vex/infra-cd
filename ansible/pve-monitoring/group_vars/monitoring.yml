@@ -1,13 +1,40 @@
 # Non-sensitive defaults for the monitoring group.
-# Sensitive variables (pve_token_secret, grafana_api_key, grafana_metrics_username,
-# grafana_prometheus_url) must be provided via:
-#   ansible-playbook playbook.yml -e @secrets.yml
-# or by setting them in an Ansible vault file.
+# Encrypted target vars (ansible_host, pve_monitoring_expected_hostname) must
+# be defined in host_vars/<host>.sops.yaml (enforced before connecting and
+# before any 1Password lookup).
+# Credentials (pve_token_secret, grafana_api_key, grafana_metrics_username,
+# grafana_prometheus_url) are fetched via 1Password Connect in playbook.yml
+# only — never in group_vars/tasks/templates, so Molecule never touches
+# 1Password.
 
 pve_exporter_version: "3.12.0"
 pve_exporter_port: 9221
 pve_exporter_user: pve-exporter
 pve_exporter_config_dir: /etc/prometheus-pve-exporter
 
-alloy_version: "1.23.0"
+alloy_version: "1.22.1"
 alloy_config_dir: /etc/alloy
+
+# Metric names dropped before remote write. The Grafana Cloud stack has a hard cap of
+# 15,000 active series (max_active_series_per_user) and was at it when BGY went live,
+# which made the stack reject new series (partial BGY data). These two are enum gauges
+# with one series per guest per possible state (about 1,050 series at LUG alone), and no
+# dashboard, alert or rule uses them. Set to [] to send everything.
+pve_drop_metrics:
+  - pve_ha_state
+  - pve_lock_state
+
+# 1Password Connect item coordinates (fetched in playbook.yml only, never in
+# Molecule). Dedicated items in vault k8s_secrets (UUID 66qfxcmgwlhutunx6slav6fyve):
+#   - Grafana_Cloud_pve_monitoring: metrics-write-only Grafana Cloud token
+#     (`password`), plain unquoted `metrics-username`, and full https://
+#     `prometheus_url`.
+#   - PVE_Monitoring_API_Token: Proxmox API token secret (`password`) for
+#     monitoring@pve!exporter.
+pve_monitoring_1password_vault: k8s_secrets
+pve_monitoring_grafana_1password_item: Grafana_Cloud_pve_monitoring
+pve_monitoring_grafana_api_key_field: password
+pve_monitoring_grafana_metrics_username_field: metrics-username
+pve_monitoring_grafana_prometheus_url_field: prometheus_url
+pve_monitoring_pve_token_1password_item: PVE_Monitoring_API_Token
+pve_monitoring_pve_token_secret_field: password

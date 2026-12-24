@@ -5,9 +5,26 @@
 # translated address, not the server's own. It is the only access control until TLS-PSK
 # is on (zabbix_agent_tls_mode, CODE-124):
 # behind NAT that address is the whole remote site's egress, so any host sharing it
-# can run passive items. Use a list for several sites; set zabbix_agent_listen_ip
-# per host or site to confine the agent to one interface.
+# can run passive items. Use a list for several sites, or zabbix_agent_server_by_subnet
+# (below) when guests in different subnets at the same site see different router addresses.
 zabbix_agent_server: 192.0.2.10
+# Optional: confine the agent to its NetBox primary IP (validated against local
+# interfaces before writing). Also accepts explicit canonical IP(s), comma-separated.
+# When overriding -e ansible_host=<alt-ip> from a workstation, also pass
+# -e zabbix_agent_primary_ip=<netbox-ip> so ListenIP and subnet matching stay on the
+# polled NetBox IP.
+# zabbix_agent_listen_ip: ansible_host
+# Optional: per-subnet Server= override (must match each host in EXACTLY one CIDR;
+# zero or overlapping matches fail closed). Use canonical network CIDRs (zero host bits).
+# zabbix_agent_server_by_subnet:
+#   - cidr: 192.0.2.0/24
+#     servers:
+#       - 192.0.2.10
+#       - 192.0.2.250
+#   - cidr: 198.51.100.0/24
+#     servers:
+#       - 192.0.2.10
+#       - 198.51.100.250
 # SSH user with sudo on the guests.
 ansible_user: ansible
 # Hosts that need another SSH user or port: the value is a Jinja lookup, so the host

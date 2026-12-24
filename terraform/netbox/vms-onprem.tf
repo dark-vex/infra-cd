@@ -697,7 +697,7 @@ resource "netbox_virtual_machine_interface" "gozzi_pve_backup_wt0" {
 }
 
 # ── Bio Rack LXCs — gozzi-pve cluster ────────────────────────────────────────
-# 1 LXC managed in terraform/proxmox/gozzi-hpelvisor/monitoring-lxc.tf
+# 3 LXCs managed in terraform/proxmox/gozzi-hpelvisor/{monitoring-lxc,pbs-gen9-lxc,zabbix-proxy-lxc}.tf
 
 resource "netbox_virtual_machine" "gozzi_mon_lug_lxc" {
   name         = local.ips.vm_names.mon_lug_lxc
@@ -735,6 +735,25 @@ resource "netbox_virtual_machine" "gozzi_pbs_gen9_lxc" {
 
 resource "netbox_virtual_machine_interface" "gozzi_pbs_gen9_lxc_eth0" {
   virtual_machine_id = netbox_virtual_machine.gozzi_pbs_gen9_lxc.id
+  name               = "eth0"
+}
+
+# Zabbix 7.0 active proxy (SQLite3) at LGU (CODE-167, terraform/proxmox/gozzi-hpelvisor/zabbix-proxy-lxc.tf, VMID 802)
+resource "netbox_virtual_machine" "gozzi_zabbix_proxy_lgu" {
+  name         = local.ips.vm_names.zabbix_proxy_lgu
+  cluster_id   = netbox_cluster.gozzi_pve.id
+  role_id      = netbox_device_role.container.id
+  platform_id  = netbox_platform.ubuntu.id
+  status       = "active"
+  vcpus        = 2
+  memory_mb    = 1024
+  disk_size_mb = 8192
+  tags         = [netbox_tag.tf_managed.slug]
+  site_id      = netbox_site.lgu.id
+}
+
+resource "netbox_virtual_machine_interface" "gozzi_zabbix_proxy_lgu_eth0" {
+  virtual_machine_id = netbox_virtual_machine.gozzi_zabbix_proxy_lgu.id
   name               = "eth0"
 }
 

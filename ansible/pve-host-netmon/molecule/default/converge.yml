@@ -1,4 +1,7 @@
 ---
+# Test-only Molecule converge: never invokes the 1Password Connect lookup.
+# The Grafana Cloud variables below are clearly fake stub values matching
+# the names playbook.yml populates at runtime.
 - name: Converge
   hosts: all
   become: true
@@ -6,9 +9,10 @@
 
   vars:
     netmon_templates_dir: "{{ playbook_dir }}/../../templates"
-    grafana_api_key: "test-grafana-key"
-    grafana_metrics_username: "123456"
-    grafana_prometheus_url: "https://prometheus-prod-01.grafana.net/api/prom/push"
+    # Test-only synthetic values (never real credentials or hostnames)
+    grafana_api_key: "test-stub-grafana-key"
+    grafana_metrics_username: "test-metrics-user"
+    grafana_prometheus_url: "https://metrics.example.invalid/api/prom/push"
 
   vars_files:
     - ../../group_vars/pve_hosts.yml
@@ -26,4 +30,5 @@
       ansible.builtin.import_tasks: ../../tasks/main.yml
 
   handlers:
-    - import_tasks: ../../handlers/main.yml
+    - name: Import handlers
+      ansible.builtin.import_tasks: ../../handlers/main.yml

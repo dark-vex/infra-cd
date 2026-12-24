@@ -1,0 +1,63 @@
+---
+# Two systemd containers (native arch: Zabbix's 7.0 repository has no arm64 packages,
+# so on Apple Silicon the install itself is exercised via Debian 13's Zabbix 7.0
+# distribution package while the official repository setup is verified on Ubuntu 24.04):
+#  - proxy-debian13: full lifecycle (fresh-host check, converge, idempotence,
+#    side_effect drift/rollback/rotation/refusals, verify including zabbix_proxy -T);
+#  - proxy-ubuntu2404-repo: official Zabbix 7.0 apt repo (pinned GPG SHA-256, deb822
+#    zabbix.sources, apt signature acceptance). Stops cleanly on missing arm64 package;
+#    installs on amd64.
+dependency:
+  name: galaxy
+driver:
+  name: docker
+platforms:
+  - name: proxy-debian13
+    image: geerlingguy/docker-debian13-ansible:latest
+    pre_build_image: true
+    privileged: true
+    command: /lib/systemd/systemd
+    cgroupns_mode: host
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    tmpfs:
+      - /run
+      - /tmp
+  - name: proxy-ubuntu2404-repo
+    image: geerlingguy/docker-ubuntu2404-ansible:latest
+    pre_build_image: true
+    privileged: true
+    command: /lib/systemd/systemd
+    cgroupns_mode: host
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    tmpfs:
+      - /run
+      - /tmp
+provisioner:
+  name: ansible
+  playbooks:
+    prepare: prepare.yml
+    converge: converge.yml
+    side_effect: side_effect.yml
+  inventory:
+    group_vars:
+      all:
+        ansible_python_interpreter: auto_silent
+verifier:
+  name: ansible
+scenario:
+  test_sequence:
+    - dependency
+    - cleanup
+    - destroy
+    - syntax
+    - create
+    - prepare
+    - check
+    - converge
+    - idempotence
+    - side_effect
+    - verify
+    - cleanup
+    - destroy

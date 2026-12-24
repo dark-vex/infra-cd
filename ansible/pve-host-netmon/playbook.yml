@@ -3,13 +3,25 @@
 # Tracks node_network_receive_bytes_total / node_network_transmit_bytes_total per physical interface.
 # Goal: monitor monthly bandwidth against 25TB housing limit.
 #
-# Required variables (provide via -e @secrets.yml or Ansible vault):
-#   grafana_api_key          - Grafana Cloud API key (write access)
-#   grafana_metrics_username - Prometheus/Mimir instance username
-#   grafana_prometheus_url   - Grafana Cloud Prometheus remote_write URL
+# Grafana Cloud credentials (grafana_api_key, grafana_metrics_username,
+# grafana_prometheus_url) are fetched from 1Password via Connect — never
+# committed. Requires OP_CONNECT_HOST / OP_CONNECT_TOKEN in the environment
+# running ansible-playbook (see docker/agents/docker-compose.yml).
+# The lookup lives here, not in group_vars/tasks/templates, so Molecule's
+# converge.yml never touches 1Password (see ansible/CLAUDE.md).
 #
-# Usage:
-#   ansible-playbook -i inventory.yml playbook.yml -e @secrets.yml
+# Prerequisite: create the dedicated 1Password item (default
+# `Grafana_Cloud_pve_netmon` in vault `k8s_secrets`) with fields:
+#   - `password`         : metrics-write-only Grafana Cloud access policy token
+#   - `metrics-username` : plain unquoted Prometheus/Mimir instance username
+#   - `prometheus_url`   : full https:// remote_write URL
+# The AWX Connect token must have read access to the vault. Rotation = update
+# the item, then run `pve-host-netmon-apply`.
+#
+# Normal live runs go through AWX (`pve-host-netmon-check` /
+# `pve-host-netmon-apply`, admin-only) via scripts/awx-run.py:
+#   scripts/awx-run.py launch pve-host-netmon-check
+#   scripts/awx-run.py launch pve-host-netmon-apply --check-job <id> --confirm-apply
 #
 - name: Deploy Proxmox host network monitoring
   hosts: pve_hosts
@@ -19,10 +31,56 @@
 
   vars:
     netmon_templates_dir: "{{ playbook_dir }}/templates"
+    # Lazy lookup definitions resolved ONCE in pre_tasks below (never in
+    # group_vars/tasks/templates, so Molecule never calls 1Password).
+    netmon_grafana_api_key_lookup: >-
+      {{ lookup('community.general.onepassword',
+                 netmon_1password_item,
+                 vault=netmon_1password_vault,
+                 field=netmon_1password_api_key_field,
+                 connect_host=lookup('env', 'OP_CONNECT_HOST'),
+                 connect_token=lookup('env', 'OP_CONNECT_TOKEN')) | trim }}
+    netmon_grafana_metrics_username_lookup: >-
+      {{ lookup('community.general.onepassword',
+                 netmon_1password_item,
+                 vault=netmon_1password_vault,
+                 field=netmon_1password_metrics_username_field,
+                 connect_host=lookup('env', 'OP_CONNECT_HOST'),
+                 connect_token=lookup('env', 'OP_CONNECT_TOKEN')) | trim }}
+    netmon_grafana_prometheus_url_lookup: >-
+      {{ lookup('community.general.onepassword',
+                 netmon_1password_item,
+                 vault=netmon_1password_vault,
+                 field=netmon_1password_prometheus_url_field,
+                 connect_host=lookup('env', 'OP_CONNECT_HOST'),
+                 connect_token=lookup('env', 'OP_CONNECT_TOKEN')) | trim }}
+
+  pre_tasks:
+    - name: Resolve Grafana Cloud credentials once from 1Password Connect
+      block:
+        - name: Fetch Grafana Cloud credentials from 1Password Connect
+          ansible.builtin.set_fact:
+            grafana_api_key: "{{ netmon_grafana_api_key_lookup }}"
+            grafana_metrics_username: "{{ netmon_grafana_metrics_username_lookup }}"
+            grafana_prometheus_url: "{{ netmon_grafana_prometheus_url_lookup }}"
+          no_log: true
+          diff: false
+      rescue:
+        - name: Fail visibly when 1Password Connect lookup fails
+          ansible.builtin.fail:
+            msg: >-
+              Failed to read Grafana Cloud credentials from 1Password item
+              '{{ netmon_1password_item }}' in vault '{{ netmon_1password_vault }}'
+              (expected fields: '{{ netmon_1password_api_key_field }}',
+              '{{ netmon_1password_metrics_username_field }}',
+              '{{ netmon_1password_prometheus_url_field }}').
+              Verify OP_CONNECT_HOST, OP_CONNECT_TOKEN, Connect vault ACLs,
+              and that the item exists.
 
   tasks:
     - name: Run host netmon tasks
       ansible.builtin.import_tasks: tasks/main.yml
 
   handlers:
-    - import_tasks: handlers/main.yml
+    - name: Import handlers
+      ansible.builtin.import_tasks: handlers/main.yml

@@ -73,3 +73,79 @@
       register: seed_proxy
       failed_when: seed_proxy.json.error is defined and 'already exists' not in (seed_proxy.json.error.data | default(''))
       no_log: true
+
+    - name: Look up the Templates group for the service-checks test template
+      ansible.builtin.uri:
+        url: http://127.0.0.1:18080/api_jsonrpc.php
+        method: POST
+        headers:
+          Authorization: "Bearer {{ seed_login.json.result }}"
+        body_format: json
+        body:
+          jsonrpc: "2.0"
+          id: 1
+          method: templategroup.get
+          params: {output: [groupid, name], filter: {name: [Templates]}}
+      delegate_to: localhost
+      register: seed_tgroup
+      no_log: true
+
+    - name: Seed a test template for additive service-check linking
+      ansible.builtin.uri:
+        url: http://127.0.0.1:18080/api_jsonrpc.php
+        method: POST
+        headers:
+          Authorization: "Bearer {{ seed_login.json.result }}"
+        body_format: json
+        body:
+          jsonrpc: "2.0"
+          id: 1
+          method: template.create
+          params:
+            host: Test HTTPS Template
+            groups: [{groupid: "{{ seed_tgroup.json.result[0].groupid }}"}]
+      delegate_to: localhost
+      register: seed_template
+      failed_when: seed_template.json.error is defined and 'already exists' not in (seed_template.json.error.data | default(''))
+      no_log: true
+
+    - name: Look up Test HTTPS Template ID
+      ansible.builtin.uri:
+        url: http://127.0.0.1:18080/api_jsonrpc.php
+        method: POST
+        headers:
+          Authorization: "Bearer {{ seed_login.json.result }}"
+        body_format: json
+        body:
+          jsonrpc: "2.0"
+          id: 1
+          method: template.get
+          params:
+            output: [templateid]
+            filter: {host: [Test HTTPS Template]}
+      delegate_to: localhost
+      register: seed_template_info
+      no_log: true
+
+    - name: Seed simple-check HTTPS item on Test HTTPS Template
+      ansible.builtin.uri:
+        url: http://127.0.0.1:18080/api_jsonrpc.php
+        method: POST
+        headers:
+          Authorization: "Bearer {{ seed_login.json.result }}"
+        body_format: json
+        body:
+          jsonrpc: "2.0"
+          id: 1
+          method: item.create
+          params:
+            hostid: "{{ seed_template_info.json.result[0].templateid }}"
+            name: HTTPS service is running
+            key_: net.tcp.service[https]
+            type: 3
+            value_type: 3
+            delay: 1m
+      delegate_to: localhost
+      register: seed_template_item
+      failed_when: seed_template_item.json.error is defined and 'already exists' not in (seed_template_item.json.error.data | default(''))
+      no_log: true

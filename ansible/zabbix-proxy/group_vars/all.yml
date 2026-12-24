@@ -1,0 +1,50 @@
+---
+# Non-secret settings. They live in group_vars (not defaults/main.yml) because
+# this directory is wired into playbook.yml with import_tasks, not as a real
+# role, so defaults/ would never load (see ansible/CLAUDE.md). Host addresses
+# and the Zabbix server endpoint live in host_vars/<host>.sops.yaml (SOPS).
+
+# Official Zabbix apt repository (matches the Zabbix 7.0 server major version).
+# Set to "" to use the distribution package instead (e.g. Debian 13 in Molecule).
+# The signing key is pinned by SHA-256 checksum so an upstream key change fails
+# the run instead of being trusted silently.
+zabbix_proxy_repo_version: "7.0"
+zabbix_proxy_repo_key_url: https://repo.zabbix.com/zabbix-official-repo.key
+zabbix_proxy_repo_gpg_sha256: 99780bf6013838c95a7f42405ab5c29ba2f7baf6085ff56f0f0fca2fa002be30
+zabbix_proxy_repo_key_path: /etc/apt/keyrings/zabbix-official-repo.asc
+
+zabbix_proxy_package: zabbix-proxy-sqlite3
+zabbix_proxy_extra_packages:
+  - fping
+  - sqlite3
+zabbix_proxy_debian_schema_gz: /usr/share/zabbix-proxy-sqlite3/schema.sql.gz
+zabbix_proxy_service: zabbix-proxy
+zabbix_proxy_conf_path: /etc/zabbix/zabbix_proxy.conf
+zabbix_proxy_db_dir: /var/lib/zabbix
+zabbix_proxy_db_path: /var/lib/zabbix/zabbix_proxy.db
+zabbix_proxy_log_file: /var/log/zabbix/zabbix_proxy.log
+zabbix_proxy_log_file_size: 10
+zabbix_proxy_pid_file: /run/zabbix/zabbix_proxy.pid
+zabbix_proxy_fping_location: /usr/bin/fping
+zabbix_proxy_templates_dir: "{{ playbook_dir }}/templates"
+
+# Active proxy only (0 = active, 1 = passive is refused by preflight).
+zabbix_proxy_mode: 0
+zabbix_proxy_server_port: 10051
+zabbix_proxy_buffer_mode: disk
+zabbix_proxy_offline_buffer: 24
+zabbix_proxy_config_frequency: 10
+zabbix_proxy_data_sender_frequency: 1
+zabbix_proxy_timeout: 10
+zabbix_proxy_debug_level: 3
+zabbix_proxy_source_ip: ""
+zabbix_proxy_stats_allowed_ip: "127.0.0.1"
+
+zabbix_proxy_tls_connect: psk
+zabbix_proxy_tls_psk_file: /etc/zabbix/zabbix_proxy.psk
+
+# Refuse a machine whose own hostname differs from zabbix_proxy_expected_hostname.
+zabbix_proxy_check_hostname: true
+
+# Default 1Password vault for proxy PSK items (fetched in playbook.yml only).
+zabbix_proxy_op_vault: k8s_secrets

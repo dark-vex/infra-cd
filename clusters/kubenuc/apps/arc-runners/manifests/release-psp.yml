@@ -91,7 +91,7 @@ spec:
                         - kubenuc-w4
         containers:
           - name: runner
-            image: "ghcr.io/dark-vex/infra-cd-arc-runner:2.339.0"
+            image: "ghcr.io/dark-vex/infra-cd-arc-runner:2.339.1"
             imagePullPolicy: Always
             command: ["/home/runner/run.sh"]
             resources:

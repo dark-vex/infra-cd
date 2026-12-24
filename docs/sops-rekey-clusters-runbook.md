@@ -110,7 +110,7 @@ grep '^AGE-SECRET-KEY-' "$K/$c-old.agekey" > "$K/$c-old.txt"
 rm -f "$K/$c-old.agekey"
 test "$(grep -c '^AGE-SECRET-KEY-' "$K/$c-old.txt")" -eq 1 && echo "$c-old ok"
 
-age-keygen -o "$K/$c-new.txt"
+age-keygen -pq=false -o "$K/$c-new.txt"
 chmod 600 "$K/$c-old.txt" "$K/$c-new.txt"
 age-keygen -y "$K/$c-new.txt"
 ```

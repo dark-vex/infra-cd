@@ -24,6 +24,14 @@ module "gozzi_mon_lug_lxc" {
       bridge       = "vmbr5"
       ipv4_address = "dhcp"
     }
+    # Second NIC on the MGMT VLAN (the nodes' Proxmox API addresses live in
+    # this /29, which the site firewall does not route): ansible/pve-monitoring
+    # scrapes the two cluster nodes directly on tcp/8006. Address in this
+    # stack's SOPS file; no gateway, the default route stays on eth0.
+    eth1 = {
+      bridge       = "vmbr3"
+      ipv4_address = local.gozzi_hpelvisor_secrets.gozzi_pve.lxc_net.mon_lug_mgmt
+    }
   }
 
   console = {}
@@ -35,8 +43,8 @@ module "gozzi_mon_lug_lxc" {
   password     = data.onepassword_item.lxc_access.password
   unprivileged = true
 
-  started       = false
-  start_on_boot = false
+  started       = true
+  start_on_boot = true
 
   manage_user_account = true
 

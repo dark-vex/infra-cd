@@ -62,7 +62,7 @@ terraform/DNS/secrets.yaml
 *.age
 
 # Ansible playbook secrets passed at run time via `-e @secrets.yml`
-# (pve-monitoring, pve-host-netmon) — plaintext, must never be committed
+# (pve-monitoring) — plaintext, must never be committed
 ansible/**/secrets.yml
 
 # Ignore Mac .DS_Store files

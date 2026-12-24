@@ -1,0 +1,5 @@
+---
+- name: Restart the Zabbix proxy
+  ansible.builtin.service:
+    name: "{{ zabbix_proxy_service }}"
+    state: restarted

@@ -1,0 +1,12 @@
+---
+# Minimal container preparation; keep both platforms clean so the check stage
+# exercises fresh-host behavior (preview_only on Ubuntu 24.04 with repo enabled,
+# simulated install guard on Debian 13 with repo disabled).
+- name: Prepare
+  hosts: all
+  become: true
+  gather_facts: true
+  tasks:
+    - name: Confirm systemd container is Debian-family
+      ansible.builtin.assert:
+        that: ansible_facts['os_family'] == 'Debian'

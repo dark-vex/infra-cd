@@ -26,3 +26,16 @@ provisioner:
         pve_node_label: test
 verifier:
   name: ansible
+scenario:
+  test_sequence:
+    - dependency
+    - cleanup
+    - destroy
+    - syntax
+    - create
+    - check
+    - converge
+    - idempotence
+    - verify
+    - cleanup
+    - destroy

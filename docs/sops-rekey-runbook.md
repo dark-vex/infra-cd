@@ -88,8 +88,8 @@ If the keys do not match, stop: you took the wrong key.
 ## Step 1: generate the new keys and store them
 
 ```sh
-age-keygen -o "$K/kubenuc-test-new.txt"
-age-keygen -o "$K/k3s-prod-test-new.txt"
+age-keygen -pq=false -o "$K/kubenuc-test-new.txt"
+age-keygen -pq=false -o "$K/k3s-prod-test-new.txt"
 age-keygen -y "$K/kubenuc-test-new.txt"                   # public key, safe to print
 ```
 
