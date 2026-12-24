@@ -33,6 +33,20 @@
         that: pve_config_file.stat.exists
         fail_msg: "/etc/prometheus-pve-exporter/pve.yml not found"
 
+    - name: Read only the identity lines of the rendered pve.yml (never the token value)
+      ansible.builtin.command:
+        cmd: grep -E "^  (user|token_name):" /etc/prometheus-pve-exporter/pve.yml
+      register: pve_identity_lines
+      changed_when: false
+
+    - name: Assert pve.yml splits the token ID into user and token_name
+      ansible.builtin.assert:
+        that:
+          - pve_identity_lines.stdout_lines == pve_expected_identity_lines
+        fail_msg: pve.yml must carry user and token_name as separate halves of pve_token_id (user@realm and tokenname).
+      vars:
+        pve_expected_identity_lines: ['  user: "monitoring@pve"', '  token_name: "exporter"']
+
     - name: Assert pve.yml has correct permissions (0600)
       ansible.builtin.assert:
         that: pve_config_file.stat.mode == "0600"
