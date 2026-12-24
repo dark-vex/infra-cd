@@ -80,8 +80,10 @@ creation_rules:
   # recipient is the dedicated AWX ops age key (credential infra-cd-sops-ops), a different
   # key from the Zabbix one above so the TLS-PSK master and the Zabbix API token stay out
   # of its reach. MUST stay above the shared ansible/ rule below (first match wins).
-  # One role per rule entry on purpose: extend path_regex only when a role is onboarded.
-  - path_regex: ansible/pve-host-netmon/host_vars/[A-Za-z0-9-]+\.sops\.yaml$
+  # Extend path_regex only when a role is onboarded to AWX (its ops-playbook.yml entry exists
+  # and its host_vars are re-keyed with `sops rotate -i --add-age`). graylog-cert-renewal is
+  # left out until it is off its Teleport SSH alias (ansible/CLAUDE.md, prerequisite 4).
+  - path_regex: ansible/(graylog|haproxy|k3s-embedded-registry|netbird-peer|pve-host-netmon|pve-monitoring|seaweedfs|sogo|teleport-client|teleport-server|zabbix-proxy)/host_vars/[A-Za-z0-9-]+\.sops\.yaml$
     age: >-
       age14ke474etv30yfzqdmxrpka8jt3mcu26junmh7za9re585tzaes4sdkx9es,
       age1n06yuugkyqaet6g6hz7vjryktvd6e7jan92m5n73x7nvr3frty3ssz9pdy

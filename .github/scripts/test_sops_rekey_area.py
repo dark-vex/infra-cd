@@ -63,7 +63,7 @@ class TestRealRepository(unittest.TestCase):
         regular = {p for p, m in self.ents.items() if m in ("100644", "100755") and re.search(r"\.sops\.(yaml|yml|json)$", p)}
         a, b, c = set(self.files("ansible-conn")), set(self.files("ansible-zabbix")), set(self.files("ansible-ops"))
         self.assertFalse(a & b or a & c or b & c)
-        self.assertTrue(c and all(p.startswith("ansible/pve-host-netmon/") for p in c), c)
+        self.assertTrue(c and all(re.match(r"ansible/[a-z0-9-]+/host_vars/[A-Za-z0-9-]+\.sops\.yaml$", p) for p in c), c)
         self.assertEqual(a | b | c, regular, "an ansible SOPS file maps to no area: update scripts/sops-rekey-area.py and the runbook")
 
     def test_the_zabbix_area_is_the_six_files_of_the_narrow_rule(self):
@@ -120,13 +120,16 @@ ZABBIX_FILES = [
     "ansible/zabbix-agent/secrets/tls-psk.sops.yaml",
     "ansible/zabbix-hosts/host_vars/zabbix_server.sops.yaml",
 ]
-CONN_FILES = [
-    "ansible/graylog/host_vars/h1.sops.yaml",
-    "ansible/haproxy/host_vars/h2.sops.yaml",
+CONN_FILES = [  # files that stay under the shared connection rule
+    "ansible/awx-zabbix-bootstrap/host_vars/localhost.sops.yaml",
     "ansible/iredmail/iredapd/iredapd-data.sops.yaml",
     "ansible/graylog-cert-renewal/host_vars/graylog.sops.yaml",
 ]
-OPS_FILES = ["ansible/pve-host-netmon/host_vars/h3.sops.yaml"]
+OPS_FILES = [  # roles named in the ops rule (several, to prove the alternation, not one path)
+    "ansible/graylog/host_vars/h1.sops.yaml",
+    "ansible/haproxy/host_vars/h2.sops.yaml",
+    "ansible/pve-host-netmon/host_vars/h3.sops.yaml",
+]
 ALIASES = {  # alias -> target, as in the real tree
     "ansible/awx-guest-access/group_vars/all.sops.yaml": "../../zabbix-agent/group_vars/all.sops.yaml",
     "ansible/graylog-alerting/host_vars/graylog.sops.yaml": "../../graylog-cert-renewal/host_vars/graylog.sops.yaml",
