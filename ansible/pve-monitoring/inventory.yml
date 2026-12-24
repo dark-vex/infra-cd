@@ -2,12 +2,23 @@ all:
   children:
     monitoring:
       hosts:
-        # mon-bgy (CODE-32): removed. This entry's target (rabbit-01-psp:8006
-        # pve-exporter scraping) was never actually deployed — live state
-        # confirmed no pve-exporter process running on the LXC before it was
-        # decommissioned (see ansible/CLAUDE.md / terraform/proxmox/rabbit).
-        # BGY site currently has no pve-exporter monitoring; a replacement
-        # host is a separate follow-up, not part of this decommission.
+        # BGY: the old mon-bgy (CODE-32) never ran the exporter and was removed; this
+        # is its replacement (CODE-174, terraform/proxmox/rabbit/pve-monitoring-lxc.tf),
+        # a different container with a different Proxmox (a standalone node, not the
+        # LUG cluster), so it has its OWN token and 1Password item. ansible_host,
+        # pve_monitoring_expected_hostname AND pve_targets MUST come from
+        # host_vars/mon-bgy.sops.yaml: the node's API address is on the host-internal
+        # bridge (eth1 of the LXC), not a name that resolves. The target below is
+        # only the placeholder that the encrypted file overrides.
+        mon-bgy:
+          pve_targets:
+            - rabbit-01-psp:8006
+          pve_token_id: "monitoring@pve!exporter"
+          pve_node_label: bgy
+          # Inventory host vars beat group_vars/monitoring.yml, so this selects the
+          # BGY token item (the Grafana item is shared with LUG).
+          pve_monitoring_pve_token_1password_item: PVE_Monitoring_API_Token_BGY
+
         mon-lug:
           # ansible_host AND pve_monitoring_expected_hostname MUST be defined
           # in host_vars/mon-lug.sops.yaml (SOPS-encrypted — see ansible/CLAUDE.md).
