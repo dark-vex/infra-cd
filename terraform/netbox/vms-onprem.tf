@@ -982,6 +982,25 @@ resource "netbox_virtual_machine_interface" "hpelvisor_seaweedfs_lxc_eth0" {
   name               = "eth0"
 }
 
+# Secondary NetBird routing peer for LGU active/standby HA (CODE-176, terraform/proxmox/gozzi-hpelvisor/netbird-lxc.tf, VMID 706)
+resource "netbox_virtual_machine" "hpelvisor_netbird_lgu_2_lxc" {
+  name         = local.ips.vm_names.netbird_lgu_2_lxc
+  cluster_id   = netbox_cluster.hpelvisor.id
+  role_id      = netbox_device_role.container.id
+  platform_id  = netbox_platform.ubuntu.id
+  status       = "active"
+  vcpus        = 2
+  memory_mb    = 512
+  disk_size_mb = 8192
+  tags         = [netbox_tag.tf_managed.slug]
+  site_id      = netbox_site.lgu.id
+}
+
+resource "netbox_virtual_machine_interface" "hpelvisor_netbird_lgu_2_lxc_eth0" {
+  virtual_machine_id = netbox_virtual_machine.hpelvisor_netbird_lgu_2_lxc.id
+  name               = "eth0"
+}
+
 # CODE-14: adopted, previously untracked. Ran continuously for ~26 days,
 # stopped by a clean vzshutdown that lines up with hpelvisor's own last
 # node reboot - "forgot to restart after maintenance", not abandoned.
