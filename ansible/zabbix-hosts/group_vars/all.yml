@@ -178,3 +178,10 @@ zabbix_hosts_identity_trigger_priority: 4
 zabbix_hosts_autoregistration_enable: true
 zabbix_hosts_autoregistration_tls_accept: 2
 zabbix_hosts_autoregistration_force_rekey: false
+
+# --- NetBird routing-peer HA monitoring & trigger dependencies (CODE-176) ---------------
+# Reconciles passive netbird.connected items, composite site-offline / HA-degraded
+# triggers, and additive downstream trigger dependencies via files/reconcile_router_ha.py.
+# Empty by default; real entries live in host_vars/zabbix_server.sops.yaml so technical
+# host FQDNs stay encrypted.
+zabbix_hosts_router_ha: []

@@ -1,10 +1,16 @@
 ---
-# The NetBird routing peer at BGY (infra-cd terraform/proxmox/rabbit/netbird-lxc.tf).
-# ansible_host, ansible_user, the NetBird management URL and the expected hostname are
-# in host_vars/netbird-bgy.sops.yaml (SOPS-encrypted, see the .example next to it and
-# ansible/CLAUDE.md).
+# NetBird routing peers (CODE-123, CODE-176).
+# Per-host ansible_host, ansible_user, management URL, and expected hostname live in
+# host_vars/<inventory_hostname>.sops.yaml (SOPS-encrypted).
+# Always pass --limit when running bootstrap.yml or playbook.yml so only the intended
+# peer is targeted.
 all:
   children:
     netbird_peers:
       hosts:
-        netbird-bgy: {}
+        netbird-bgy:
+          netbird_setup_key_item: NetBird_bgy_router
+          netbird_isolation_enabled: true
+        netbird-lgu-2:
+          netbird_setup_key_item: NetBird_lgu_router_secondary
+          netbird_isolation_enabled: false

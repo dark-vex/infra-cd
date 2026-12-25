@@ -1,0 +1,9 @@
+---
+- name: Restart zabbix-agent if running
+  ansible.builtin.shell: |
+    if systemctl is-active --quiet zabbix-agent; then
+      systemctl restart zabbix-agent
+    fi
+  args:
+    executable: /bin/sh
+  changed_when: true
