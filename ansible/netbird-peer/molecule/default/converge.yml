@@ -20,6 +20,15 @@
       ansible.builtin.set_fact:
         netbird_join: false
 
+    - name: Disable LAN/DMZ isolation on single-NIC Ubuntu 24.04 platform
+      ansible.builtin.set_fact:
+        netbird_isolation_enabled: false
+      when: inventory_hostname == 'netbird-peer-ubuntu2404'
+
   tasks:
     - name: Run the NetBird peer tasks
       ansible.builtin.import_tasks: ../../tasks/main.yml
+
+  handlers:
+    - name: Import NetBird peer handlers
+      ansible.builtin.import_tasks: ../../handlers/main.yml

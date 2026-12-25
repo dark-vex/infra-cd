@@ -1730,3 +1730,288 @@
       loop_control:
         loop_var: ar_case
         label: "{{ ar_case.name }}"
+
+# --- NetBird routing-peer HA monitoring and trigger dependencies (CODE-176) -------------
+- name: Verify NetBird routing-peer HA monitoring and trigger dependencies (CODE-176)
+  hosts: zabbix_server
+  gather_facts: false
+
+  vars_files:
+    - ../../group_vars/all.yml
+
+  tasks:
+    - name: Log in to the throwaway Zabbix API for router HA verification
+      ansible.builtin.uri:
+        url: http://127.0.0.1:18080/api_jsonrpc.php
+        method: POST
+        body_format: json
+        body: {jsonrpc: "2.0", id: 1, method: user.login, params: {username: Admin, password: zabbix}}
+      delegate_to: localhost
+      register: ha_login
+      no_log: true
+
+    - name: Ensure NetBox/test-ha group exists
+      community.zabbix.zabbix_group:
+        host_groups: [NetBox/test-ha]
+        state: present
+
+    - name: Look up NetBox/test-ha groupid and test hosts
+      ansible.builtin.uri:
+        url: http://127.0.0.1:18080/api_jsonrpc.php
+        method: POST
+        headers:
+          Authorization: "Bearer {{ ha_login.json.result }}"
+        body_format: json
+        body: "{{ item }}"
+      delegate_to: localhost
+      register: ha_lookup
+      no_log: true
+      loop:
+        - {jsonrpc: "2.0", id: 1, method: hostgroup.get, params: {output: [groupid], filter: {name: [NetBox/test-ha]}}}
+        - {jsonrpc: "2.0", id: 2, method: host.get, params: {output: [hostid, host], filter: {host: [legacy-host, test-a]}}}
+      loop_control:
+        label: "{{ item.method }}"
+
+    - name: Add legacy-host and test-a to NetBox/test-ha
+      ansible.builtin.uri:
+        url: http://127.0.0.1:18080/api_jsonrpc.php
+        method: POST
+        headers:
+          Authorization: "Bearer {{ ha_login.json.result }}"
+        body_format: json
+        body:
+          jsonrpc: "2.0"
+          id: 1
+          method: hostgroup.massadd
+          params:
+            groups: [{groupid: "{{ ha_lookup.results[0].json.result[0].groupid }}"}]
+            hosts: "{{ ha_lookup.results[1].json.result | map(attribute='hostid') | map('community.general.dict_kv', 'hostid') | list }}"
+      delegate_to: localhost
+      no_log: true
+
+    - name: Discover exact inherited agent-unavailable trigger description on test-a
+      ansible.builtin.uri:
+        url: http://127.0.0.1:18080/api_jsonrpc.php
+        method: POST
+        headers:
+          Authorization: "Bearer {{ ha_login.json.result }}"
+        body_format: json
+        body:
+          jsonrpc: "2.0"
+          id: 1
+          method: trigger.get
+          params:
+            hostids: ["{{ (ha_lookup.results[1].json.result | selectattr('host', 'equalto', 'test-a') | first).hostid }}"]
+            output: [triggerid, description, templateid]
+            search: {description: "agent is not available"}
+      delegate_to: localhost
+      register: ha_ds_tr
+      no_log: true
+
+    - name: Assert downstream test trigger is template-inherited
+      ansible.builtin.assert:
+        that:
+          - ha_ds_tr.json.result | length == 1
+          - (ha_ds_tr.json.result[0].templateid | string) != '0'
+        quiet: true
+
+    - name: Build single-router and two-router HA specs
+      ansible.builtin.set_fact:
+        ha_dep_desc: "{{ ha_ds_tr.json.result[0].description }}"
+        ha_single_spec:
+          - label: TEST-BGY
+            host_group: NetBox/test-ha
+            routers:
+              - {host: legacy-host, monitor_netbird_status: true}
+            configure_dependencies: true
+            dependent_trigger_description: "{{ ha_ds_tr.json.result[0].description }}"
+        ha_dual_spec:
+          - label: TEST-LGU
+            host_group: NetBox/test-ha
+            routers:
+              - {host: legacy-host, monitor_netbird_status: true}
+              - {host: test-a, monitor_netbird_status: true}
+            configure_dependencies: false
+
+    - name: Dry-run single-router HA plan with downstream inherited trigger dependency
+      ansible.builtin.include_tasks: ../../tasks/router_ha.yml
+      vars:
+        zabbix_hosts_api_url: http://127.0.0.1:18080/api_jsonrpc.php
+        ansible_user: Admin
+        ansible_httpapi_pass: zabbix
+        ansible_httpapi_validate_certs: false
+        zabbix_hosts_files_dir: "{{ playbook_dir }}/../../files"
+        zabbix_hosts_router_ha: "{{ ha_single_spec }}"
+        zabbix_hosts_router_ha_dry_run_override: true
+
+    - name: Dry-run reported exact planned counts
+      ansible.builtin.assert:
+        that:
+          - (zabbix_hosts_router_ha_result.stdout | from_json).changed | bool
+          - (zabbix_hosts_router_ha_result.stdout | from_json).items_created == 1
+          - (zabbix_hosts_router_ha_result.stdout | from_json).triggers_created == 2
+          - (zabbix_hosts_router_ha_result.stdout | from_json).dependencies_added == 1
+        quiet: true
+
+    - name: Apply single-router HA monitoring and inherited trigger dependency
+      ansible.builtin.include_tasks: ../../tasks/router_ha.yml
+      vars:
+        zabbix_hosts_api_url: http://127.0.0.1:18080/api_jsonrpc.php
+        ansible_user: Admin
+        ansible_httpapi_pass: zabbix
+        ansible_httpapi_validate_certs: false
+        zabbix_hosts_files_dir: "{{ playbook_dir }}/../../files"
+        zabbix_hosts_router_ha: "{{ ha_single_spec }}"
+        zabbix_hosts_router_ha_dry_run_override: false
+
+    - name: Verify single-router apply counts and re-run idempotence
+      ansible.builtin.assert:
+        that:
+          - (zabbix_hosts_router_ha_result.stdout | from_json).changed | bool
+          - (zabbix_hosts_router_ha_result.stdout | from_json).dependencies_added == 1
+        quiet: true
+
+    - name: Re-run single-router HA monitoring for idempotence
+      ansible.builtin.include_tasks: ../../tasks/router_ha.yml
+      vars:
+        zabbix_hosts_api_url: http://127.0.0.1:18080/api_jsonrpc.php
+        ansible_user: Admin
+        ansible_httpapi_pass: zabbix
+        ansible_httpapi_validate_certs: false
+        zabbix_hosts_files_dir: "{{ playbook_dir }}/../../files"
+        zabbix_hosts_router_ha: "{{ ha_single_spec }}"
+        zabbix_hosts_router_ha_dry_run_override: false
+
+    - name: Single-router re-run is idempotent
+      ansible.builtin.assert:
+        that: not ((zabbix_hosts_router_ha_result.stdout | from_json).changed | bool)
+        quiet: true
+
+    - name: Refuse two-router HA plan while test-a is still disabled
+      block:
+        - name: Attempt two-router HA plan with disabled router
+          ansible.builtin.include_tasks: ../../tasks/router_ha.yml
+          vars:
+            zabbix_hosts_api_url: http://127.0.0.1:18080/api_jsonrpc.php
+            ansible_user: Admin
+            ansible_httpapi_pass: zabbix
+            ansible_httpapi_validate_certs: false
+            zabbix_hosts_files_dir: "{{ playbook_dir }}/../../files"
+            zabbix_hosts_router_ha: "{{ ha_dual_spec }}"
+            zabbix_hosts_router_ha_dry_run_override: true
+
+        - name: Should not succeed while test-a is disabled
+          ansible.builtin.fail:
+            msg: Expected disabled router refusal before enabling test-a
+      rescue:
+        - name: Confirm disabled router refusal message
+          ansible.builtin.assert:
+            that:
+              - "'enabled (status=0)' in (ansible_failed_result.msg | default(''))"
+            quiet: true
+
+    - name: Enable test-a in Zabbix before activating two-router HA monitoring
+      ansible.builtin.uri:
+        url: http://127.0.0.1:18080/api_jsonrpc.php
+        method: POST
+        headers:
+          Authorization: "Bearer {{ ha_login.json.result }}"
+        body_format: json
+        body:
+          jsonrpc: "2.0"
+          id: 1
+          method: host.update
+          params:
+            hostid: "{{ (ha_lookup.results[1].json.result | selectattr('host', 'equalto', 'test-a') | first).hostid }}"
+            status: 0
+      delegate_to: localhost
+      no_log: true
+
+    - name: Apply two-router HA composite triggers (All offline + HA degraded)
+      ansible.builtin.include_tasks: ../../tasks/router_ha.yml
+      vars:
+        zabbix_hosts_api_url: http://127.0.0.1:18080/api_jsonrpc.php
+        ansible_user: Admin
+        ansible_httpapi_pass: zabbix
+        ansible_httpapi_validate_certs: false
+        zabbix_hosts_files_dir: "{{ playbook_dir }}/../../files"
+        zabbix_hosts_router_ha: "{{ ha_dual_spec }}"
+        zabbix_hosts_router_ha_dry_run_override: false
+
+    - name: Verify two-router apply created test-a item, per-router trigger, and both composite triggers
+      ansible.builtin.assert:
+        that:
+          - (zabbix_hosts_router_ha_result.stdout | from_json).changed | bool
+          - (zabbix_hosts_router_ha_result.stdout | from_json).items_created == 1
+          - (zabbix_hosts_router_ha_result.stdout | from_json).triggers_created == 3
+          - (zabbix_hosts_router_ha_result.stdout | from_json).triggers_updated == 1
+        quiet: true
+
+    - name: Re-run two-router HA monitoring for idempotence
+      ansible.builtin.include_tasks: ../../tasks/router_ha.yml
+      vars:
+        zabbix_hosts_api_url: http://127.0.0.1:18080/api_jsonrpc.php
+        ansible_user: Admin
+        ansible_httpapi_pass: zabbix
+        ansible_httpapi_validate_certs: false
+        zabbix_hosts_files_dir: "{{ playbook_dir }}/../../files"
+        zabbix_hosts_router_ha: "{{ ha_dual_spec }}"
+        zabbix_hosts_router_ha_dry_run_override: false
+
+    - name: Two-router re-run is idempotent
+      ansible.builtin.assert:
+        that: not ((zabbix_hosts_router_ha_result.stdout | from_json).changed | bool)
+        quiet: true
+
+    - name: Confirm HA degraded depends on All offline and downstream trigger depends on TEST-BGY All offline
+      ansible.builtin.uri:
+        url: http://127.0.0.1:18080/api_jsonrpc.php
+        method: POST
+        headers:
+          Authorization: "Bearer {{ ha_login.json.result }}"
+        body_format: json
+        body:
+          jsonrpc: "2.0"
+          id: 1
+          method: trigger.get
+          params:
+            hostids: "{{ ha_lookup.results[1].json.result | map(attribute='hostid') | list }}"
+            output: [triggerid, description, priority]
+            selectDependencies: [triggerid]
+            selectHosts: [hostid]
+      delegate_to: localhost
+      register: ha_verify_tr
+      no_log: true
+
+    - name: Assert dependency links are intact
+      ansible.builtin.assert:
+        that:
+          - bgy_all_tid in ds_deps
+          - lgu_all_tid in lgu_deg_deps
+          - (nb_test_a_tr.priority | string) == '3'
+          - lgu_all_tid in (nb_test_a_tr.dependencies | map(attribute='triggerid') | list)
+        quiet: true
+      vars:
+        test_a_hostid: "{{ (ha_lookup.results[1].json.result | selectattr('host', 'equalto', 'test-a') | first).hostid }}"
+        bgy_all_tid: >-
+          {{ (ha_verify_tr.json.result
+              | selectattr('description', 'equalto', 'All TEST-BGY NetBird routing peers are offline')
+              | first).triggerid }}
+        lgu_all_tid: >-
+          {{ (ha_verify_tr.json.result
+              | selectattr('description', 'equalto', 'All TEST-LGU NetBird routing peers are offline')
+              | first).triggerid }}
+        lgu_deg_deps: >-
+          {{ (ha_verify_tr.json.result
+              | selectattr('description', 'equalto', 'TEST-LGU NetBird routing HA degraded (routing peer offline)')
+              | first).dependencies | map(attribute='triggerid') | list }}
+        nb_test_a_tr: >-
+          {{ ha_verify_tr.json.result
+             | selectattr('description', 'equalto', 'NetBird daemon disconnected on {HOST.NAME}')
+             | selectattr('hosts', 'equalto', [{'hostid': test_a_hostid}])
+             | first }}
+        ds_deps: >-
+          {{ (ha_verify_tr.json.result
+              | selectattr('description', 'equalto', ha_dep_desc)
+              | selectattr('hosts', 'equalto', [{'hostid': test_a_hostid}])
+              | first).dependencies | map(attribute='triggerid') | list }}

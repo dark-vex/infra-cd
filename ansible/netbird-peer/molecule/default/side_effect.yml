@@ -67,10 +67,17 @@
     netbird_join: true
     netbird_management_url: https://netbird.example.invalid:443
     netbird_expected_hostname: "{{ inventory_hostname }}"
+    netbird_setup_key_item: molecule-test-key-item
     netbird_setup_key: MOLECULE-FAKE-KEY-123
 
   vars_files:
     - ../../group_vars/netbird_peers.yml
+
+  pre_tasks:
+    - name: Disable LAN/DMZ isolation on single-NIC Ubuntu 24.04 platform
+      ansible.builtin.set_fact:
+        netbird_isolation_enabled: false
+      when: inventory_hostname == 'netbird-peer-ubuntu2404'
 
   tasks:
     - name: Run the join with a failing stub in front of the real client
@@ -113,7 +120,7 @@
 # first --check of the real peer; converge's own check run takes the "no repository yet"
 # shortcut and never gets this far). Then a real run restores it.
 - name: A check run on a host without the isolation unit does not fail
-  hosts: all
+  hosts: netbird-peer-test
   become: true
   gather_facts: true
 
@@ -445,3 +452,56 @@
     - name: Assert root password transitioned from P to L (locked)
       ansible.builtin.assert:
         that: root_passwd_status.stdout.split()[1] == 'L'
+
+- name: Zabbix UserParameter drop-in is installed when /etc/zabbix/zabbix_agentd.d exists
+  hosts: netbird-peer-test
+  become: true
+  gather_facts: true
+
+  vars:
+    netbird_management_url: https://netbird.example.invalid:443
+    netbird_expected_hostname: "{{ inventory_hostname }}"
+
+  vars_files:
+    - ../../group_vars/netbird_peers.yml
+
+  pre_tasks:
+    - name: Do not join in a test
+      ansible.builtin.set_fact:
+        netbird_join: false
+
+    - name: Match single-NIC isolation flag on Ubuntu 24.04 platform
+      ansible.builtin.set_fact:
+        netbird_isolation_enabled: false
+      when: inventory_hostname == 'netbird-peer-ubuntu2404'
+
+  tasks:
+    - name: Exercise drop-in creation and clean up
+      block:
+        - name: Create temporary zabbix_agentd.d directory
+          ansible.builtin.file:
+            path: /etc/zabbix/zabbix_agentd.d
+            state: directory
+            mode: "0755"
+
+        - name: Re-run NetBird peer tasks
+          ansible.builtin.import_tasks: ../../tasks/main.yml
+
+        - name: Read rendered UserParameter drop-in
+          ansible.builtin.slurp:
+            src: /etc/zabbix/zabbix_agentd.d/netbird-status.conf
+          register: zbx_dropin
+
+        - name: Confirm exact UserParameter line
+          ansible.builtin.assert:
+            that:
+              - "'UserParameter=netbird.connected,/usr/local/bin/zabbix-netbird-connected.sh' in (zbx_dropin.content | b64decode).splitlines()"
+      always:
+        - name: Remove temporary zabbix directory
+          ansible.builtin.file:
+            path: /etc/zabbix
+            state: absent
+
+  handlers:
+    - name: Import NetBird peer handlers
+      ansible.builtin.import_tasks: ../../handlers/main.yml
