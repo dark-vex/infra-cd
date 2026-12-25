@@ -96,6 +96,21 @@ zabbix_agent_allow_full_run: false
 # and of the host record's tls_connect (see ansible/CLAUDE.md).
 zabbix_agent_server_active: []
 zabbix_agent_refresh_active_checks: 120
+# Active-check TLS mode (CODE-178): unencrypted (default) or psk. Only rendered as
+# TLSConnect= when zabbix_agent_server_active is non-empty and zabbix_agent_tls_mode != 'off'.
+# Zero-downtime cutover (persist zabbix_agent_tls_connect: psk in
+# group_vars/tags_zabbix-active-checks.sops.yaml so routine runs never revert to plaintext):
+#   1. ansible/zabbix-hosts (workstation): zabbix_hosts_tls_accept=mixed (3) for the host.
+#   2. ansible/zabbix-agent: set zabbix_agent_tls_connect=psk persistently and run serially
+#      (guarded: requires server tls_accept in [2, 3] and matching tls_psk_generation).
+#   3. ansible/zabbix-hosts (workstation): zabbix_hosts_tls_accept=psk (2) for the host.
+# Safe rollback (reverse order):
+#   1. ansible/zabbix-hosts: zabbix_hosts_tls_accept=mixed (3).
+#   2. ansible/zabbix-agent: set zabbix_agent_tls_connect=unencrypted and pass
+#      -e zabbix_agent_tls_connect_allow_downgrade=true (guarded: refuses if tls_accept=2).
+#   3. ansible/zabbix-hosts: zabbix_hosts_tls_accept=unencrypted (1).
+zabbix_agent_tls_connect: "unencrypted"
+zabbix_agent_tls_connect_allow_downgrade: false
 
 # --- TLS-PSK (CODE-124 step 1) ----------------------------------------------------
 # off   : no TLS lines in the config, byte-identical to the pre-PSK config.

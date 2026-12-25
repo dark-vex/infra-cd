@@ -23,6 +23,7 @@
             zabbix_hosts_tls_hosts: "{{ run.hosts | default([]) }}"
             awx_tls_hosts: "{{ run.awx_hosts | default('') }}"
             zabbix_hosts_tls_connect: "{{ run.connect | default('psk') }}"
+            zabbix_hosts_tls_accept: "{{ run.accept | default('') }}"
             zabbix_hosts_tls_force_rekey: "{{ run.rekey | default(false) }}"
             zabbix_hosts_tls_max_hosts: "{{ run.max | default(5) }}"
             zabbix_agent_tls_generation: "{{ run.generation | default(1) }}"
@@ -67,7 +68,7 @@
       id: 1
       method: host.get
       params:
-        output: [host, tls_connect, status]
+        output: [host, tls_connect, tls_accept, status]
         selectTags: [tag, value]
         filter: {host: "{{ run.watch | default([]) }}"}
   register: tls_state

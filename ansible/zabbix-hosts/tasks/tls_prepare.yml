@@ -34,14 +34,23 @@
       - zabbix_hosts_tls_hosts_effective | unique | length == zabbix_hosts_tls_hosts_effective | length
       - zabbix_hosts_tls_hosts_effective | difference(zabbix_hosts_desired | map(attribute='name') | list) | length == 0
       - zabbix_hosts_tls_connect in ['psk', 'unencrypted']
+      - zabbix_hosts_tls_accept is string
+      - zabbix_hosts_tls_accept in ['', 'unencrypted', 'psk', 'mixed']
       - (zabbix_hosts_tls_force_rekey | string | lower) in ['true', 'false']
     fail_msg: >-
       zabbix_hosts_tls_enable needs zabbix_hosts_tls_hosts: an exact, duplicate-free list of
       1 to {{ zabbix_hosts_tls_max_hosts }} host names, every one a NetBox-derived monitored
       host (unmatched here: {{ zabbix_hosts_tls_hosts_effective | default([]) | difference(zabbix_hosts_desired | map(attribute='name') | list) }}),
       zabbix_hosts_tls_connect must be psk or unencrypted,
+      zabbix_hosts_tls_accept must be empty, unencrypted, psk or mixed,
       and zabbix_hosts_tls_force_rekey must be true or false. Nothing was changed.
     quiet: true
+
+- name: Work out whether this host TLS update needs the PSK master
+  ansible.builtin.set_fact:
+    zabbix_hosts_tls_needs_psk: >-
+      {{ zabbix_hosts_tls_connect == 'psk'
+         or zabbix_hosts_tls_accept in ['psk', 'mixed'] }}
 
 - name: Load the TLS-PSK master from the zabbix-agent SOPS file
   community.sops.load_vars:
@@ -50,7 +59,7 @@
   no_log: true
   check_mode: false
   when:
-    - zabbix_hosts_tls_connect == 'psk'
+    - zabbix_hosts_tls_needs_psk | bool
     - zabbix_agent_tls_psk_master is not defined
 
 - name: Load the shared PSK derivation
@@ -59,7 +68,7 @@
 
 - name: Check the shape of the master and the generation
   ansible.builtin.set_fact:
-    zabbix_hosts_tls_master_ok: "{{ zabbix_hosts_tls_connect != 'psk' or (zabbix_agent_tls_psk_master | default('') is match('^[0-9a-f]{64}\\Z')) }}"
+    zabbix_hosts_tls_master_ok: "{{ not (zabbix_hosts_tls_needs_psk | bool) or (zabbix_agent_tls_psk_master | default('') is match('^[0-9a-f]{64}\\Z')) }}"
     zabbix_hosts_tls_generation_ok: "{{ zabbix_agent_tls_generation | string is match('^[1-9][0-9]{0,5}\\Z') }}"
   no_log: true
 

@@ -9,3 +9,5 @@ tls_vector_name: agent-debian12
 tls_vector_generation: 1
 tls_vector_expect_digest: d100be959abd6d4853f5297bb9bee427010c8cfb450067efd445c7a22531681f
 tls_vector_expect_identity: zbx-783378118b2099f5-g1
+tls_vector_autoreg_expect_digest: 038bacd1043e27be72089d103ddf1b2c189f1613092cb26230eac21c549b1a4d
+tls_vector_autoreg_expect_identity: zbx-autoreg-fef016812ce8089d-g1

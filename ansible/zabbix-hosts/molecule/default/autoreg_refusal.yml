@@ -1,0 +1,25 @@
+---
+# One strict-input refusal check for tasks/autoregistration.yml.
+- name: "Run autoregistration task expecting refusal ({{ ar_case.name }})"
+  block:
+    - name: "Invoke autoregistration.yml ({{ ar_case.name }})"
+      ansible.builtin.include_tasks: ../../tasks/autoregistration.yml
+      vars:
+        zabbix_hosts_api_url: http://127.0.0.1:18080/api_jsonrpc.php
+        ansible_user: Admin
+        ansible_httpapi_pass: zabbix
+        ansible_httpapi_validate_certs: false
+        zabbix_hosts_files_dir: "{{ playbook_dir }}/../../files"
+        zabbix_hosts_tls_derivation_file: "{{ playbook_dir }}/../../../zabbix-agent/vars/tls_derivation.yml"
+        zabbix_hosts_autoregistration_tls_accept: "{{ ar_case.desired }}"
+        zabbix_hosts_autoregistration_force_rekey: "{{ ar_case.rekey | default(false) }}"
+        zabbix_hosts_autoregistration_dry_run_override: true
+    - name: "Not reached ({{ ar_case.name }})"
+      ansible.builtin.fail:
+        msg: "{{ ar_case.name }} was accepted"
+  rescue:
+    - name: "Confirm refusal message ({{ ar_case.name }})"
+      ansible.builtin.assert:
+        that:
+          - ar_case.expect in (ansible_failed_result.msg | default(''))
+        quiet: true
