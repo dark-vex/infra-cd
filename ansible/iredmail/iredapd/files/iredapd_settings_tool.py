@@ -37,6 +37,7 @@ PEP263_COOKIE_RE = re.compile(rb"^[ \t\f]*#.*?coding[:=][ \t]*([-_.a-zA-Z0-9]+)"
 ALLOWED_ENCODINGS = frozenset({"utf-8", "utf8", "utf-8-sig", "utf8-sig"})
 UTF8_BOM = b"\xef\xbb\xbf"
 FORBIDDEN_MODULES = frozenset({"importlib", "builtins"})
+ALLOWED_STAR_IMPORT_MODULE = "libs.default_settings"
 FORBIDDEN_LOAD_NAMES = frozenset(
     {
         "exec",
@@ -46,6 +47,7 @@ FORBIDDEN_LOAD_NAMES = frozenset(
         "locals",
         "vars",
         "setattr",
+        "delattr",
         "getattr",
         "__import__",
         "importlib",
@@ -53,7 +55,9 @@ FORBIDDEN_LOAD_NAMES = frozenset(
         "__builtins__",
     }
 )
-FORBIDDEN_ATTR_NAMES = FORBIDDEN_LOAD_NAMES | frozenset({"__dict__"})
+FORBIDDEN_ATTR_NAMES = FORBIDDEN_LOAD_NAMES | frozenset(
+    {"__dict__", "__globals__", "modules"}
+)
 RESET_FAILED_TIMEOUT = 15.0
 RESTART_TIMEOUT = 30.0
 PROBE_CMD_TIMEOUT = 10.0
@@ -321,24 +325,41 @@ def _check_encoding_and_bom(raw_bytes: bytes, phys_lines: list[bytes]) -> str:
     return "ok"
 
 
-def _validate_whole_ast(raw_bytes: bytes) -> tuple[str, ast.Assign | None]:
+def _is_allowed_default_settings_star_import(node: ast.AST) -> bool:
+    """Return True iff node is exactly ``from libs.default_settings import *``."""
+    return (
+        isinstance(node, ast.ImportFrom)
+        and node.module == ALLOWED_STAR_IMPORT_MODULE
+        and node.level == 0
+        and len(node.names) == 1
+        and node.names[0].name == "*"
+        and node.names[0].asname is None
+    )
+
+
+def _validate_whole_ast_with_star(
+    raw_bytes: bytes,
+) -> tuple[str, ast.Assign | None, ast.ImportFrom | None]:
     """Validate full source bytes AST against the supported static subset.
 
-    Never executes ``settings.py``. Returns ``("ok", target_assign_node)`` or
-    ``(error_status, None)``.
+    Never executes ``settings.py``. Returns
+    ``("ok", target_assign_node, allowed_star_import_node_or_none)`` or
+    ``(error_status, None, None)``.
     """
     phys_lines = _split_physical_lines(raw_bytes)
     enc_status = _check_encoding_and_bom(raw_bytes, phys_lines)
     if enc_status != "ok":
-        return enc_status, None
+        return enc_status, None, None
 
     try:
         tree = ast.parse(raw_bytes)
     except (SyntaxError, ValueError):
-        return "syntax_error", None
+        return "syntax_error", None, None
 
     direct_assign_ids: set[int] = set()
     direct_assigns: list[ast.Assign] = []
+    top_level_star_imports: list[ast.ImportFrom] = []
+    top_level_star_import_ids: set[int] = set()
     for stmt in tree.body:
         if (
             isinstance(stmt, ast.Assign)
@@ -348,6 +369,14 @@ def _validate_whole_ast(raw_bytes: bytes) -> tuple[str, ast.Assign | None]:
         ):
             direct_assign_ids.add(id(stmt.targets[0]))
             direct_assigns.append(stmt)
+        elif _is_allowed_default_settings_star_import(stmt):
+            top_level_star_imports.append(stmt)
+            top_level_star_import_ids.add(id(stmt))
+
+    if len(top_level_star_imports) > 1:
+        return "unsupported_construct", None, None
+    if top_level_star_imports and top_level_star_imports[0].col_offset != 0:
+        return "unsupported_construct", None, None
 
     match_as_cls = getattr(ast, "MatchAs", None)
     match_star_cls = getattr(ast, "MatchStar", None)
@@ -358,41 +387,61 @@ def _validate_whole_ast(raw_bytes: bytes) -> tuple[str, ast.Assign | None]:
 
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
+            if id(node) in top_level_star_import_ids:
+                continue
             mod = node.module or ""
             mod_root = mod.split(".", 1)[0]
             if mod_root in FORBIDDEN_MODULES:
-                return "unsupported_construct", None
+                return "unsupported_construct", None, None
             for alias in node.names:
                 if alias.name == "*":
-                    return "unsupported_construct", None
+                    return "unsupported_construct", None, None
                 alias_root = alias.name.split(".", 1)[0]
+                bound = alias.asname or alias_root
                 if (
                     alias_root in FORBIDDEN_MODULES
                     or alias.name in FORBIDDEN_ATTR_NAMES
                     or alias_root in FORBIDDEN_ATTR_NAMES
+                    or bound in FORBIDDEN_MODULES
+                    or bound in FORBIDDEN_LOAD_NAMES
+                    or bound in FORBIDDEN_ATTR_NAMES
                 ):
-                    return "unsupported_construct", None
-                bound = alias.asname or alias_root
-                if bound == TARGET_NAME:
+                    return "unsupported_construct", None, None
+                if bound == TARGET_NAME or alias.name == TARGET_NAME:
                     other_bindings += 1
         elif isinstance(node, ast.Import):
             for alias in node.names:
                 alias_root = alias.name.split(".", 1)[0]
+                alias_leaf = alias.name.rsplit(".", 1)[-1]
+                bound = alias.asname or alias_root
                 if (
                     alias_root in FORBIDDEN_MODULES
                     or alias.name in FORBIDDEN_ATTR_NAMES
                     or alias_root in FORBIDDEN_ATTR_NAMES
+                    or bound in FORBIDDEN_MODULES
+                    or bound in FORBIDDEN_LOAD_NAMES
+                    or bound in FORBIDDEN_ATTR_NAMES
                 ):
-                    return "unsupported_construct", None
-                bound = alias.asname or alias_root
-                if bound == TARGET_NAME:
+                    return "unsupported_construct", None, None
+                if bound == TARGET_NAME or alias_leaf == TARGET_NAME:
                     other_bindings += 1
         elif isinstance(node, ast.Attribute):
             if node.attr in FORBIDDEN_ATTR_NAMES:
-                return "unsupported_construct", None
+                return "unsupported_construct", None, None
+            if node.attr == TARGET_NAME:
+                if isinstance(node.ctx, ast.Load):
+                    target_loads += 1
+                elif isinstance(node.ctx, (ast.Store, ast.Del)):
+                    other_bindings += 1
+        elif isinstance(node, ast.keyword):
+            if node.arg == TARGET_NAME:
+                return "unsupported_construct", None, None
+        elif isinstance(node, ast.Constant):
+            if type(node.value) is str and node.value == TARGET_NAME:
+                return "unsupported_construct", None, None
         elif isinstance(node, ast.Name):
             if isinstance(node.ctx, ast.Load) and node.id in FORBIDDEN_LOAD_NAMES:
-                return "unsupported_construct", None
+                return "unsupported_construct", None, None
             if node.id == TARGET_NAME:
                 if isinstance(node.ctx, ast.Load):
                     target_loads += 1
@@ -433,40 +482,56 @@ def _validate_whole_ast(raw_bytes: bytes) -> tuple[str, ast.Assign | None]:
 
     total_bindings = len(direct_assigns) + other_bindings
     if total_bindings == 0 and target_loads == 0:
-        return "zero_assignments", None
+        return "zero_assignments", None, None
     if target_loads > 0:
-        return "unsupported_construct", None
+        return "unsupported_construct", None, None
     if other_bindings > 0:
-        return "ambiguous_assignment", None
+        return "ambiguous_assignment", None, None
     if len(direct_assigns) > 1:
-        return "multiple_assignments", None
+        return "multiple_assignments", None, None
 
     stmt = direct_assigns[0]
+    star_stmt = top_level_star_imports[0] if top_level_star_imports else None
+    if star_stmt is not None:
+        star_end_lineno = getattr(star_stmt, "end_lineno", None)
+        if star_end_lineno is None or star_end_lineno >= stmt.lineno:
+            return "unsupported_construct", None, None
     if stmt.col_offset != 0:
-        return "ambiguous_assignment", None
+        return "ambiguous_assignment", None, None
 
     end_lineno = getattr(stmt, "end_lineno", None)
     if end_lineno is None or stmt.lineno != end_lineno:
-        return "multiline_assignment", None
+        return "multiline_assignment", None, None
 
     for other in tree.body:
         if other is stmt:
             continue
         other_end = getattr(other, "end_lineno", other.lineno)
         if other.lineno <= stmt.lineno <= other_end:
-            return "ambiguous_assignment", None
+            return "ambiguous_assignment", None, None
 
     try:
         orig_val = ast.literal_eval(stmt.value)
     except (ValueError, SyntaxError, TypeError):
-        return "non_literal_original", None
+        return "non_literal_original", None, None
 
     if type(orig_val) not in (list, tuple, set) or not all(
         type(item) is str for item in orig_val
     ):
-        return "non_literal_original", None
+        return "non_literal_original", None, None
 
-    return "ok", stmt
+    return "ok", stmt, star_stmt
+
+
+def _validate_whole_ast(raw_bytes: bytes) -> tuple[str, ast.Assign | None]:
+    """Two-result wrapper used only for the candidate re-check.
+
+    Does NOT enforce the tokenizer logical-line or semicolon checks.
+    New callers must use ``_validate_whole_ast_with_star`` (plus the
+    logical-line checks in ``_build_and_verify_candidate``).
+    """
+    status, stmt, _ = _validate_whole_ast_with_star(raw_bytes)
+    return status, stmt
 
 
 def _build_and_verify_candidate(
@@ -475,7 +540,7 @@ def _build_and_verify_candidate(
     deadline: float | None = None,
 ) -> tuple[str, bytes | None]:
     phys_lines = _split_physical_lines(raw_bytes)
-    status, stmt = _validate_whole_ast(raw_bytes)
+    status, stmt, star_stmt = _validate_whole_ast_with_star(raw_bytes)
     if status != "ok" or stmt is None:
         return status, None
 
@@ -486,16 +551,58 @@ def _build_and_verify_candidate(
     except (tokenize.TokenError, IndentationError, SyntaxError, UnicodeDecodeError):
         return "syntax_error", None
 
+    logical_lines: list[list[tokenize.TokenInfo]] = []
+    current_line: list[tokenize.TokenInfo] = []
+    for tok in tokens:
+        if tok.type in (tokenize.ENCODING, tokenize.ENDMARKER):
+            continue
+        current_line.append(tok)
+        if tok.type == tokenize.NEWLINE:
+            logical_lines.append(current_line)
+            current_line = []
+    if current_line:
+        logical_lines.append(current_line)
+
+    assign_line_idx: int | None = None
+    star_line_idx: int | None = None
+    for idx, lline in enumerate(logical_lines):
+        for tok in lline:
+            if (
+                assign_line_idx is None
+                and tok.type == tokenize.NAME
+                and tok.string == TARGET_NAME
+                and tok.start == (target_lineno, 0)
+            ):
+                assign_line_idx = idx
+            if (
+                star_stmt is not None
+                and star_line_idx is None
+                and tok.type == tokenize.NAME
+                and tok.string == "from"
+                and tok.start == (star_stmt.lineno, 0)
+            ):
+                star_line_idx = idx
+
+    if assign_line_idx is None:
+        return "ambiguous_assignment", None
+
+    if star_stmt is not None:
+        if star_line_idx is None or star_line_idx >= assign_line_idx:
+            return "unsupported_construct", None
+        star_lline = logical_lines[star_line_idx]
+        if any(tok.type == tokenize.OP and tok.string == ";" for tok in star_lline):
+            return "unsupported_construct", None
+
+    assign_lline = logical_lines[assign_line_idx]
+    if any(tok.type == tokenize.OP and tok.string == ";" for tok in assign_lline):
+        return "ambiguous_assignment", None
+
     line_tokens = [
         tok
         for tok in tokens
         if tok.type not in (tokenize.ENCODING, tokenize.ENDMARKER)
         and tok.start[0] == target_lineno
     ]
-
-    for tok in line_tokens:
-        if tok.type == tokenize.OP and tok.string == ";":
-            return "ambiguous_assignment", None
 
     name_tok: tokenize.TokenInfo | None = None
     eq_idx: int | None = None
