@@ -6,3 +6,7 @@
 # list exactly what the agent used before the role took the host over.
 zabbix_agent_server_active:
   - 192.0.2.10
+# Active-check TLS-PSK (CODE-178): keep persisted here so routine runs never revert
+# active checks to plaintext. Stage server tls_accept=mixed (3) before rolling out
+# zabbix_agent_tls_connect=psk, then lock server tls_accept=psk (2).
+zabbix_agent_tls_connect: psk
