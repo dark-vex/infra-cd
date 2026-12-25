@@ -114,8 +114,8 @@
       - iredapd_plan_status != 'unsupported_construct'
     fail_msg: >-
       iRedAPD settings file {{ iredapd_settings_path }} contains an unsupported
-      Python construct (wildcard import, dynamic namespace, importlib, exec,
-      eval, open reference, or non-target Load reference to
+      Python construct (disallowed wildcard import, dynamic namespace,
+      importlib, exec, eval, open reference, or non-target Load reference to
       ALLOWED_LOGIN_MISMATCH_SENDERS). No file was written and no service was
       restarted.
     quiet: true

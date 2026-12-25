@@ -1,4 +1,10 @@
 ---
+- name: Record malformed settings.py checksum before negative run
+  ansible.builtin.stat:
+    path: "{{ neg_dir.path }}/{{ bad_settings_case.file }}"
+    checksum_algorithm: sha256
+  register: bad_settings_before
+
 - name: Verify malformed settings.py fixture fails with exact task and message
   block:
     - name: Run tasks against malformed settings.py fixture
@@ -11,8 +17,15 @@
       ansible.builtin.fail:
         msg: "SENTINEL"
   rescue:
-    - name: Assert exact task and message for malformed settings.py fixture
+    - name: Record malformed settings.py checksum after refused run
+      ansible.builtin.stat:
+        path: "{{ neg_dir.path }}/{{ bad_settings_case.file }}"
+        checksum_algorithm: sha256
+      register: bad_settings_after
+
+    - name: Assert exact task, message, and untouched file for malformed settings.py fixture
       ansible.builtin.assert:
         that:
           - ansible_failed_task.name == bad_settings_case.task
           - ansible_failed_result.msg == bad_settings_case.msg
+          - bad_settings_after.stat.checksum == bad_settings_before.stat.checksum
