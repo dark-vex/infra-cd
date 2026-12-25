@@ -289,3 +289,7 @@
 - name: Reconcile global Zabbix autoregistration TLS settings (CODE-178)
   ansible.builtin.include_tasks: autoregistration.yml
   when: zabbix_hosts_autoregistration_enable | bool
+
+- name: Reconcile Zabbix NetBird routing-peer HA monitoring (CODE-176)
+  ansible.builtin.include_tasks: router_ha.yml
+  when: (zabbix_hosts_router_ha | default([])) | length > 0
