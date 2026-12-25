@@ -478,6 +478,8 @@
         that:
           - zabbix_agent_tls_key == tls_vector_expect_digest
           - zabbix_agent_tls_identity == tls_vector_expect_identity
+          - zabbix_autoreg_tls_key == tls_vector_autoreg_expect_digest
+          - zabbix_autoreg_tls_identity == tls_vector_autoreg_expect_identity
         quiet: true
       vars:
         zabbix_tls_name: "{{ tls_vector_name }}"
@@ -502,6 +504,9 @@
         - {name: awx hosts duplicate, awx_hosts: "test-a,test-a", refuse: "exact, duplicate-free list"}
         - {name: awx hosts unmatched, awx_hosts: "test-a,no-such-host", refuse: "no-such-host"}
         - {name: bad force rekey value, hosts: [test-a], rekey: "yes", refuse: "zabbix_hosts_tls_force_rekey"}
+        - {name: bad tls accept value, hosts: [test-a], accept: require, refuse: "zabbix_hosts_tls_accept"}
+        - {name: null tls accept value, hosts: [test-a], accept: null, refuse: "zabbix_hosts_tls_accept"}
+        - {name: bool tls accept value, hosts: [test-a], accept: true, refuse: "zabbix_hosts_tls_accept"}
       loop_control:
         loop_var: run
         label: "{{ run.name }}"
@@ -725,6 +730,120 @@
       ansible.builtin.assert:
         that: zabbix_hosts_tls_changed == ['test-a']
         quiet: true
+
+    # --- Active-check tls_accept staging and lockdown (CODE-178) ----------------------
+    - name: Stage test-a tls_accept to mixed (3)
+      ansible.builtin.include_tasks: tls_run.yml
+      vars:
+        run:
+          name: tls_accept mixed
+          hosts: [test-a]
+          generation: 2
+          accept: mixed
+          watch: [test-a]
+
+    - name: Test-a has tls_accept=3 (mixed) and stayed tls_connect=2
+      ansible.builtin.assert:
+        that:
+          - tls_by_host['test-a'].tls_connect == '2'
+          - tls_by_host['test-a'].tls_accept == '3'
+          - zabbix_hosts_tls_changed == ['test-a']
+        quiet: true
+
+    - name: Re-run tls_accept mixed to verify idempotence
+      ansible.builtin.include_tasks: tls_run.yml
+      vars:
+        run:
+          name: tls_accept mixed idempotent
+          hosts: [test-a]
+          generation: 2
+          accept: mixed
+          watch: [test-a]
+
+    - name: Re-running tls_accept mixed made no change
+      ansible.builtin.assert:
+        that: zabbix_hosts_tls_changed | length == 0
+        quiet: true
+
+    - name: Lock down test-a tls_accept to psk (2)
+      ansible.builtin.include_tasks: tls_run.yml
+      vars:
+        run:
+          name: tls_accept psk
+          hosts: [test-a]
+          generation: 2
+          accept: psk
+          watch: [test-a]
+
+    - name: Test-a has tls_accept=2 (psk-only)
+      ansible.builtin.assert:
+        that:
+          - tls_by_host['test-a'].tls_connect == '2'
+          - tls_by_host['test-a'].tls_accept == '2'
+          - zabbix_hosts_tls_changed == ['test-a']
+        quiet: true
+
+    - name: Roll back test-a tls_accept to unencrypted (1) with tls_connect=unencrypted
+      ansible.builtin.include_tasks: tls_run.yml
+      vars:
+        run:
+          name: tls_accept rollback unencrypted
+          hosts: [test-a]
+          connect: unencrypted
+          accept: unencrypted
+          generation: 2
+          watch: [test-a]
+
+    - name: Test-a is back to tls_connect=1 and tls_accept=1
+      ansible.builtin.assert:
+        that:
+          - tls_by_host['test-a'].tls_connect == '1'
+          - tls_by_host['test-a'].tls_accept == '1'
+          - zabbix_hosts_tls_changed == ['test-a']
+        quiet: true
+
+    - name: Set tls_accept=mixed while keeping tls_connect=unencrypted (pushes PSK)
+      ansible.builtin.include_tasks: tls_run.yml
+      vars:
+        run:
+          name: tls_connect unencrypted with tls_accept mixed
+          hosts: [test-a]
+          connect: unencrypted
+          accept: mixed
+          generation: 2
+          watch: [test-a]
+
+    - name: Test-a has tls_connect=1 and tls_accept=3 with generation tag updated
+      ansible.builtin.assert:
+        that:
+          - tls_by_host['test-a'].tls_connect == '1'
+          - tls_by_host['test-a'].tls_accept == '3'
+          - (tls_by_host['test-a'].tags | selectattr('tag', 'equalto', 'tls_psk_generation') | map(attribute='value') | list) == ['2']
+          - zabbix_hosts_tls_changed == ['test-a']
+        quiet: true
+
+    - name: Refuse tls_connect=unencrypted + tls_accept=mixed with a malformed master
+      ansible.builtin.include_tasks: tls_run.yml
+      vars:
+        run:
+          name: tls_accept mixed bad master
+          hosts: [test-a]
+          connect: unencrypted
+          accept: mixed
+          master: "SENTINEL-NOT-A-MASTER"
+          refuse: "64 lowercase hex"
+          watch: [test-a]
+
+    - name: Refuse implicit generation change during tls_accept update without force_rekey
+      ansible.builtin.include_tasks: tls_run.yml
+      vars:
+        run:
+          name: tls_accept implicit generation rotation refused
+          hosts: [test-a]
+          accept: psk
+          generation: 3
+          refuse: "Refusing tls_accept change because it would also change"
+          watch: [test-a]
 
 # --- Declarative service checks (CODE-173) ----------------------------------------------
 - name: Verify declarative service checks on legacy-host
@@ -1384,3 +1503,230 @@
             that:
               - "'priority must be an integer between 0 and 5' in (ansible_failed_result.msg | default(''))"
             quiet: true
+
+# --- Global autoregistration TLS-PSK lockdown (CODE-178) --------------------------------
+- name: Verify global autoregistration TLS-PSK lockdown (CODE-178)
+  hosts: zabbix_server
+  gather_facts: false
+
+  vars_files:
+    - ../../group_vars/all.yml
+    - ../../../zabbix-agent/vars/tls_test_vector.yml
+
+  tasks:
+    - name: Log in to the throwaway Zabbix API for autoregistration verification
+      ansible.builtin.uri:
+        url: http://127.0.0.1:18080/api_jsonrpc.php
+        method: POST
+        body_format: json
+        body: {jsonrpc: "2.0", id: 1, method: user.login, params: {username: Admin, password: zabbix}}
+      delegate_to: localhost
+      register: ar_login
+      no_log: true
+
+    - name: Confirm converge already locked autoregistration to PSK-only (2)
+      ansible.builtin.uri:
+        url: http://127.0.0.1:18080/api_jsonrpc.php
+        method: POST
+        headers:
+          Authorization: "Bearer {{ ar_login.json.result }}"
+        body_format: json
+        body:
+          jsonrpc: "2.0"
+          id: 1
+          method: autoregistration.get
+          params:
+            output: [tls_accept]
+      delegate_to: localhost
+      register: ar_initial
+      no_log: true
+
+    - name: Autoregistration is PSK-only after converge
+      ansible.builtin.assert:
+        that: ar_initial.json.result.tls_accept | string == '2'
+        quiet: true
+
+    - name: Re-run autoregistration with undefined master and missing SOPS file (master-free no-op)
+      ansible.builtin.include_tasks: ../../tasks/autoregistration.yml
+      vars:
+        zabbix_hosts_api_url: http://127.0.0.1:18080/api_jsonrpc.php
+        ansible_user: Admin
+        ansible_httpapi_pass: zabbix
+        ansible_httpapi_validate_certs: false
+        zabbix_hosts_files_dir: "{{ playbook_dir }}/../../files"
+        zabbix_hosts_tls_master_file: "/nonexistent/must-not-be-loaded.sops.yaml"
+        zabbix_hosts_tls_derivation_file: "{{ playbook_dir }}/../../../zabbix-agent/vars/tls_derivation.yml"
+        zabbix_hosts_autoregistration_dry_run_override: false
+
+    - name: Master-free no-op reported no update needed
+      ansible.builtin.assert:
+        that:
+          - not (zabbix_hosts_autoreg_inspect.needs_update | bool)
+        quiet: true
+
+    - name: Roll back autoregistration to unencrypted (1) without a master
+      ansible.builtin.include_tasks: ../../tasks/autoregistration.yml
+      vars:
+        zabbix_hosts_api_url: http://127.0.0.1:18080/api_jsonrpc.php
+        ansible_user: Admin
+        ansible_httpapi_pass: zabbix
+        ansible_httpapi_validate_certs: false
+        zabbix_hosts_files_dir: "{{ playbook_dir }}/../../files"
+        zabbix_hosts_tls_derivation_file: "{{ playbook_dir }}/../../../zabbix-agent/vars/tls_derivation.yml"
+        zabbix_hosts_autoregistration_tls_accept: 1
+        zabbix_agent_tls_psk_master: "SENTINEL-NOT-A-MASTER"
+        zabbix_hosts_autoregistration_dry_run_override: false
+
+    - name: Read autoregistration after rollback
+      ansible.builtin.uri:
+        url: http://127.0.0.1:18080/api_jsonrpc.php
+        method: POST
+        headers:
+          Authorization: "Bearer {{ ar_login.json.result }}"
+        body_format: json
+        body:
+          jsonrpc: "2.0"
+          id: 1
+          method: autoregistration.get
+          params:
+            output: [tls_accept]
+      delegate_to: localhost
+      register: ar_after_rollback
+      no_log: true
+
+    - name: Autoregistration rolled back to 1
+      ansible.builtin.assert:
+        that:
+          - ar_after_rollback.json.result.tls_accept | string == '1'
+          - (zabbix_hosts_autoreg_result.stdout | from_json).changed | bool
+        quiet: true
+
+    - name: Dry-run detects 1 -> 2 update without modifying Zabbix
+      ansible.builtin.include_tasks: ../../tasks/autoregistration.yml
+      vars:
+        zabbix_hosts_api_url: http://127.0.0.1:18080/api_jsonrpc.php
+        ansible_user: Admin
+        ansible_httpapi_pass: zabbix
+        ansible_httpapi_validate_certs: false
+        zabbix_hosts_files_dir: "{{ playbook_dir }}/../../files"
+        zabbix_hosts_tls_derivation_file: "{{ playbook_dir }}/../../../zabbix-agent/vars/tls_derivation.yml"
+        zabbix_agent_tls_psk_master: "{{ tls_vector_master }}"
+        zabbix_hosts_autoregistration_dry_run_override: true
+
+    - name: Read autoregistration after dry-run
+      ansible.builtin.uri:
+        url: http://127.0.0.1:18080/api_jsonrpc.php
+        method: POST
+        headers:
+          Authorization: "Bearer {{ ar_login.json.result }}"
+        body_format: json
+        body:
+          jsonrpc: "2.0"
+          id: 1
+          method: autoregistration.get
+          params:
+            output: [tls_accept]
+      delegate_to: localhost
+      register: ar_after_dry
+      no_log: true
+
+    - name: Dry-run planned change and kept tls_accept=1
+      ansible.builtin.assert:
+        that:
+          - ar_after_dry.json.result.tls_accept | string == '1'
+          - (zabbix_hosts_autoreg_result.stdout | from_json).changed | bool
+          - not ((zabbix_hosts_autoreg_result.stdout | from_json).applied | bool)
+        quiet: true
+
+    - name: Refuse malformed master when transitioning 1 -> 2 without leaking sentinel
+      block:
+        - name: Run autoregistration 1 -> 2 with sentinel master
+          ansible.builtin.include_tasks: ../../tasks/autoregistration.yml
+          vars:
+            zabbix_hosts_api_url: http://127.0.0.1:18080/api_jsonrpc.php
+            ansible_user: Admin
+            ansible_httpapi_pass: zabbix
+            ansible_httpapi_validate_certs: false
+            zabbix_hosts_files_dir: "{{ playbook_dir }}/../../files"
+            zabbix_hosts_tls_derivation_file: "{{ playbook_dir }}/../../../zabbix-agent/vars/tls_derivation.yml"
+            zabbix_agent_tls_psk_master: "SENTINEL-NOT-A-MASTER"
+            zabbix_hosts_autoregistration_dry_run_override: false
+        - name: Not reached when master is malformed
+          ansible.builtin.fail:
+            msg: "malformed master was accepted"
+      rescue:
+        - name: Confirm clean refusal with no sentinel leak
+          ansible.builtin.assert:
+            that:
+              - "'64 lowercase hex' in (ansible_failed_result.msg | default(''))"
+              - "'SENTINEL-NOT-A-MASTER' not in (ansible_failed_result | to_json)"
+            quiet: true
+
+    - name: Apply autoregistration 1 -> 2 with valid test vector master
+      ansible.builtin.include_tasks: ../../tasks/autoregistration.yml
+      vars:
+        zabbix_hosts_api_url: http://127.0.0.1:18080/api_jsonrpc.php
+        ansible_user: Admin
+        ansible_httpapi_pass: zabbix
+        ansible_httpapi_validate_certs: false
+        zabbix_hosts_files_dir: "{{ playbook_dir }}/../../files"
+        zabbix_hosts_tls_derivation_file: "{{ playbook_dir }}/../../../zabbix-agent/vars/tls_derivation.yml"
+        zabbix_agent_tls_psk_master: "{{ tls_vector_master }}"
+        zabbix_hosts_autoregistration_dry_run_override: false
+
+    - name: Read autoregistration after apply
+      ansible.builtin.uri:
+        url: http://127.0.0.1:18080/api_jsonrpc.php
+        method: POST
+        headers:
+          Authorization: "Bearer {{ ar_login.json.result }}"
+        body_format: json
+        body:
+          jsonrpc: "2.0"
+          id: 1
+          method: autoregistration.get
+          params:
+            output: [tls_accept]
+      delegate_to: localhost
+      register: ar_after_apply
+      no_log: true
+
+    - name: Autoregistration is PSK-only after apply
+      ansible.builtin.assert:
+        that:
+          - ar_after_apply.json.result.tls_accept | string == '2'
+          - (zabbix_hosts_autoreg_result.stdout | from_json).applied | bool
+        quiet: true
+
+    - name: Force re-key autoregistration while already on 2
+      ansible.builtin.include_tasks: ../../tasks/autoregistration.yml
+      vars:
+        zabbix_hosts_api_url: http://127.0.0.1:18080/api_jsonrpc.php
+        ansible_user: Admin
+        ansible_httpapi_pass: zabbix
+        ansible_httpapi_validate_certs: false
+        zabbix_hosts_files_dir: "{{ playbook_dir }}/../../files"
+        zabbix_hosts_tls_derivation_file: "{{ playbook_dir }}/../../../zabbix-agent/vars/tls_derivation.yml"
+        zabbix_agent_tls_psk_master: "{{ tls_vector_master }}"
+        zabbix_hosts_autoregistration_force_rekey: true
+        zabbix_hosts_autoregistration_dry_run_override: false
+
+    - name: Force re-key applied successfully
+      ansible.builtin.assert:
+        that:
+          - (zabbix_hosts_autoreg_result.stdout | from_json).changed | bool
+          - (zabbix_hosts_autoreg_result.stdout | from_json).applied | bool
+        quiet: true
+
+    - name: Strict autoregistration input refusals fail closed
+      ansible.builtin.include_tasks: autoreg_refusal.yml
+      loop:
+        - {name: tls_accept 0, desired: 0, expect: "must be integer 1, 2, or 3"}
+        - {name: tls_accept 4, desired: 4, expect: "must be integer 1, 2, or 3"}
+        - {name: tls_accept bool, desired: true, expect: "must be integer 1, 2, or 3"}
+        - {name: tls_accept string, desired: "2", expect: "must be integer 1, 2, or 3"}
+        - {name: force_rekey on 1, desired: 1, rekey: true, expect: "force_rekey cannot be true"}
+        - {name: malformed force_rekey, desired: 2, rekey: "yes", expect: "must be true or false"}
+      loop_control:
+        loop_var: ar_case
+        label: "{{ ar_case.name }}"
