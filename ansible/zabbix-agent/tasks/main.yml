@@ -334,6 +334,33 @@
       [{{ zabbix_agent_tls_mode }}]; nothing was changed.
     quiet: true
 
+- name: Refuse an invalid active-check TLS mode
+  ansible.builtin.assert:
+    that:
+      - zabbix_agent_tls_connect is string
+      - zabbix_agent_tls_connect in ['unencrypted', 'psk']
+      - not (zabbix_agent_tls_mode == 'off' and zabbix_agent_tls_connect == 'psk')
+      - (zabbix_agent_tls_connect_allow_downgrade | default(false) | string | lower) in ['true', 'false']
+    fail_msg: >-
+      zabbix_agent_tls_connect must be unencrypted or psk (and cannot be psk when
+      zabbix_agent_tls_mode is off), and zabbix_agent_tls_connect_allow_downgrade must
+      be true or false; nothing was changed.
+    quiet: true
+
+- name: Refuse implicit downgrade of an existing active TLSConnect=psk configuration
+  ansible.builtin.assert:
+    that:
+      - zabbix_agent_tls_connect_allow_downgrade | default(false) | bool
+    fail_msg: >-
+      Refusing to downgrade existing TLSConnect=psk to unencrypted without explicit
+      zabbix_agent_tls_connect_allow_downgrade=true (stage server tls_accept=mixed first);
+      nothing was changed.
+    quiet: true
+  when:
+    - zabbix_agent_server_active | length > 0
+    - zabbix_agent_tls_connect == 'unencrypted'
+    - "'TLSConnect=psk' in (zabbix_agent_current_conf.content | default('') | b64decode).splitlines()"
+
 - name: Prepare TLS-PSK (secret, derivation, guard)
   ansible.builtin.include_tasks: tls_prepare.yml
   when: zabbix_agent_tls_mode != 'off'

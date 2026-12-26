@@ -671,6 +671,16 @@ class OpsBootstrapTests(unittest.TestCase):
             rid = pvemon_tpl["summary_fields"]["object_roles"]["execute_role"]["id"]
             self.assertEqual(self.state.role_teams[rid], set())
             self.assertEqual(self.state.role_users[rid], set())
+        for suffix in ("check", "apply"):
+            nb_tpl = self.state.find_by_name("job_templates", f"netbird-peer-{suffix}")
+            self.assertIsNotNone(nb_tpl)
+            # Two NetBird peers (BGY and LGU-2): a launch needs an explicit limit.
+            self.assertTrue(nb_tpl["ask_limit_on_launch"])
+            self.assertEqual(nb_tpl["limit"], "__limit_required__")
+            self.assertTrue(nb_tpl["become_enabled"])
+            self.assertEqual(set(nb_tpl["_credentials"]), sogo_expected_creds)
+            rid = nb_tpl["summary_fields"]["object_roles"]["execute_role"]["id"]
+            self.assertIn(ops_team["id"], self.state.role_teams[rid])
         zabbix_proxy_expected_creds = {
             self.state.find_by_name("credentials", name)["id"]
             for name in ("infra-cd-sops-ops", "awx-guest-ssh", "infra-cd-op-connect")

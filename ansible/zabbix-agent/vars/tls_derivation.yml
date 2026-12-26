@@ -20,3 +20,11 @@ zabbix_agent_tls_key: "{{ (zabbix_agent_tls_psk_master ~ ':' ~ zabbix_tls_name) 
 zabbix_agent_tls_identity: >-
   zbx-{{ ((zabbix_agent_tls_psk_master ~ ':id:' ~ zabbix_tls_name ~ ':' ~ (zabbix_agent_tls_generation | string))
   | hash('sha256'))[:16] }}-g{{ zabbix_agent_tls_generation }}
+# Domain-separated global autoregistration PSK derivation (CODE-178). Uses a distinct
+# `:autoregistration:` prefix so it can never collide with any per-host key or identity
+# (Zabbix technical host names never contain `:`).
+zabbix_autoreg_tls_key: >-
+  {{ (zabbix_agent_tls_psk_master ~ ':autoregistration:key:g' ~ (zabbix_agent_tls_generation | string)) | hash('sha256') }}
+zabbix_autoreg_tls_identity: >-
+  zbx-autoreg-{{ ((zabbix_agent_tls_psk_master ~ ':autoregistration:id:g' ~ (zabbix_agent_tls_generation | string))
+  | hash('sha256'))[:16] }}-g{{ zabbix_agent_tls_generation }}

@@ -22,6 +22,19 @@ platforms:
     tmpfs:
       - /run
       - /tmp
+  - name: netbird-peer-ubuntu2404
+    image: geerlingguy/docker-ubuntu2404-ansible:latest
+    pre_build_image: true
+    privileged: true
+    command: /lib/systemd/systemd
+    cgroupns_mode: host
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    tmpfs:
+      - /run
+      - /tmp
 provisioner:
   name: ansible
   playbooks:
@@ -31,6 +44,9 @@ provisioner:
     host_vars:
       netbird-peer-test:
         ansible_python_interpreter: auto_silent
+      netbird-peer-ubuntu2404:
+        ansible_python_interpreter: auto_silent
+        netbird_isolation_enabled: false
 verifier:
   name: ansible
 scenario:

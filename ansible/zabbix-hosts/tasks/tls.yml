@@ -44,7 +44,7 @@
       id: 1
       method: host.get
       params:
-        output: [hostid, host, tls_connect]
+        output: [hostid, host, tls_connect, tls_accept]
         selectTags: [tag, value]
         filter:
           host: "{{ zabbix_hosts_tls_hosts_effective }}"
@@ -54,7 +54,11 @@
   register: zabbix_hosts_tls_records
   changed_when: false
   check_mode: false
-  failed_when: zabbix_hosts_tls_records.json.error is defined
+  failed_when: >-
+    (zabbix_hosts_tls_records.status | default(0) | int) != 200
+    or (zabbix_hosts_tls_records.json is not mapping)
+    or (zabbix_hosts_tls_records.json.error is defined)
+    or (zabbix_hosts_tls_records.json.result is not sequence)
   no_log: true
 
 # A selected host is either in Zabbix already or created by this very run (in check mode

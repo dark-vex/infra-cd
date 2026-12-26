@@ -28,8 +28,12 @@ TLSAccept={{ 'psk' if zabbix_agent_tls_mode == 'psk' else 'unencrypted,psk' }}
    polling side is PSK. The two rendered comment lines above are left as they were on
    purpose: a changed comment would restart every deployed agent on the next run. #}
 {% if zabbix_agent_server_active | length > 0 %}
+{% if zabbix_agent_tls_connect == 'psk' %}
+# Active checks over TLS-PSK (CODE-178; ServerActive above).
+{% else %}
 # Active checks stay as they were (ServerActive above).
-TLSConnect=unencrypted
+{% endif %}
+TLSConnect={{ zabbix_agent_tls_connect }}
 {% endif %}
 TLSPSKIdentity={{ zabbix_agent_tls_identity }}
 TLSPSKFile={{ zabbix_agent_tls_psk_file }}

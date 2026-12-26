@@ -1,0 +1,28 @@
+ansible_host: ENC[AES256_GCM,data:eZ7OBUQNYOFcY/drMFw=,iv:/UggonESrSBEpdfVsJLvbkuI71ef00iWBmH9a2ETeqk=,tag:nAkgr+j0cGgVK3wTL8tSSw==,type:str]
+ansible_user: ENC[AES256_GCM,data:Co85Wl+7Zg==,iv:TZnMIDvhurbtcjIWZwdrbiCPpE2xLYBVM8qGfuw32zo=,tag:SCmOTFL6Qmv5kQiwGQMlaw==,type:str]
+netbird_management_url: ENC[AES256_GCM,data:CAPMNiReFE0vkPZMZsup9gc+YfwH,iv:vugJJvok8ogFmlGVCFq0GX5un8cNBc3/MCq8LRv+cPI=,tag:U+wZUBknkqS6gz+TW/GmBg==,type:str]
+netbird_expected_hostname: ENC[AES256_GCM,data:bto4gdnlznkXVMwglg==,iv:jv3AXBZgBv/8s7AyirIpxBA/sUP+FuDy7Y/Cghl+H4U=,tag:ZPoTOlcedcfvw0oF8xtUng==,type:str]
+sops:
+    age:
+        - enc: |
+            -----BEGIN AGE ENCRYPTED FILE-----
+            YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSBYclJDTXp2VVAwdEZ2Yy9l
+            UDFoMHgrQlZ6anNsSzNOTThNdWVoYUlGVnkwCm9NNWNzNE9mc0pNNll2OUplcnQ5
+            WUZuMGR2OStyRllwWnJudEZOSWRUODQKLS0tIEZzc3dMdS9WS25taCtYWExIeUxB
+            enJkSjVUSDBQWHpCdzliNjd1dnZ1dk0KyheZ3anGqLe7Mf/hJamdLUOOUkRPQiuq
+            4FihcbMjtOOgVpPhu3tKsyH7haAKtH4M4qSA9RAB9WOnfqDFD0toGw==
+            -----END AGE ENCRYPTED FILE-----
+          recipient: age14ke474etv30yfzqdmxrpka8jt3mcu26junmh7za9re585tzaes4sdkx9es
+        - enc: |
+            -----BEGIN AGE ENCRYPTED FILE-----
+            YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSBUSnhqb3RIbkVtNmZTdWtN
+            SmU1MXBVZGxlRHh5VlZFNlNoeXlxbGhNUzIwCktzMlJIeTJzNmxUelMrSUc4SytS
+            NElpdnU4R1BjcHFIN2hMeXFJeHZHUGMKLS0tIE9Oa2Q1clFVUDF0YTZEUkE4VWN1
+            aXZoRWdCNXUrVVhyMnJPSjFHNlZuWEkKfiOhsnMZ0ctzkiX8HzH3r5ZXNgfdRVQP
+            XeJfVV+WkLvbeGOHM2q1ghU5DVAGxv9SXlCXboQ+e9+DQfhlz0hVhQ==
+            -----END AGE ENCRYPTED FILE-----
+          recipient: age1n06yuugkyqaet6g6hz7vjryktvd6e7jan92m5n73x7nvr3frty3ssz9pdy
+    lastmodified: "2026-12-25T20:15:21Z"
+    mac: ENC[AES256_GCM,data:D6hN8N4b8DCO8Q1uQw6isQ3/JC5rufEv6DncqPKJwNC6vA7zYmyeczuUVeaHTl6sOe1Ik7wscni7guNCV3RUZr0TCLm31VuvtQBh2uGzyio5C08qqkIRHnZnilwOkTyaICr0a0SodIUIpFEUVLutnj0Q+HaGJKNGU+608NTx86o=,iv:cAt2pl9b/mSPDGpxgRCS5IZxGQ6qyBEvs3uh7y6nosw=,tag:pr9zh5Q+4L2pQQUHMPOdVQ==,type:str]
+    unencrypted_suffix: _unencrypted
+    version: 3.13.3

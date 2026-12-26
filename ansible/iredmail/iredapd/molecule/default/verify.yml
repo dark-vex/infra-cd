@@ -582,6 +582,123 @@
                     b"# comment\nimport os\nBASE_DIR = os.path.join('/opt', 'iredapd')\nALLOWED_LOGIN_MISMATCH_SENDERS = []\n",
                     b"# comment\nimport os\nBASE_DIR = os.path.join('/opt', 'iredapd')\nALLOWED_LOGIN_MISMATCH_SENDERS = " + repl + b"\n",
                 ),
+                (
+                    "stock_default_settings_star",
+                    (
+                        b"# iRedAPD settings header\n"
+                        b"# Stock layout\n"
+                        b"from libs.default_settings import *\n"
+                        b"\n"
+                        b'ADDRESS = "127.0.0.1"\n'
+                        b'LISTEN_PORT = "7777"\n'
+                        b"\n"
+                        b'ALLOWED_LOGIN_MISMATCH_SENDERS = ["old@example.test"]\n'
+                    ),
+                    (
+                        b"# iRedAPD settings header\n"
+                        b"# Stock layout\n"
+                        b"from libs.default_settings import *\n"
+                        b"\n"
+                        b'ADDRESS = "127.0.0.1"\n'
+                        b'LISTEN_PORT = "7777"\n'
+                        b"\n"
+                        b"ALLOWED_LOGIN_MISMATCH_SENDERS = " + repl + b"\n"
+                    ),
+                ),
+                (
+                    "stock_default_settings_star_crlf",
+                    (
+                        b"# iRedAPD settings header\r\n"
+                        b"# Stock layout\r\n"
+                        b"from libs.default_settings import *\r\n"
+                        b"\r\n"
+                        b'ADDRESS = "127.0.0.1"\r\n'
+                        b'LISTEN_PORT = "7777"\r\n'
+                        b"\r\n"
+                        b'ALLOWED_LOGIN_MISMATCH_SENDERS = ["old@example.test"]\r\n'
+                    ),
+                    (
+                        b"# iRedAPD settings header\r\n"
+                        b"# Stock layout\r\n"
+                        b"from libs.default_settings import *\r\n"
+                        b"\r\n"
+                        b'ADDRESS = "127.0.0.1"\r\n'
+                        b'LISTEN_PORT = "7777"\r\n'
+                        b"\r\n"
+                        b"ALLOWED_LOGIN_MISMATCH_SENDERS = " + repl + b"\r\n"
+                    ),
+                ),
+                (
+                    "stock_default_settings_star_bom",
+                    (
+                        b"\xef\xbb\xbf# iRedAPD settings header\n"
+                        b"# Stock layout\n"
+                        b"from libs.default_settings import *\n"
+                        b"\n"
+                        b'ADDRESS = "127.0.0.1"\n'
+                        b'LISTEN_PORT = "7777"\n'
+                        b"\n"
+                        b'ALLOWED_LOGIN_MISMATCH_SENDERS = ["old@example.test"]\n'
+                    ),
+                    (
+                        b"\xef\xbb\xbf# iRedAPD settings header\n"
+                        b"# Stock layout\n"
+                        b"from libs.default_settings import *\n"
+                        b"\n"
+                        b'ADDRESS = "127.0.0.1"\n'
+                        b'LISTEN_PORT = "7777"\n'
+                        b"\n"
+                        b"ALLOWED_LOGIN_MISMATCH_SENDERS = " + repl + b"\n"
+                    ),
+                ),
+                (
+                    "stock_default_settings_star_bom_crlf",
+                    (
+                        b"\xef\xbb\xbf# iRedAPD settings header\r\n"
+                        b"# Stock layout\r\n"
+                        b"from libs.default_settings import *\r\n"
+                        b"\r\n"
+                        b'ADDRESS = "127.0.0.1"\r\n'
+                        b'LISTEN_PORT = "7777"\r\n'
+                        b"\r\n"
+                        b'ALLOWED_LOGIN_MISMATCH_SENDERS = ["old@example.test"]\r\n'
+                    ),
+                    (
+                        b"\xef\xbb\xbf# iRedAPD settings header\r\n"
+                        b"# Stock layout\r\n"
+                        b"from libs.default_settings import *\r\n"
+                        b"\r\n"
+                        b'ADDRESS = "127.0.0.1"\r\n'
+                        b'LISTEN_PORT = "7777"\r\n'
+                        b"\r\n"
+                        b"ALLOWED_LOGIN_MISMATCH_SENDERS = " + repl + b"\r\n"
+                    ),
+                ),
+                (
+                    "stock_harmless_attrs_keywords_docstring",
+                    (
+                        b'"""Stock settings; ALLOWED_LOGIN_MISMATCH_SENDERS is managed below."""\n'
+                        b"from libs.default_settings import *\n"
+                        b"\n"
+                        b"class _Cfg:\n"
+                        b"    pass\n"
+                        b"cfg = _Cfg()\n"
+                        b"cfg.other = 1\n"
+                        b'OPTS = dict(mode="strict", port=7777)\n'
+                        b'ALLOWED_LOGIN_MISMATCH_SENDERS = ["old@example.test"]\n'
+                    ),
+                    (
+                        b'"""Stock settings; ALLOWED_LOGIN_MISMATCH_SENDERS is managed below."""\n'
+                        b"from libs.default_settings import *\n"
+                        b"\n"
+                        b"class _Cfg:\n"
+                        b"    pass\n"
+                        b"cfg = _Cfg()\n"
+                        b"cfg.other = 1\n"
+                        b'OPTS = dict(mode="strict", port=7777)\n'
+                        b"ALLOWED_LOGIN_MISMATCH_SENDERS = " + repl + b"\n"
+                    ),
+                ),
             ]
             for label, src, expected in positives:
                 status, cand = tool_ns["_build_and_verify_candidate"](src, senders)
@@ -657,6 +774,327 @@
                 (
                     "import_open_alias",
                     b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\nfrom os import open as o\n",
+                    "unsupported_construct",
+                ),
+                (
+                    "star_after_assignment",
+                    b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\nfrom libs.default_settings import *\n",
+                    "unsupported_construct",
+                ),
+                (
+                    "star_same_line_semicolon",
+                    b"from libs.default_settings import *; ALLOWED_LOGIN_MISMATCH_SENDERS = []\n",
+                    "unsupported_construct",
+                ),
+                (
+                    "star_preceded_semicolon",
+                    b"x = 1; from libs.default_settings import *\nALLOWED_LOGIN_MISMATCH_SENDERS = []\n",
+                    "unsupported_construct",
+                ),
+                (
+                    "star_libs_other",
+                    b"from libs.other import *\nALLOWED_LOGIN_MISMATCH_SENDERS = []\n",
+                    "unsupported_construct",
+                ),
+                (
+                    "star_relative",
+                    b"from .default_settings import *\nALLOWED_LOGIN_MISMATCH_SENDERS = []\n",
+                    "unsupported_construct",
+                ),
+                (
+                    "star_relative_libs",
+                    b"from .libs.default_settings import *\nALLOWED_LOGIN_MISMATCH_SENDERS = []\n",
+                    "unsupported_construct",
+                ),
+                (
+                    "star_mixed_syntax",
+                    b"from libs.default_settings import *, x\nALLOWED_LOGIN_MISMATCH_SENDERS = []\n",
+                    "syntax_error",
+                ),
+                (
+                    "star_nearby_forbidden_alias",
+                    b"from libs.default_settings import open as o\nALLOWED_LOGIN_MISMATCH_SENDERS = []\n",
+                    "unsupported_construct",
+                ),
+                (
+                    "star_nearby_target_alias",
+                    b"from libs.default_settings import x as ALLOWED_LOGIN_MISMATCH_SENDERS\nALLOWED_LOGIN_MISMATCH_SENDERS = []\n",
+                    "ambiguous_assignment",
+                ),
+                (
+                    "star_duplicate",
+                    b"from libs.default_settings import *\nfrom libs.default_settings import *\nALLOWED_LOGIN_MISMATCH_SENDERS = []\n",
+                    "unsupported_construct",
+                ),
+                (
+                    "star_nested_if",
+                    b"if True:\n    from libs.default_settings import *\nALLOWED_LOGIN_MISMATCH_SENDERS = []\n",
+                    "unsupported_construct",
+                ),
+                (
+                    "star_nested_try",
+                    b"try:\n    from libs.default_settings import *\nexcept Exception:\n    pass\nALLOWED_LOGIN_MISMATCH_SENDERS = []\n",
+                    "unsupported_construct",
+                ),
+                (
+                    "star_zero_assignments",
+                    b"# header\n# stock\nfrom libs.default_settings import *\n\nADDRESS = '127.0.0.1'\n",
+                    "zero_assignments",
+                ),
+                (
+                    "star_func_param",
+                    b"from libs.default_settings import *\ndef f(ALLOWED_LOGIN_MISMATCH_SENDERS):\n    pass\nALLOWED_LOGIN_MISMATCH_SENDERS = []\n",
+                    "ambiguous_assignment",
+                ),
+                (
+                    "star_for_target",
+                    b"from libs.default_settings import *\nfor ALLOWED_LOGIN_MISMATCH_SENDERS in []:\n    pass\nALLOWED_LOGIN_MISMATCH_SENDERS = []\n",
+                    "ambiguous_assignment",
+                ),
+                (
+                    "attr_store_settings",
+                    b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\nimport settings\nsettings.ALLOWED_LOGIN_MISMATCH_SENDERS = []\n",
+                    "ambiguous_assignment",
+                ),
+                (
+                    "star_attr_store_settings",
+                    (
+                        b"from libs.default_settings import *\n"
+                        b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\n"
+                        b"import settings\n"
+                        b"settings.ALLOWED_LOGIN_MISMATCH_SENDERS = []\n"
+                    ),
+                    "ambiguous_assignment",
+                ),
+                (
+                    "attr_augassign_settings",
+                    b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\nimport settings\nsettings.ALLOWED_LOGIN_MISMATCH_SENDERS += ['other@example.test']\n",
+                    "ambiguous_assignment",
+                ),
+                (
+                    "sys_modules_override",
+                    b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\nimport sys\nsys.modules[__name__].ALLOWED_LOGIN_MISMATCH_SENDERS = ['other@example.test']\n",
+                    "unsupported_construct",
+                ),
+                (
+                    "star_sys_modules_override",
+                    (
+                        b"from libs.default_settings import *\n"
+                        b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\n"
+                        b"import sys\n"
+                        b"sys.modules[__name__].ALLOWED_LOGIN_MISMATCH_SENDERS = ['other@example.test']\n"
+                    ),
+                    "unsupported_construct",
+                ),
+                (
+                    "lambda_globals_update",
+                    b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\n(lambda: 0).__globals__.update(ALLOWED_LOGIN_MISMATCH_SENDERS=['other@example.test'])\n",
+                    "unsupported_construct",
+                ),
+                (
+                    "star_lambda_globals_update",
+                    (
+                        b"from libs.default_settings import *\n"
+                        b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\n"
+                        b"(lambda: 0).__globals__.update(ALLOWED_LOGIN_MISMATCH_SENDERS=['other@example.test'])\n"
+                    ),
+                    "unsupported_construct",
+                ),
+                (
+                    "vars_subscript",
+                    b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\nvars()['ALLOWED_LOGIN_MISMATCH_SENDERS'] = ['other@example.test']\n",
+                    "unsupported_construct",
+                ),
+                (
+                    "star_vars_subscript",
+                    (
+                        b"from libs.default_settings import *\n"
+                        b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\n"
+                        b"vars()['ALLOWED_LOGIN_MISMATCH_SENDERS'] = ['other@example.test']\n"
+                    ),
+                    "unsupported_construct",
+                ),
+                (
+                    "setattr_target",
+                    b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\nimport sys\nsetattr(sys, 'ALLOWED_LOGIN_MISMATCH_SENDERS', ['other@example.test'])\n",
+                    "unsupported_construct",
+                ),
+                (
+                    "star_setattr_target",
+                    (
+                        b"from libs.default_settings import *\n"
+                        b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\n"
+                        b"import sys\n"
+                        b"setattr(sys, 'ALLOWED_LOGIN_MISMATCH_SENDERS', ['other@example.test'])\n"
+                    ),
+                    "unsupported_construct",
+                ),
+                (
+                    "del_attr_target",
+                    b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\ndel m.ALLOWED_LOGIN_MISMATCH_SENDERS\n",
+                    "ambiguous_assignment",
+                ),
+                (
+                    "star_del_attr_target",
+                    b"from libs.default_settings import *\nALLOWED_LOGIN_MISMATCH_SENDERS = []\ndel m.ALLOWED_LOGIN_MISMATCH_SENDERS\n",
+                    "ambiguous_assignment",
+                ),
+                (
+                    "keyword_target_dict",
+                    b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\nd = {}\nd.update(ALLOWED_LOGIN_MISMATCH_SENDERS=['other@example.test'])\n",
+                    "unsupported_construct",
+                ),
+                (
+                    "constant_target_str",
+                    b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\nd = {}\nd['ALLOWED_LOGIN_MISMATCH_SENDERS'] = ['other@example.test']\n",
+                    "unsupported_construct",
+                ),
+                (
+                    "attr_load_target",
+                    b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\nimport settings\nsettings.ALLOWED_LOGIN_MISMATCH_SENDERS.append('other@example.test')\n",
+                    "unsupported_construct",
+                ),
+                (
+                    "delattr_load",
+                    b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\ndelattr(m, 'other')\n",
+                    "unsupported_construct",
+                ),
+                (
+                    "sys_modules_attr",
+                    b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\nimport sys\nx = sys.modules\n",
+                    "unsupported_construct",
+                ),
+                (
+                    "dunder_globals_attr",
+                    b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\nx = (lambda: 0).__globals__\n",
+                    "unsupported_construct",
+                ),
+                (
+                    "star_semi_continued",
+                    b"from libs.default_settings import *; \\\nALLOWED_LOGIN_MISMATCH_SENDERS = []\n",
+                    "unsupported_construct",
+                ),
+                (
+                    "star_trailing_semi",
+                    b"from libs.default_settings import *;\nALLOWED_LOGIN_MISMATCH_SENDERS = []\n",
+                    "unsupported_construct",
+                ),
+                (
+                    "star_backslash_semi_own_line",
+                    b"from libs.default_settings import * \\\n;\nALLOWED_LOGIN_MISMATCH_SENDERS = []\n",
+                    "unsupported_construct",
+                ),
+                (
+                    "assign_prev_semi_continued",
+                    b"x = 1; \\\nALLOWED_LOGIN_MISMATCH_SENDERS = []\n",
+                    "ambiguous_assignment",
+                ),
+                (
+                    "assign_next_semi_continued",
+                    b"ALLOWED_LOGIN_MISMATCH_SENDERS = [] \\\n; x = 1\n",
+                    "ambiguous_assignment",
+                ),
+                (
+                    "import_as_open",
+                    b"import os as open\nALLOWED_LOGIN_MISMATCH_SENDERS = []\n",
+                    "unsupported_construct",
+                ),
+                (
+                    "from_import_as_eval",
+                    b"from x import y as eval\nALLOWED_LOGIN_MISMATCH_SENDERS = []\n",
+                    "unsupported_construct",
+                ),
+                (
+                    "import_as_modules",
+                    b"import os as modules\nALLOWED_LOGIN_MISMATCH_SENDERS = []\n",
+                    "unsupported_construct",
+                ),
+                (
+                    "self_import_alias_plain",
+                    (
+                        b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\n"
+                        b"from settings import ALLOWED_LOGIN_MISMATCH_SENDERS as extra\n"
+                        b"extra.append('other@example.test')\n"
+                    ),
+                    "ambiguous_assignment",
+                ),
+                (
+                    "self_import_alias_star",
+                    (
+                        b"from libs.default_settings import *\n"
+                        b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\n"
+                        b"from settings import ALLOWED_LOGIN_MISMATCH_SENDERS as extra\n"
+                        b"extra.append('other@example.test')\n"
+                    ),
+                    "ambiguous_assignment",
+                ),
+                (
+                    "self_import_plain",
+                    (
+                        b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\n"
+                        b"from settings import ALLOWED_LOGIN_MISMATCH_SENDERS\n"
+                    ),
+                    "ambiguous_assignment",
+                ),
+                (
+                    "self_import_star",
+                    (
+                        b"from libs.default_settings import *\n"
+                        b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\n"
+                        b"from settings import ALLOWED_LOGIN_MISMATCH_SENDERS\n"
+                    ),
+                    "ambiguous_assignment",
+                ),
+                (
+                    "default_settings_import_alias_plain",
+                    (
+                        b"from libs.default_settings import ALLOWED_LOGIN_MISMATCH_SENDERS as d\n"
+                        b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\n"
+                    ),
+                    "ambiguous_assignment",
+                ),
+                (
+                    "default_settings_import_alias_star",
+                    (
+                        b"from libs.default_settings import *\n"
+                        b"from libs.default_settings import ALLOWED_LOGIN_MISMATCH_SENDERS as d\n"
+                        b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\n"
+                    ),
+                    "ambiguous_assignment",
+                ),
+                (
+                    "import_dotted_target_alias",
+                    (
+                        b"import pkg.ALLOWED_LOGIN_MISMATCH_SENDERS as extra\n"
+                        b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\n"
+                    ),
+                    "ambiguous_assignment",
+                ),
+                (
+                    "star_nested_def",
+                    (
+                        b"def f():\n"
+                        b"    from libs.default_settings import *\n"
+                        b"ALLOWED_LOGIN_MISMATCH_SENDERS = []\n"
+                    ),
+                    "unsupported_construct",
+                ),
+                (
+                    "star_semi_continued_indented",
+                    (
+                        b"from libs.default_settings import *; \\\n"
+                        b" ALLOWED_LOGIN_MISMATCH_SENDERS = []\n"
+                    ),
+                    "ambiguous_assignment",
+                ),
+                (
+                    "star_preceded_semicolon_no_assign",
+                    b"x = 1; from libs.default_settings import *\n",
+                    "unsupported_construct",
+                ),
+                (
+                    "star_formfeed",
+                    b"\x0cfrom libs.default_settings import *\nALLOWED_LOGIN_MISMATCH_SENDERS = []\n",
                     "unsupported_construct",
                 ),
             ]
@@ -1877,6 +2315,196 @@
               content: |
                 ALLOWED_LOGIN_MISMATCH_SENDERS = []
                 from os import open as o
+            - file: star_after_assign.py
+              content: |
+                # header
+                ALLOWED_LOGIN_MISMATCH_SENDERS = ["user@example.test"]
+                from libs.default_settings import *
+            - file: star_libs_other.py
+              content: |
+                from libs.other import *
+                ALLOWED_LOGIN_MISMATCH_SENDERS = ["user@example.test"]
+            - file: star_relative.py
+              content: |
+                from .default_settings import *
+                ALLOWED_LOGIN_MISMATCH_SENDERS = ["user@example.test"]
+            - file: star_mixed_syntax.py
+              content: |
+                from libs.default_settings import *, x
+                ALLOWED_LOGIN_MISMATCH_SENDERS = ["user@example.test"]
+            - file: star_nearby_forbidden_alias.py
+              content: |
+                from libs.default_settings import open as o
+                ALLOWED_LOGIN_MISMATCH_SENDERS = ["user@example.test"]
+            - file: star_nearby_target_alias.py
+              content: |
+                from libs.default_settings import x as ALLOWED_LOGIN_MISMATCH_SENDERS
+                ALLOWED_LOGIN_MISMATCH_SENDERS = ["user@example.test"]
+            - file: star_duplicate.py
+              content: |
+                from libs.default_settings import *
+                from libs.default_settings import *
+                ALLOWED_LOGIN_MISMATCH_SENDERS = ["user@example.test"]
+            - file: star_nested_if.py
+              content: |
+                if True:
+                    from libs.default_settings import *
+                ALLOWED_LOGIN_MISMATCH_SENDERS = ["user@example.test"]
+            - file: star_nested_try.py
+              content: |
+                try:
+                    from libs.default_settings import *
+                except Exception:
+                    pass
+                ALLOWED_LOGIN_MISMATCH_SENDERS = ["user@example.test"]
+            - file: star_zero_assign.py
+              content: |
+                # iRedAPD settings header
+                # Stock layout
+                from libs.default_settings import *
+
+                ADDRESS = "127.0.0.1"
+                LISTEN_PORT = "7777"
+            - file: star_func_param.py
+              content: |
+                from libs.default_settings import *
+                def f(ALLOWED_LOGIN_MISMATCH_SENDERS):
+                    pass
+                ALLOWED_LOGIN_MISMATCH_SENDERS = ["user@example.test"]
+            - file: star_for_target.py
+              content: |
+                from libs.default_settings import *
+                for ALLOWED_LOGIN_MISMATCH_SENDERS in []:
+                    pass
+                ALLOWED_LOGIN_MISMATCH_SENDERS = ["user@example.test"]
+            - file: attr_store_plain.py
+              content: |
+                ALLOWED_LOGIN_MISMATCH_SENDERS = ["user@example.test"]
+                import settings
+                settings.ALLOWED_LOGIN_MISMATCH_SENDERS = []
+            - file: attr_store_star.py
+              content: |
+                from libs.default_settings import *
+                ALLOWED_LOGIN_MISMATCH_SENDERS = ["user@example.test"]
+                import settings
+                settings.ALLOWED_LOGIN_MISMATCH_SENDERS = []
+            - file: sys_modules_plain.py
+              content: |
+                ALLOWED_LOGIN_MISMATCH_SENDERS = ["user@example.test"]
+                import sys
+                sys.modules[__name__].ALLOWED_LOGIN_MISMATCH_SENDERS = ["other@example.test"]
+            - file: sys_modules_star.py
+              content: |
+                from libs.default_settings import *
+                ALLOWED_LOGIN_MISMATCH_SENDERS = ["user@example.test"]
+                import sys
+                sys.modules[__name__].ALLOWED_LOGIN_MISMATCH_SENDERS = ["other@example.test"]
+            - file: lambda_globals_plain.py
+              content: |
+                ALLOWED_LOGIN_MISMATCH_SENDERS = ["user@example.test"]
+                (lambda: 0).__globals__.update(ALLOWED_LOGIN_MISMATCH_SENDERS=["other@example.test"])
+            - file: lambda_globals_star.py
+              content: |
+                from libs.default_settings import *
+                ALLOWED_LOGIN_MISMATCH_SENDERS = ["user@example.test"]
+                (lambda: 0).__globals__.update(ALLOWED_LOGIN_MISMATCH_SENDERS=["other@example.test"])
+            - file: vars_sub_plain.py
+              content: |
+                ALLOWED_LOGIN_MISMATCH_SENDERS = ["user@example.test"]
+                vars()["ALLOWED_LOGIN_MISMATCH_SENDERS"] = ["other@example.test"]
+            - file: vars_sub_star.py
+              content: |
+                from libs.default_settings import *
+                ALLOWED_LOGIN_MISMATCH_SENDERS = ["user@example.test"]
+                vars()["ALLOWED_LOGIN_MISMATCH_SENDERS"] = ["other@example.test"]
+            - file: setattr_plain.py
+              content: |
+                ALLOWED_LOGIN_MISMATCH_SENDERS = ["user@example.test"]
+                import sys
+                setattr(sys, "ALLOWED_LOGIN_MISMATCH_SENDERS", ["other@example.test"])
+            - file: setattr_star.py
+              content: |
+                from libs.default_settings import *
+                ALLOWED_LOGIN_MISMATCH_SENDERS = ["user@example.test"]
+                import sys
+                setattr(sys, "ALLOWED_LOGIN_MISMATCH_SENDERS", ["other@example.test"])
+            - file: del_attr_plain.py
+              content: |
+                ALLOWED_LOGIN_MISMATCH_SENDERS = ["user@example.test"]
+                del m.ALLOWED_LOGIN_MISMATCH_SENDERS
+            - file: del_attr_star.py
+              content: |
+                from libs.default_settings import *
+                ALLOWED_LOGIN_MISMATCH_SENDERS = ["user@example.test"]
+                del m.ALLOWED_LOGIN_MISMATCH_SENDERS
+            - file: keyword_target.py
+              content: |
+                ALLOWED_LOGIN_MISMATCH_SENDERS = ["user@example.test"]
+                d = {}
+                d.update(ALLOWED_LOGIN_MISMATCH_SENDERS=["other@example.test"])
+            - file: constant_target.py
+              content: |
+                ALLOWED_LOGIN_MISMATCH_SENDERS = ["user@example.test"]
+                d = {}
+                d["ALLOWED_LOGIN_MISMATCH_SENDERS"] = ["other@example.test"]
+            - file: attr_load_target.py
+              content: |
+                ALLOWED_LOGIN_MISMATCH_SENDERS = ["user@example.test"]
+                import settings
+                settings.ALLOWED_LOGIN_MISMATCH_SENDERS.append("other@example.test")
+            - file: delattr_call.py
+              content: |
+                ALLOWED_LOGIN_MISMATCH_SENDERS = ["user@example.test"]
+                delattr(m, "other")
+            - file: star_semi_continued.py
+              content: |
+                from libs.default_settings import *; \
+                ALLOWED_LOGIN_MISMATCH_SENDERS = ["user@example.test"]
+            - file: star_trailing_semi.py
+              content: |
+                from libs.default_settings import *;
+                ALLOWED_LOGIN_MISMATCH_SENDERS = ["user@example.test"]
+            - file: assign_prev_semi_continued.py
+              content: |
+                x = 1; \
+                ALLOWED_LOGIN_MISMATCH_SENDERS = ["user@example.test"]
+            - file: import_as_open.py
+              content: |
+                import os as open
+                ALLOWED_LOGIN_MISMATCH_SENDERS = ["user@example.test"]
+            - file: from_import_as_eval.py
+              content: |
+                from x import y as eval
+                ALLOWED_LOGIN_MISMATCH_SENDERS = ["user@example.test"]
+            - file: self_import_alias_plain.py
+              content: |
+                ALLOWED_LOGIN_MISMATCH_SENDERS = ["user@example.test"]
+                from settings import ALLOWED_LOGIN_MISMATCH_SENDERS as extra
+                extra.append("other@example.test")
+            - file: self_import_alias_star.py
+              content: |
+                from libs.default_settings import *
+                ALLOWED_LOGIN_MISMATCH_SENDERS = ["user@example.test"]
+                from settings import ALLOWED_LOGIN_MISMATCH_SENDERS as extra
+                extra.append("other@example.test")
+            - file: self_import_plain.py
+              content: |
+                ALLOWED_LOGIN_MISMATCH_SENDERS = ["user@example.test"]
+                from settings import ALLOWED_LOGIN_MISMATCH_SENDERS
+            - file: self_import_star.py
+              content: |
+                from libs.default_settings import *
+                ALLOWED_LOGIN_MISMATCH_SENDERS = ["user@example.test"]
+                from settings import ALLOWED_LOGIN_MISMATCH_SENDERS
+            - file: default_import_alias_plain.py
+              content: |
+                from libs.default_settings import ALLOWED_LOGIN_MISMATCH_SENDERS as d
+                ALLOWED_LOGIN_MISMATCH_SENDERS = ["user@example.test"]
+            - file: default_import_alias_star.py
+              content: |
+                from libs.default_settings import *
+                from libs.default_settings import ALLOWED_LOGIN_MISMATCH_SENDERS as d
+                ALLOWED_LOGIN_MISMATCH_SENDERS = ["user@example.test"]
 
         - name: Verify each malformed settings.py fails with exact task and message
           ansible.builtin.include_tasks: tasks/verify_bad_settings_case.yml
@@ -1902,7 +2530,7 @@
               msg: >-
                 {{ 'iRedAPD settings file ' ~ neg_dir.path
                    ~ '/wildcard_import.py contains an unsupported Python'
-                   ~ ' construct (wildcard import, dynamic namespace,'
+                   ~ ' construct (disallowed wildcard import, dynamic namespace,'
                    ~ ' importlib, exec, eval, open reference, or non-target'
                    ~ ' Load reference to ALLOWED_LOGIN_MISMATCH_SENDERS). No'
                    ~ ' file was written and no service was restarted.' }}
@@ -1911,7 +2539,7 @@
               msg: >-
                 {{ 'iRedAPD settings file ' ~ neg_dir.path
                    ~ '/exec_call.py contains an unsupported Python construct'
-                   ~ ' (wildcard import, dynamic namespace, importlib, exec,'
+                   ~ ' (disallowed wildcard import, dynamic namespace, importlib, exec,'
                    ~ ' eval, open reference, or non-target Load reference to'
                    ~ ' ALLOWED_LOGIN_MISMATCH_SENDERS). No file was written'
                    ~ ' and no service was restarted.' }}
@@ -1920,7 +2548,7 @@
               msg: >-
                 {{ 'iRedAPD settings file ' ~ neg_dir.path
                    ~ '/globals_call.py contains an unsupported Python construct'
-                   ~ ' (wildcard import, dynamic namespace, importlib, exec,'
+                   ~ ' (disallowed wildcard import, dynamic namespace, importlib, exec,'
                    ~ ' eval, open reference, or non-target Load reference to'
                    ~ ' ALLOWED_LOGIN_MISMATCH_SENDERS). No file was written'
                    ~ ' and no service was restarted.' }}
@@ -1929,7 +2557,7 @@
               msg: >-
                 {{ 'iRedAPD settings file ' ~ neg_dir.path
                    ~ '/alias_clear.py contains an unsupported Python construct'
-                   ~ ' (wildcard import, dynamic namespace, importlib, exec,'
+                   ~ ' (disallowed wildcard import, dynamic namespace, importlib, exec,'
                    ~ ' eval, open reference, or non-target Load reference to'
                    ~ ' ALLOWED_LOGIN_MISMATCH_SENDERS). No file was written'
                    ~ ' and no service was restarted.' }}
@@ -1938,7 +2566,7 @@
               msg: >-
                 {{ 'iRedAPD settings file ' ~ neg_dir.path
                    ~ '/list_clear.py contains an unsupported Python construct'
-                   ~ ' (wildcard import, dynamic namespace, importlib, exec,'
+                   ~ ' (disallowed wildcard import, dynamic namespace, importlib, exec,'
                    ~ ' eval, open reference, or non-target Load reference to'
                    ~ ' ALLOWED_LOGIN_MISMATCH_SENDERS). No file was written'
                    ~ ' and no service was restarted.' }}
@@ -1947,7 +2575,7 @@
               msg: >-
                 {{ 'iRedAPD settings file ' ~ neg_dir.path
                    ~ '/mutate_append.py contains an unsupported Python'
-                   ~ ' construct (wildcard import, dynamic namespace,'
+                   ~ ' construct (disallowed wildcard import, dynamic namespace,'
                    ~ ' importlib, exec, eval, open reference, or non-target'
                    ~ ' Load reference to ALLOWED_LOGIN_MISMATCH_SENDERS). No'
                    ~ ' file was written and no service was restarted.' }}
@@ -2050,7 +2678,7 @@
               msg: >-
                 {{ 'iRedAPD settings file ' ~ neg_dir.path
                    ~ '/builtins_exec.py contains an unsupported Python'
-                   ~ ' construct (wildcard import, dynamic namespace,'
+                   ~ ' construct (disallowed wildcard import, dynamic namespace,'
                    ~ ' importlib, exec, eval, open reference, or non-target'
                    ~ ' Load reference to ALLOWED_LOGIN_MISMATCH_SENDERS). No'
                    ~ ' file was written and no service was restarted.' }}
@@ -2059,7 +2687,7 @@
               msg: >-
                 {{ 'iRedAPD settings file ' ~ neg_dir.path
                    ~ '/builtins_from_globals.py contains an unsupported Python'
-                   ~ ' construct (wildcard import, dynamic namespace,'
+                   ~ ' construct (disallowed wildcard import, dynamic namespace,'
                    ~ ' importlib, exec, eval, open reference, or non-target'
                    ~ ' Load reference to ALLOWED_LOGIN_MISMATCH_SENDERS). No'
                    ~ ' file was written and no service was restarted.' }}
@@ -2068,7 +2696,7 @@
               msg: >-
                 {{ 'iRedAPD settings file ' ~ neg_dir.path
                    ~ '/dunder_builtins.py contains an unsupported Python'
-                   ~ ' construct (wildcard import, dynamic namespace,'
+                   ~ ' construct (disallowed wildcard import, dynamic namespace,'
                    ~ ' importlib, exec, eval, open reference, or non-target'
                    ~ ' Load reference to ALLOWED_LOGIN_MISMATCH_SENDERS). No'
                    ~ ' file was written and no service was restarted.' }}
@@ -2077,7 +2705,7 @@
               msg: >-
                 {{ 'iRedAPD settings file ' ~ neg_dir.path
                    ~ '/attr_dict.py contains an unsupported Python'
-                   ~ ' construct (wildcard import, dynamic namespace,'
+                   ~ ' construct (disallowed wildcard import, dynamic namespace,'
                    ~ ' importlib, exec, eval, open reference, or non-target'
                    ~ ' Load reference to ALLOWED_LOGIN_MISMATCH_SENDERS). No'
                    ~ ' file was written and no service was restarted.' }}
@@ -2086,12 +2714,677 @@
               msg: >-
                 {{ 'iRedAPD settings file ' ~ neg_dir.path
                    ~ '/import_open_alias.py contains an unsupported Python'
-                   ~ ' construct (wildcard import, dynamic namespace,'
+                   ~ ' construct (disallowed wildcard import, dynamic namespace,'
                    ~ ' importlib, exec, eval, open reference, or non-target'
                    ~ ' Load reference to ALLOWED_LOGIN_MISMATCH_SENDERS). No'
                    ~ ' file was written and no service was restarted.' }}
+            - file: star_after_assign.py
+              task: "Assert iRedAPD settings file stays within the supported static subset"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/star_after_assign.py contains an unsupported Python'
+                   ~ ' construct (disallowed wildcard import, dynamic namespace,'
+                   ~ ' importlib, exec, eval, open reference, or non-target'
+                   ~ ' Load reference to ALLOWED_LOGIN_MISMATCH_SENDERS). No'
+                   ~ ' file was written and no service was restarted.' }}
+            - file: star_libs_other.py
+              task: "Assert iRedAPD settings file stays within the supported static subset"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/star_libs_other.py contains an unsupported Python'
+                   ~ ' construct (disallowed wildcard import, dynamic namespace,'
+                   ~ ' importlib, exec, eval, open reference, or non-target'
+                   ~ ' Load reference to ALLOWED_LOGIN_MISMATCH_SENDERS). No'
+                   ~ ' file was written and no service was restarted.' }}
+            - file: star_relative.py
+              task: "Assert iRedAPD settings file stays within the supported static subset"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/star_relative.py contains an unsupported Python'
+                   ~ ' construct (disallowed wildcard import, dynamic namespace,'
+                   ~ ' importlib, exec, eval, open reference, or non-target'
+                   ~ ' Load reference to ALLOWED_LOGIN_MISMATCH_SENDERS). No'
+                   ~ ' file was written and no service was restarted.' }}
+            - file: star_mixed_syntax.py
+              task: "Assert iRedAPD settings file has valid Python syntax"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/star_mixed_syntax.py failed full-file Python AST'
+                   ~ ' parsing. No file was written and no service was'
+                   ~ ' restarted.' }}
+            - file: star_nearby_forbidden_alias.py
+              task: "Assert iRedAPD settings file stays within the supported static subset"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/star_nearby_forbidden_alias.py contains an unsupported'
+                   ~ ' Python construct (disallowed wildcard import, dynamic'
+                   ~ ' namespace, importlib, exec, eval, open reference, or'
+                   ~ ' non-target Load reference to'
+                   ~ ' ALLOWED_LOGIN_MISMATCH_SENDERS). No file was written'
+                   ~ ' and no service was restarted.' }}
+            - file: star_nearby_target_alias.py
+              task: "Assert ALLOWED_LOGIN_MISMATCH_SENDERS assignment is unambiguous"
+              msg: >-
+                {{ 'ALLOWED_LOGIN_MISMATCH_SENDERS in ' ~ neg_dir.path
+                   ~ '/star_nearby_target_alias.py has an ambiguous, indented,'
+                   ~ ' compound, nested, imported, mutated, or semicolon-shared'
+                   ~ ' binding. Review the file manually before running this'
+                   ~ ' playbook.' }}
+            - file: star_duplicate.py
+              task: "Assert iRedAPD settings file stays within the supported static subset"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/star_duplicate.py contains an unsupported Python'
+                   ~ ' construct (disallowed wildcard import, dynamic namespace,'
+                   ~ ' importlib, exec, eval, open reference, or non-target'
+                   ~ ' Load reference to ALLOWED_LOGIN_MISMATCH_SENDERS). No'
+                   ~ ' file was written and no service was restarted.' }}
+            - file: star_nested_if.py
+              task: "Assert iRedAPD settings file stays within the supported static subset"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/star_nested_if.py contains an unsupported Python'
+                   ~ ' construct (disallowed wildcard import, dynamic namespace,'
+                   ~ ' importlib, exec, eval, open reference, or non-target'
+                   ~ ' Load reference to ALLOWED_LOGIN_MISMATCH_SENDERS). No'
+                   ~ ' file was written and no service was restarted.' }}
+            - file: star_nested_try.py
+              task: "Assert iRedAPD settings file stays within the supported static subset"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/star_nested_try.py contains an unsupported Python'
+                   ~ ' construct (disallowed wildcard import, dynamic namespace,'
+                   ~ ' importlib, exec, eval, open reference, or non-target'
+                   ~ ' Load reference to ALLOWED_LOGIN_MISMATCH_SENDERS). No'
+                   ~ ' file was written and no service was restarted.' }}
+            - file: star_zero_assign.py
+              task: "Assert iRedAPD settings file has an active ALLOWED_LOGIN_MISMATCH_SENDERS assignment"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/star_zero_assign.py has no active'
+                   ~ ' ALLOWED_LOGIN_MISMATCH_SENDERS assignment (comments and'
+                   ~ ' string literals are ignored).' }}
+            - file: star_func_param.py
+              task: "Assert ALLOWED_LOGIN_MISMATCH_SENDERS assignment is unambiguous"
+              msg: >-
+                {{ 'ALLOWED_LOGIN_MISMATCH_SENDERS in ' ~ neg_dir.path
+                   ~ '/star_func_param.py has an ambiguous, indented,'
+                   ~ ' compound, nested, imported, mutated, or semicolon-shared'
+                   ~ ' binding. Review the file manually before running this'
+                   ~ ' playbook.' }}
+            - file: star_for_target.py
+              task: "Assert ALLOWED_LOGIN_MISMATCH_SENDERS assignment is unambiguous"
+              msg: >-
+                {{ 'ALLOWED_LOGIN_MISMATCH_SENDERS in ' ~ neg_dir.path
+                   ~ '/star_for_target.py has an ambiguous, indented,'
+                   ~ ' compound, nested, imported, mutated, or semicolon-shared'
+                   ~ ' binding. Review the file manually before running this'
+                   ~ ' playbook.' }}
+            - file: attr_store_plain.py
+              task: "Assert ALLOWED_LOGIN_MISMATCH_SENDERS assignment is unambiguous"
+              msg: >-
+                {{ 'ALLOWED_LOGIN_MISMATCH_SENDERS in ' ~ neg_dir.path
+                   ~ '/attr_store_plain.py has an ambiguous, indented,'
+                   ~ ' compound, nested, imported, mutated, or semicolon-shared'
+                   ~ ' binding. Review the file manually before running this'
+                   ~ ' playbook.' }}
+            - file: attr_store_star.py
+              task: "Assert ALLOWED_LOGIN_MISMATCH_SENDERS assignment is unambiguous"
+              msg: >-
+                {{ 'ALLOWED_LOGIN_MISMATCH_SENDERS in ' ~ neg_dir.path
+                   ~ '/attr_store_star.py has an ambiguous, indented,'
+                   ~ ' compound, nested, imported, mutated, or semicolon-shared'
+                   ~ ' binding. Review the file manually before running this'
+                   ~ ' playbook.' }}
+            - file: sys_modules_plain.py
+              task: "Assert iRedAPD settings file stays within the supported static subset"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/sys_modules_plain.py contains an unsupported Python'
+                   ~ ' construct (disallowed wildcard import, dynamic namespace,'
+                   ~ ' importlib, exec, eval, open reference, or non-target'
+                   ~ ' Load reference to ALLOWED_LOGIN_MISMATCH_SENDERS). No'
+                   ~ ' file was written and no service was restarted.' }}
+            - file: sys_modules_star.py
+              task: "Assert iRedAPD settings file stays within the supported static subset"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/sys_modules_star.py contains an unsupported Python'
+                   ~ ' construct (disallowed wildcard import, dynamic namespace,'
+                   ~ ' importlib, exec, eval, open reference, or non-target'
+                   ~ ' Load reference to ALLOWED_LOGIN_MISMATCH_SENDERS). No'
+                   ~ ' file was written and no service was restarted.' }}
+            - file: lambda_globals_plain.py
+              task: "Assert iRedAPD settings file stays within the supported static subset"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/lambda_globals_plain.py contains an unsupported Python'
+                   ~ ' construct (disallowed wildcard import, dynamic namespace,'
+                   ~ ' importlib, exec, eval, open reference, or non-target'
+                   ~ ' Load reference to ALLOWED_LOGIN_MISMATCH_SENDERS). No'
+                   ~ ' file was written and no service was restarted.' }}
+            - file: lambda_globals_star.py
+              task: "Assert iRedAPD settings file stays within the supported static subset"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/lambda_globals_star.py contains an unsupported Python'
+                   ~ ' construct (disallowed wildcard import, dynamic namespace,'
+                   ~ ' importlib, exec, eval, open reference, or non-target'
+                   ~ ' Load reference to ALLOWED_LOGIN_MISMATCH_SENDERS). No'
+                   ~ ' file was written and no service was restarted.' }}
+            - file: vars_sub_plain.py
+              task: "Assert iRedAPD settings file stays within the supported static subset"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/vars_sub_plain.py contains an unsupported Python'
+                   ~ ' construct (disallowed wildcard import, dynamic namespace,'
+                   ~ ' importlib, exec, eval, open reference, or non-target'
+                   ~ ' Load reference to ALLOWED_LOGIN_MISMATCH_SENDERS). No'
+                   ~ ' file was written and no service was restarted.' }}
+            - file: vars_sub_star.py
+              task: "Assert iRedAPD settings file stays within the supported static subset"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/vars_sub_star.py contains an unsupported Python'
+                   ~ ' construct (disallowed wildcard import, dynamic namespace,'
+                   ~ ' importlib, exec, eval, open reference, or non-target'
+                   ~ ' Load reference to ALLOWED_LOGIN_MISMATCH_SENDERS). No'
+                   ~ ' file was written and no service was restarted.' }}
+            - file: setattr_plain.py
+              task: "Assert iRedAPD settings file stays within the supported static subset"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/setattr_plain.py contains an unsupported Python'
+                   ~ ' construct (disallowed wildcard import, dynamic namespace,'
+                   ~ ' importlib, exec, eval, open reference, or non-target'
+                   ~ ' Load reference to ALLOWED_LOGIN_MISMATCH_SENDERS). No'
+                   ~ ' file was written and no service was restarted.' }}
+            - file: setattr_star.py
+              task: "Assert iRedAPD settings file stays within the supported static subset"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/setattr_star.py contains an unsupported Python'
+                   ~ ' construct (disallowed wildcard import, dynamic namespace,'
+                   ~ ' importlib, exec, eval, open reference, or non-target'
+                   ~ ' Load reference to ALLOWED_LOGIN_MISMATCH_SENDERS). No'
+                   ~ ' file was written and no service was restarted.' }}
+            - file: del_attr_plain.py
+              task: "Assert ALLOWED_LOGIN_MISMATCH_SENDERS assignment is unambiguous"
+              msg: >-
+                {{ 'ALLOWED_LOGIN_MISMATCH_SENDERS in ' ~ neg_dir.path
+                   ~ '/del_attr_plain.py has an ambiguous, indented,'
+                   ~ ' compound, nested, imported, mutated, or semicolon-shared'
+                   ~ ' binding. Review the file manually before running this'
+                   ~ ' playbook.' }}
+            - file: del_attr_star.py
+              task: "Assert ALLOWED_LOGIN_MISMATCH_SENDERS assignment is unambiguous"
+              msg: >-
+                {{ 'ALLOWED_LOGIN_MISMATCH_SENDERS in ' ~ neg_dir.path
+                   ~ '/del_attr_star.py has an ambiguous, indented,'
+                   ~ ' compound, nested, imported, mutated, or semicolon-shared'
+                   ~ ' binding. Review the file manually before running this'
+                   ~ ' playbook.' }}
+            - file: keyword_target.py
+              task: "Assert iRedAPD settings file stays within the supported static subset"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/keyword_target.py contains an unsupported Python'
+                   ~ ' construct (disallowed wildcard import, dynamic namespace,'
+                   ~ ' importlib, exec, eval, open reference, or non-target'
+                   ~ ' Load reference to ALLOWED_LOGIN_MISMATCH_SENDERS). No'
+                   ~ ' file was written and no service was restarted.' }}
+            - file: constant_target.py
+              task: "Assert iRedAPD settings file stays within the supported static subset"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/constant_target.py contains an unsupported Python'
+                   ~ ' construct (disallowed wildcard import, dynamic namespace,'
+                   ~ ' importlib, exec, eval, open reference, or non-target'
+                   ~ ' Load reference to ALLOWED_LOGIN_MISMATCH_SENDERS). No'
+                   ~ ' file was written and no service was restarted.' }}
+            - file: attr_load_target.py
+              task: "Assert iRedAPD settings file stays within the supported static subset"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/attr_load_target.py contains an unsupported Python'
+                   ~ ' construct (disallowed wildcard import, dynamic namespace,'
+                   ~ ' importlib, exec, eval, open reference, or non-target'
+                   ~ ' Load reference to ALLOWED_LOGIN_MISMATCH_SENDERS). No'
+                   ~ ' file was written and no service was restarted.' }}
+            - file: delattr_call.py
+              task: "Assert iRedAPD settings file stays within the supported static subset"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/delattr_call.py contains an unsupported Python'
+                   ~ ' construct (disallowed wildcard import, dynamic namespace,'
+                   ~ ' importlib, exec, eval, open reference, or non-target'
+                   ~ ' Load reference to ALLOWED_LOGIN_MISMATCH_SENDERS). No'
+                   ~ ' file was written and no service was restarted.' }}
+            - file: star_semi_continued.py
+              task: "Assert iRedAPD settings file stays within the supported static subset"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/star_semi_continued.py contains an unsupported Python'
+                   ~ ' construct (disallowed wildcard import, dynamic namespace,'
+                   ~ ' importlib, exec, eval, open reference, or non-target'
+                   ~ ' Load reference to ALLOWED_LOGIN_MISMATCH_SENDERS). No'
+                   ~ ' file was written and no service was restarted.' }}
+            - file: star_trailing_semi.py
+              task: "Assert iRedAPD settings file stays within the supported static subset"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/star_trailing_semi.py contains an unsupported Python'
+                   ~ ' construct (disallowed wildcard import, dynamic namespace,'
+                   ~ ' importlib, exec, eval, open reference, or non-target'
+                   ~ ' Load reference to ALLOWED_LOGIN_MISMATCH_SENDERS). No'
+                   ~ ' file was written and no service was restarted.' }}
+            - file: assign_prev_semi_continued.py
+              task: "Assert ALLOWED_LOGIN_MISMATCH_SENDERS assignment is unambiguous"
+              msg: >-
+                {{ 'ALLOWED_LOGIN_MISMATCH_SENDERS in ' ~ neg_dir.path
+                   ~ '/assign_prev_semi_continued.py has an ambiguous,'
+                   ~ ' indented, compound, nested, imported, mutated, or'
+                   ~ ' semicolon-shared binding. Review the file manually'
+                   ~ ' before running this playbook.' }}
+            - file: import_as_open.py
+              task: "Assert iRedAPD settings file stays within the supported static subset"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/import_as_open.py contains an unsupported Python'
+                   ~ ' construct (disallowed wildcard import, dynamic namespace,'
+                   ~ ' importlib, exec, eval, open reference, or non-target'
+                   ~ ' Load reference to ALLOWED_LOGIN_MISMATCH_SENDERS). No'
+                   ~ ' file was written and no service was restarted.' }}
+            - file: from_import_as_eval.py
+              task: "Assert iRedAPD settings file stays within the supported static subset"
+              msg: >-
+                {{ 'iRedAPD settings file ' ~ neg_dir.path
+                   ~ '/from_import_as_eval.py contains an unsupported Python'
+                   ~ ' construct (disallowed wildcard import, dynamic namespace,'
+                   ~ ' importlib, exec, eval, open reference, or non-target'
+                   ~ ' Load reference to ALLOWED_LOGIN_MISMATCH_SENDERS). No'
+                   ~ ' file was written and no service was restarted.' }}
+            - file: self_import_alias_plain.py
+              task: "Assert ALLOWED_LOGIN_MISMATCH_SENDERS assignment is unambiguous"
+              msg: >-
+                {{ 'ALLOWED_LOGIN_MISMATCH_SENDERS in ' ~ neg_dir.path
+                   ~ '/self_import_alias_plain.py has an ambiguous, indented,'
+                   ~ ' compound, nested, imported, mutated, or semicolon-shared'
+                   ~ ' binding. Review the file manually before running this'
+                   ~ ' playbook.' }}
+            - file: self_import_alias_star.py
+              task: "Assert ALLOWED_LOGIN_MISMATCH_SENDERS assignment is unambiguous"
+              msg: >-
+                {{ 'ALLOWED_LOGIN_MISMATCH_SENDERS in ' ~ neg_dir.path
+                   ~ '/self_import_alias_star.py has an ambiguous, indented,'
+                   ~ ' compound, nested, imported, mutated, or semicolon-shared'
+                   ~ ' binding. Review the file manually before running this'
+                   ~ ' playbook.' }}
+            - file: self_import_plain.py
+              task: "Assert ALLOWED_LOGIN_MISMATCH_SENDERS assignment is unambiguous"
+              msg: >-
+                {{ 'ALLOWED_LOGIN_MISMATCH_SENDERS in ' ~ neg_dir.path
+                   ~ '/self_import_plain.py has an ambiguous, indented,'
+                   ~ ' compound, nested, imported, mutated, or semicolon-shared'
+                   ~ ' binding. Review the file manually before running this'
+                   ~ ' playbook.' }}
+            - file: self_import_star.py
+              task: "Assert ALLOWED_LOGIN_MISMATCH_SENDERS assignment is unambiguous"
+              msg: >-
+                {{ 'ALLOWED_LOGIN_MISMATCH_SENDERS in ' ~ neg_dir.path
+                   ~ '/self_import_star.py has an ambiguous, indented,'
+                   ~ ' compound, nested, imported, mutated, or semicolon-shared'
+                   ~ ' binding. Review the file manually before running this'
+                   ~ ' playbook.' }}
+            - file: default_import_alias_plain.py
+              task: "Assert ALLOWED_LOGIN_MISMATCH_SENDERS assignment is unambiguous"
+              msg: >-
+                {{ 'ALLOWED_LOGIN_MISMATCH_SENDERS in ' ~ neg_dir.path
+                   ~ '/default_import_alias_plain.py has an ambiguous,'
+                   ~ ' indented, compound, nested, imported, mutated, or'
+                   ~ ' semicolon-shared binding. Review the file manually'
+                   ~ ' before running this playbook.' }}
+            - file: default_import_alias_star.py
+              task: "Assert ALLOWED_LOGIN_MISMATCH_SENDERS assignment is unambiguous"
+              msg: >-
+                {{ 'ALLOWED_LOGIN_MISMATCH_SENDERS in ' ~ neg_dir.path
+                   ~ '/default_import_alias_star.py has an ambiguous,'
+                   ~ ' indented, compound, nested, imported, mutated, or'
+                   ~ ' semicolon-shared binding. Review the file manually'
+                   ~ ' before running this playbook.' }}
           loop_control:
             loop_var: bad_settings_case
+
+        # --- Positive end-to-end fixtures for stock `from libs.default_settings import *` ---
+        - name: Seed stock iRedMail layout fixtures (LF, CRLF, BOM+LF, BOM+CRLF)
+          ansible.builtin.command:
+            argv:
+              - python3
+              - -c
+              - |
+                import grp, os, sys
+                base = sys.argv[1]
+                adm_gid = grp.getgrnam("adm").gr_gid
+                lf_body = (
+                    b"# iRedAPD settings header\n"
+                    b"# Stock layout fixture\n"
+                    b"from libs.default_settings import *\n"
+                    b"\n"
+                    b'ADDRESS = "127.0.0.1"\n'
+                    b'LISTEN_PORT = "7777"\n'
+                    b"\n"
+                    b'ALLOWED_LOGIN_MISMATCH_SENDERS = ["old@example.test"]\n'
+                )
+                crlf_body = lf_body.replace(b"\n", b"\r\n")
+                bom = b"\xef\xbb\xbf"
+                fixtures = {
+                    "stock_layout.py": lf_body,
+                    "stock_crlf.py": crlf_body,
+                    "stock_bom.py": bom + lf_body,
+                    "stock_bom_crlf.py": bom + crlf_body,
+                }
+                for name, data in fixtures.items():
+                    path = os.path.join(base, name)
+                    with open(path, "wb") as fh:
+                        fh.write(data)
+                    os.chown(path, 0, adm_gid)
+                    os.chmod(path, 0o640)
+              - "{{ neg_dir.path }}"
+          changed_when: false
+
+        - name: Apply update to stock LF layout fixture
+          ansible.builtin.import_tasks: ../../tasks/main.yml
+          vars:
+            iredapd_settings_path: "{{ neg_dir.path }}/stock_layout.py"
+            iredapd_backup_dir: "{{ neg_dir.path }}/bak-stock-layout"
+            iredapd_login_mismatch_senders_raw: '["user@example.test", "ops@example.test"]'
+            iredapd_health_checks: 2
+            iredapd_health_interval: 1
+
+        - name: Record stock LF layout stat and MainPID before unchanged rerun
+          ansible.builtin.stat:
+            path: "{{ neg_dir.path }}/stock_layout.py"
+            get_checksum: false
+            get_mime: false
+          register: stock_lf_stat
+
+        - name: Record MainPID before stock LF unchanged rerun
+          ansible.builtin.command:
+            argv:
+              - systemctl
+              - show
+              - -p
+              - MainPID
+              - --value
+              - iredapd.service
+          register: stock_lf_pid_before
+          changed_when: false
+
+        - name: Verify stock LF layout bytes, line 3, and root:adm 0640 metadata
+          ansible.builtin.assert:
+            that:
+              - stock_lf_stat.stat.pw_name == 'root'
+              - stock_lf_stat.stat.gr_name == 'adm'
+              - stock_lf_stat.stat.mode == '0640'
+
+        - name: Verify stock LF layout exact byte-level rewrite
+          ansible.builtin.command:
+            argv:
+              - python3
+              - -c
+              - |
+                import os, sys
+                path = os.path.join(sys.argv[1], "stock_layout.py")
+                with open(path, "rb") as fh:
+                    actual = fh.read()
+                expected = (
+                    b"# iRedAPD settings header\n"
+                    b"# Stock layout fixture\n"
+                    b"from libs.default_settings import *\n"
+                    b"\n"
+                    b'ADDRESS = "127.0.0.1"\n'
+                    b'LISTEN_PORT = "7777"\n'
+                    b"\n"
+                    b'ALLOWED_LOGIN_MISMATCH_SENDERS = ["user@example.test", "ops@example.test"]\n'
+                )
+                assert actual == expected, f"mismatch: {actual!r}"
+                assert actual.splitlines(True)[2] == b"from libs.default_settings import *\n"
+              - "{{ neg_dir.path }}"
+          changed_when: false
+
+        - name: Re-run stock LF layout with identical list (must be unchanged)
+          ansible.builtin.import_tasks: ../../tasks/main.yml
+          vars:
+            iredapd_settings_path: "{{ neg_dir.path }}/stock_layout.py"
+            iredapd_backup_dir: "{{ neg_dir.path }}/bak-stock-layout"
+            iredapd_login_mismatch_senders_raw: '["user@example.test", "ops@example.test"]'
+            iredapd_health_checks: 2
+            iredapd_health_interval: 1
+
+        - name: Record MainPID after stock LF unchanged rerun
+          ansible.builtin.command:
+            argv:
+              - systemctl
+              - show
+              - -p
+              - MainPID
+              - --value
+              - iredapd.service
+          register: stock_lf_pid_after
+          changed_when: false
+
+        - name: Assert stock LF unchanged rerun reported unchanged and did not restart
+          ansible.builtin.assert:
+            that:
+              - not (iredapd_file_changed | bool)
+              - (stock_lf_pid_after.stdout | trim) == (stock_lf_pid_before.stdout | trim)
+
+        - name: Apply update to stock CRLF layout fixture
+          ansible.builtin.import_tasks: ../../tasks/main.yml
+          vars:
+            iredapd_settings_path: "{{ neg_dir.path }}/stock_crlf.py"
+            iredapd_backup_dir: "{{ neg_dir.path }}/bak-stock-crlf"
+            iredapd_login_mismatch_senders_raw: '["user@example.test", "ops@example.test"]'
+            iredapd_health_checks: 2
+            iredapd_health_interval: 1
+
+        - name: Apply update to stock BOM+LF layout fixture
+          ansible.builtin.import_tasks: ../../tasks/main.yml
+          vars:
+            iredapd_settings_path: "{{ neg_dir.path }}/stock_bom.py"
+            iredapd_backup_dir: "{{ neg_dir.path }}/bak-stock-bom"
+            iredapd_login_mismatch_senders_raw: '["user@example.test", "ops@example.test"]'
+            iredapd_health_checks: 2
+            iredapd_health_interval: 1
+
+        - name: Apply update to stock BOM+CRLF layout fixture
+          ansible.builtin.import_tasks: ../../tasks/main.yml
+          vars:
+            iredapd_settings_path: "{{ neg_dir.path }}/stock_bom_crlf.py"
+            iredapd_backup_dir: "{{ neg_dir.path }}/bak-stock-bom-crlf"
+            iredapd_login_mismatch_senders_raw: '["user@example.test", "ops@example.test"]'
+            iredapd_health_checks: 2
+            iredapd_health_interval: 1
+
+        - name: Verify stock CRLF, BOM+LF, and BOM+CRLF fixtures byte-for-byte
+          ansible.builtin.command:
+            argv:
+              - python3
+              - -c
+              - |
+                import os, sys
+                base = sys.argv[1]
+                lf_expected = (
+                    b"# iRedAPD settings header\n"
+                    b"# Stock layout fixture\n"
+                    b"from libs.default_settings import *\n"
+                    b"\n"
+                    b'ADDRESS = "127.0.0.1"\n'
+                    b'LISTEN_PORT = "7777"\n'
+                    b"\n"
+                    b'ALLOWED_LOGIN_MISMATCH_SENDERS = ["user@example.test", "ops@example.test"]\n'
+                )
+                crlf_expected = lf_expected.replace(b"\n", b"\r\n")
+                bom = b"\xef\xbb\xbf"
+                checks = {
+                    "stock_crlf.py": crlf_expected,
+                    "stock_bom.py": bom + lf_expected,
+                    "stock_bom_crlf.py": bom + crlf_expected,
+                }
+                for name, expected in checks.items():
+                    path = os.path.join(base, name)
+                    with open(path, "rb") as fh:
+                        actual = fh.read()
+                    assert actual == expected, f"{name}: mismatch {actual!r}"
+              - "{{ neg_dir.path }}"
+          changed_when: false
+
+        - name: Record MainPID before stock CRLF/BOM unchanged reruns
+          ansible.builtin.command:
+            argv:
+              - systemctl
+              - show
+              - -p
+              - MainPID
+              - --value
+              - iredapd.service
+          register: stock_variants_pid_before
+          changed_when: false
+
+        - name: Re-run stock CRLF layout with identical list (must be unchanged)
+          ansible.builtin.import_tasks: ../../tasks/main.yml
+          vars:
+            iredapd_settings_path: "{{ neg_dir.path }}/stock_crlf.py"
+            iredapd_backup_dir: "{{ neg_dir.path }}/bak-stock-crlf"
+            iredapd_login_mismatch_senders_raw: '["user@example.test", "ops@example.test"]'
+            iredapd_health_checks: 2
+            iredapd_health_interval: 1
+
+        - name: Re-run stock BOM+LF layout with identical list (must be unchanged)
+          ansible.builtin.import_tasks: ../../tasks/main.yml
+          vars:
+            iredapd_settings_path: "{{ neg_dir.path }}/stock_bom.py"
+            iredapd_backup_dir: "{{ neg_dir.path }}/bak-stock-bom"
+            iredapd_login_mismatch_senders_raw: '["user@example.test", "ops@example.test"]'
+            iredapd_health_checks: 2
+            iredapd_health_interval: 1
+
+        - name: Re-run stock BOM+CRLF layout with identical list (must be unchanged)
+          ansible.builtin.import_tasks: ../../tasks/main.yml
+          vars:
+            iredapd_settings_path: "{{ neg_dir.path }}/stock_bom_crlf.py"
+            iredapd_backup_dir: "{{ neg_dir.path }}/bak-stock-bom-crlf"
+            iredapd_login_mismatch_senders_raw: '["user@example.test", "ops@example.test"]'
+            iredapd_health_checks: 2
+            iredapd_health_interval: 1
+
+        - name: Record MainPID after stock CRLF/BOM unchanged reruns
+          ansible.builtin.command:
+            argv:
+              - systemctl
+              - show
+              - -p
+              - MainPID
+              - --value
+              - iredapd.service
+          register: stock_variants_pid_after
+          changed_when: false
+
+        - name: Assert stock CRLF/BOM unchanged reruns did not restart iredapd
+          ansible.builtin.assert:
+            that:
+              - not (iredapd_file_changed | bool)
+              - (stock_variants_pid_after.stdout | trim) == (stock_variants_pid_before.stdout | trim)
+
+        - name: Seed stock fixture with harmless attributes, keywords, and docstring
+          ansible.builtin.copy:
+            dest: "{{ neg_dir.path }}/stock_harmless_attrs_kw.py"
+            owner: root
+            group: adm
+            mode: "0640"
+            content: |
+              """Stock settings; ALLOWED_LOGIN_MISMATCH_SENDERS is managed below."""
+              from libs.default_settings import *
+
+              class _Cfg:
+                  pass
+              cfg = _Cfg()
+              cfg.other = 1
+              OPTS = dict(mode="strict", port=7777)
+              ALLOWED_LOGIN_MISMATCH_SENDERS = ["old@example.test"]
+
+        - name: Apply update to stock fixture with harmless attributes and keywords
+          ansible.builtin.import_tasks: ../../tasks/main.yml
+          vars:
+            iredapd_settings_path: "{{ neg_dir.path }}/stock_harmless_attrs_kw.py"
+            iredapd_backup_dir: "{{ neg_dir.path }}/bak-stock-harmless-attrs-kw"
+            iredapd_login_mismatch_senders_raw: '["user@example.test"]'
+            iredapd_health_checks: 2
+            iredapd_health_interval: 1
+
+        - name: Verify stock harmless fixture byte-for-byte rewrite
+          ansible.builtin.command:
+            argv:
+              - python3
+              - -c
+              - |
+                import os, sys
+                path = os.path.join(sys.argv[1], "stock_harmless_attrs_kw.py")
+                with open(path, "rb") as fh:
+                    actual = fh.read()
+                expected = (
+                    b'"""Stock settings; ALLOWED_LOGIN_MISMATCH_SENDERS is managed below."""\n'
+                    b"from libs.default_settings import *\n"
+                    b"\n"
+                    b"class _Cfg:\n"
+                    b"    pass\n"
+                    b"cfg = _Cfg()\n"
+                    b"cfg.other = 1\n"
+                    b'OPTS = dict(mode="strict", port=7777)\n'
+                    b'ALLOWED_LOGIN_MISMATCH_SENDERS = ["user@example.test"]\n'
+                )
+                assert actual == expected, f"mismatch: {actual!r}"
+              - "{{ neg_dir.path }}"
+          changed_when: false
+
+        - name: Record MainPID before harmless fixture unchanged rerun
+          ansible.builtin.command:
+            argv:
+              - systemctl
+              - show
+              - -p
+              - MainPID
+              - --value
+              - iredapd.service
+          register: harmless_pid_before
+          changed_when: false
+
+        - name: Re-run harmless fixture with identical list (must be unchanged)
+          ansible.builtin.import_tasks: ../../tasks/main.yml
+          vars:
+            iredapd_settings_path: "{{ neg_dir.path }}/stock_harmless_attrs_kw.py"
+            iredapd_backup_dir: "{{ neg_dir.path }}/bak-stock-harmless-attrs-kw"
+            iredapd_login_mismatch_senders_raw: '["user@example.test"]'
+            iredapd_health_checks: 2
+            iredapd_health_interval: 1
+
+        - name: Record MainPID after harmless fixture unchanged rerun
+          ansible.builtin.command:
+            argv:
+              - systemctl
+              - show
+              - -p
+              - MainPID
+              - --value
+              - iredapd.service
+          register: harmless_pid_after
+          changed_when: false
+
+        - name: Assert harmless fixture unchanged rerun did not restart iredapd
+          ansible.builtin.assert:
+            that:
+              - not (iredapd_file_changed | bool)
+              - (harmless_pid_after.stdout | trim) == (harmless_pid_before.stdout | trim)
 
         # --- Transaction hook tests, chmod race, commit_uncertain, stale .pyc, lock_timeout ---
         - name: Verify transaction hooks, symlink retarget, chmod conflict, EIO commit_uncertain, stale pyc, and lock_timeout
