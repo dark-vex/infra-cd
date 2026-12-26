@@ -274,3 +274,22 @@
 - name: Reconcile declarative Zabbix service checks (templates, items, web scenarios, triggers)
   ansible.builtin.include_tasks: service_checks.yml
   when: (zabbix_hosts_service_checks | default([])) | length > 0
+
+- name: Reconcile Zabbix agent.hostname identity triggers (CODE-124)
+  ansible.builtin.include_tasks: identity_triggers.yml
+  when: zabbix_hosts_identity_trigger_enable | bool
+
+- name: Refuse a malformed zabbix_hosts_autoregistration_enable value
+  ansible.builtin.assert:
+    that:
+      - (zabbix_hosts_autoregistration_enable | string | lower) in ['true', 'false']
+    fail_msg: "zabbix_hosts_autoregistration_enable must be true or false."
+    quiet: true
+
+- name: Reconcile global Zabbix autoregistration TLS settings (CODE-178)
+  ansible.builtin.include_tasks: autoregistration.yml
+  when: zabbix_hosts_autoregistration_enable | bool
+
+- name: Reconcile Zabbix NetBird routing-peer HA monitoring (CODE-176)
+  ansible.builtin.include_tasks: router_ha.yml
+  when: (zabbix_hosts_router_ha | default([])) | length > 0

@@ -4,10 +4,10 @@
 PidFile=/run/zabbix/zabbix_agentd.pid
 LogFile={{ zabbix_agent_log_file }}
 LogFileSize=0
-Server={{ zabbix_agent_server if zabbix_agent_server is string else zabbix_agent_server | join(',') }}
+Server={{ zabbix_agent_effective_server if zabbix_agent_effective_server is string else zabbix_agent_effective_server | join(',') }}
 ListenPort={{ zabbix_agent_listen_port }}
-{% if zabbix_agent_listen_ip | length > 0 %}
-ListenIP={{ zabbix_agent_listen_ip }}
+{% if zabbix_agent_effective_listen_ip | length > 0 %}
+ListenIP={{ zabbix_agent_effective_listen_ip }}
 {% endif %}
 Hostname={{ inventory_hostname }}
 Include={{ zabbix_agent_include_dir }}/*.conf
@@ -28,8 +28,12 @@ TLSAccept={{ 'psk' if zabbix_agent_tls_mode == 'psk' else 'unencrypted,psk' }}
    polling side is PSK. The two rendered comment lines above are left as they were on
    purpose: a changed comment would restart every deployed agent on the next run. #}
 {% if zabbix_agent_server_active | length > 0 %}
+{% if zabbix_agent_tls_connect == 'psk' %}
+# Active checks over TLS-PSK (CODE-178; ServerActive above).
+{% else %}
 # Active checks stay as they were (ServerActive above).
-TLSConnect=unencrypted
+{% endif %}
+TLSConnect={{ zabbix_agent_tls_connect }}
 {% endif %}
 TLSPSKIdentity={{ zabbix_agent_tls_identity }}
 TLSPSKFile={{ zabbix_agent_tls_psk_file }}

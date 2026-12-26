@@ -2,27 +2,48 @@
 # One selected host record (zabbix_tls_record), included from tls.yml.
 - name: Work out what this host record needs
   ansible.builtin.set_fact:
+    zabbix_hosts_tls_connect_target: "{{ '1' if zabbix_hosts_tls_connect == 'unencrypted' else '2' }}"
+    zabbix_hosts_tls_accept_target: >-
+      {{ {'': '', 'unencrypted': '1', 'psk': '2', 'mixed': '3'}[zabbix_hosts_tls_accept] }}
     zabbix_hosts_tls_current_generation: >-
       {{ zabbix_tls_record.tags | selectattr('tag', 'equalto', 'tls_psk_generation')
          | map(attribute='value') | list | first | default('') | string }}
+  no_log: true
+
+- name: Refuse implicit key rotation during active-check tls_accept change
+  ansible.builtin.assert:
+    that:
+      - zabbix_hosts_tls_accept_target == ''
+        or not (zabbix_hosts_tls_needs_psk | bool)
+        or (zabbix_hosts_tls_force_rekey | bool)
+        or (zabbix_hosts_tls_current_generation == '')
+        or (zabbix_hosts_tls_current_generation == (zabbix_agent_tls_generation | string))
+    fail_msg: >-
+      Refusing tls_accept change because it would also change the host's tls_psk_generation
+      tag; pass zabbix_hosts_tls_force_rekey=true explicitly to rotate the PSK at the same time.
+    quiet: true
+
+- name: Decide whether this host record needs updating
+  ansible.builtin.set_fact:
     zabbix_hosts_tls_needs_change: >-
-      {{ (zabbix_tls_record.tls_connect | string != '1')
-         if zabbix_hosts_tls_connect == 'unencrypted'
-         else (zabbix_tls_record.tls_connect | string != '2'
-               or (zabbix_tls_record.tags | selectattr('tag', 'equalto', 'tls_psk_generation')
-                   | map(attribute='value') | list | first | default('') | string)
-                  != (zabbix_agent_tls_generation | string)
-               or (zabbix_hosts_tls_force_rekey | bool)) }}
+      {{ (zabbix_tls_record.tls_connect | string != zabbix_hosts_tls_connect_target)
+         or (zabbix_hosts_tls_accept_target != ''
+             and zabbix_tls_record.tls_accept | default('') | string != zabbix_hosts_tls_accept_target)
+         or ((zabbix_hosts_tls_needs_psk | bool)
+             and (zabbix_hosts_tls_current_generation != (zabbix_agent_tls_generation | string)
+                  or (zabbix_hosts_tls_force_rekey | bool))) }}
 
 - name: Say what happens to this host record
   ansible.builtin.debug:
     msg: >-
-      {{ zabbix_tls_record.host }}: tls_connect={{ zabbix_tls_record.tls_connect }}, key generation tag
-      [{{ zabbix_hosts_tls_current_generation }}] ->
+      tls_connect={{ zabbix_tls_record.tls_connect }},
+      tls_accept={{ zabbix_tls_record.tls_accept | default('') }},
+      generation_tag_present={{ zabbix_hosts_tls_current_generation | length > 0 }} ->
       {{ ('left alone' if not (zabbix_hosts_tls_needs_change | bool)
           else (('would set' if ansible_check_mode else 'setting') ~ ' '
-                ~ ('tls_connect=1' if zabbix_hosts_tls_connect == 'unencrypted'
-                   else 'tls_connect=PSK, generation ' ~ zabbix_agent_tls_generation))) }}
+                ~ 'tls_connect=' ~ zabbix_hosts_tls_connect_target
+                ~ ((', tls_accept=' ~ zabbix_hosts_tls_accept_target) if zabbix_hosts_tls_accept_target != '' else '')
+                ~ ((', generation ' ~ zabbix_agent_tls_generation) if (zabbix_hosts_tls_needs_psk | bool) else ''))) }}
 
 - name: Change the host record
   ansible.builtin.uri:
@@ -36,20 +57,36 @@
       id: 1
       method: host.update
       params: >-
-        {{ {'hostid': zabbix_tls_record.hostid, 'tls_connect': 1}
-           if zabbix_hosts_tls_connect == 'unencrypted'
-           else {'hostid': zabbix_tls_record.hostid,
-                 'tls_connect': 2,
-                 'tls_psk_identity': zabbix_agent_tls_identity,
-                 'tls_psk': zabbix_agent_tls_key,
-                 'tags': (zabbix_tls_record.tags | rejectattr('tag', 'equalto', 'tls_psk_generation') | list)
-                         + [{'tag': 'tls_psk_generation', 'value': zabbix_agent_tls_generation | string}]} }}
+        {{
+          {'hostid': zabbix_tls_record.hostid, 'tls_connect': (zabbix_hosts_tls_connect_target | int)}
+          | combine({'tls_accept': (zabbix_hosts_tls_accept_target | int)} if zabbix_hosts_tls_accept_target != '' else {})
+          | combine(
+              {
+                'tls_psk_identity': zabbix_agent_tls_identity,
+                'tls_psk': zabbix_agent_tls_key,
+                'tags': (zabbix_tls_record.tags | rejectattr('tag', 'equalto', 'tls_psk_generation') | list)
+                        + [{'tag': 'tls_psk_generation', 'value': zabbix_agent_tls_generation | string}]
+              }
+              if (zabbix_hosts_tls_needs_psk | bool)
+              else {}
+            )
+        }}
     validate_certs: "{{ ansible_httpapi_validate_certs | default(true) }}"
     follow_redirects: none
   delegate_to: localhost
   register: zabbix_hosts_tls_update
-  changed_when: zabbix_hosts_tls_update.json.error is not defined
-  failed_when: zabbix_hosts_tls_update.json.error is defined
+  changed_when: >-
+    (zabbix_hosts_tls_update.status | default(0) | int) == 200
+    and (zabbix_hosts_tls_update.json is mapping)
+    and (zabbix_hosts_tls_update.json.error is not defined)
+    and (zabbix_hosts_tls_update.json.result is mapping)
+    and ((zabbix_hosts_tls_update.json.result.hostids | default([])) == [zabbix_tls_record.hostid])
+  failed_when: >-
+    (zabbix_hosts_tls_update.status | default(0) | int) != 200
+    or (zabbix_hosts_tls_update.json is not mapping)
+    or (zabbix_hosts_tls_update.json.error is defined)
+    or (zabbix_hosts_tls_update.json.result is not mapping)
+    or ((zabbix_hosts_tls_update.json.result.hostids | default([])) != [zabbix_tls_record.hostid])
   vars:
     zabbix_tls_name: "{{ zabbix_tls_record.host }}"
   no_log: true

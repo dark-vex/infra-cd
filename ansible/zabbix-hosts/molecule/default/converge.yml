@@ -16,12 +16,20 @@
 
   vars_files:
     - ../../group_vars/all.yml
+    - ../../../zabbix-agent/vars/tls_test_vector.yml
 
   pre_tasks:
     # The Zabbix 7.0 test instance has no "Template OS Linux" (the production default).
     - name: Use the Zabbix 7.0 Linux template
       ansible.builtin.set_fact:
         zabbix_hosts_templates: [Linux by Zabbix agent]
+
+    # Provide the fake TLS-PSK master and derivation path so converge locks
+    # autoregistration to PSK-only (CODE-178) without touching SOPS.
+    - name: Point autoregistration at the test vector master and derivation file
+      ansible.builtin.set_fact:
+        zabbix_agent_tls_psk_master: "{{ tls_vector_master }}"
+        zabbix_hosts_tls_derivation_file: "{{ playbook_dir }}/../../../zabbix-agent/vars/tls_derivation.yml"
 
     # CODE-124 Track B1: the hosts created at the ddlns_lgu site are monitored by test-proxy
     # (seeded by prepare.yml); ddlns_bgy has no mapping and stays on the server.

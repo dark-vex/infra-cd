@@ -15,7 +15,7 @@
       - (ansible_facts['hostname'] | lower) == (netbird_expected_hostname | lower)
     fail_msg: >-
       The machine at the inventory address is named {{ ansible_facts['hostname'] }},
-      not the expected host. Check ansible_host in host_vars/netbird-bgy.sops.yaml
+      not the expected host. Check ansible_host in host_vars/{{ inventory_hostname }}.sops.yaml
       (or the address in NetBox/DHCP); nothing was changed.
 
 # netbird up rejects a URL without a scheme ("invalid URI for request") only after it
@@ -29,7 +29,18 @@
     fail_msg: >-
       netbird_management_url must start with https:// (for example
       https://netbird.example.invalid:443): the setup key is sent to it. Fix it in
-      host_vars/netbird-bgy.sops.yaml; nothing was changed.
+      host_vars/{{ inventory_hostname }}.sops.yaml; nothing was changed.
+  when: netbird_join
+
+# Require an explicit per-host 1Password setup-key item so a newly added peer can never
+# silently inherit another site's setup key.
+- name: Refuse joining without a per-host netbird_setup_key_item
+  ansible.builtin.assert:
+    that:
+      - netbird_setup_key_item is defined
+      - (netbird_setup_key_item | string | trim | length) > 0
+    fail_msg: >-
+      netbird_setup_key_item must be defined per host in inventory.yml before joining.
   when: netbird_join
 
 # An LXC has no TUN device unless the host adds one (a manual, one-time step: two raw
@@ -129,7 +140,7 @@
     group: root
     mode: "0644"
     content: |
-      # Managed by ansible/netbird-peer: this host routes the BGY subnets for NetBird.
+      # Managed by ansible/netbird-peer: this host routes site subnets for NetBird.
       net.ipv4.ip_forward = 1
 
 - name: Enable and start the NetBird service
@@ -268,3 +279,183 @@
     - netbird_join
     - not netbird_preview_only
     - not ansible_check_mode
+
+# --- Local Zabbix netbird.connected probe (CODE-176) -----------------------------------
+# Writes 1/0 atomically to /run/netbird-zabbix/connected via a systemd timer so Zabbix's
+# unprivileged zabbix-agent UserParameter needs zero sudo and fails closed (0) on stale,
+# missing, symlinked, or malformed files.
+- name: Install the NetBird Zabbix status probe script
+  ansible.builtin.copy:
+    dest: /usr/local/sbin/netbird-zabbix-status-probe
+    owner: root
+    group: root
+    mode: "0755"
+    content: |
+      #!/bin/sh
+      set -eu
+      DIR="/run/netbird-zabbix"
+      OUT="$DIR/connected"
+      install -d -m 0755 "$DIR"
+      val=0
+      if [ -x /usr/bin/netbird ]; then
+        rc=0
+        status_out="$(timeout 10 /usr/bin/netbird status 2>/dev/null)" || rc=$?
+        if [ "$rc" -eq 0 ] \
+          && printf '%s\n' "$status_out" | grep -q 'Management: Connected' \
+          && printf '%s\n' "$status_out" | grep -q 'Signal: Connected'; then
+          val=1
+        fi
+      fi
+      tmp="$(mktemp "$DIR/.connected.XXXXXX")"
+      trap 'rm -f "$tmp"' EXIT
+      printf '%s\n' "$val" >"$tmp"
+      chmod 0644 "$tmp"
+      mv -fT "$tmp" "$OUT"
+      trap - EXIT
+  register: netbird_zabbix_probe_script
+  when: netbird_zabbix_status_enabled | bool
+
+- name: Install the Zabbix UserParameter reader script for netbird.connected
+  ansible.builtin.copy:
+    dest: /usr/local/bin/zabbix-netbird-connected.sh
+    owner: root
+    group: root
+    mode: "0755"
+    content: |
+      #!/bin/sh
+      set -eu
+      FILE="/run/netbird-zabbix/connected"
+      MAX_AGE="{{ netbird_zabbix_status_max_age_seconds | int }}"
+      if [ ! -f "$FILE" ] || [ -L "$FILE" ]; then
+        printf '0\n'
+        exit 0
+      fi
+      now="$(date +%s)"
+      mtime="$(stat -c %Y -- "$FILE" 2>/dev/null || printf '')"
+      case "$mtime" in
+        ''|*[!0-9]*)
+          printf '0\n'
+          exit 0
+          ;;
+      esac
+      if [ "$mtime" -le 0 ] || [ "$now" -lt "$mtime" ] || [ $((now - mtime)) -gt "$MAX_AGE" ]; then
+        printf '0\n'
+        exit 0
+      fi
+      size="$(stat -c %s -- "$FILE" 2>/dev/null || printf '')"
+      case "$size" in
+        1|2) ;;
+        *)
+          printf '0\n'
+          exit 0
+          ;;
+      esac
+      val="$(cat -- "$FILE" 2>/dev/null || printf '0')"
+      if [ "$val" = "1" ]; then
+        printf '1\n'
+      else
+        printf '0\n'
+      fi
+  when: netbird_zabbix_status_enabled | bool
+
+- name: Install the systemd service for the NetBird Zabbix status probe
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/netbird-zabbix-status.service
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by ansible/netbird-peer (CODE-176).
+      [Unit]
+      Description=Write NetBird connection status for Zabbix
+      After=netbird.service
+
+      [Service]
+      Type=oneshot
+      TimeoutStartSec=30
+      RuntimeDirectory=netbird-zabbix
+      RuntimeDirectoryMode=0755
+      RuntimeDirectoryPreserve=yes
+      ExecStart=/usr/local/sbin/netbird-zabbix-status-probe
+  register: netbird_zabbix_status_service_unit
+  when: netbird_zabbix_status_enabled | bool
+
+- name: Install the systemd timer for the NetBird Zabbix status probe
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/netbird-zabbix-status.timer
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by ansible/netbird-peer (CODE-176).
+      [Unit]
+      Description=Periodically write NetBird connection status for Zabbix
+
+      [Timer]
+      OnBootSec=15s
+      OnUnitActiveSec=30s
+      AccuracySec=5s
+
+      [Install]
+      WantedBy=timers.target
+  register: netbird_zabbix_status_timer_unit
+  when: netbird_zabbix_status_enabled | bool
+
+- name: Check whether the NetBird Zabbix status timer unit is on disk
+  ansible.builtin.stat:
+    path: /etc/systemd/system/netbird-zabbix-status.timer
+  register: netbird_zabbix_status_timer_file
+  check_mode: false
+  when: netbird_zabbix_status_enabled | bool
+
+- name: Enable and start the NetBird Zabbix status timer
+  ansible.builtin.systemd:
+    name: netbird-zabbix-status.timer
+    state: started
+    enabled: true
+    daemon_reload: "{{ (netbird_zabbix_status_service_unit is changed) or (netbird_zabbix_status_timer_unit is changed) }}"
+  when:
+    - netbird_zabbix_status_enabled | bool
+    - not (netbird_preview_only or (ansible_check_mode and netbird_install is changed))
+    - netbird_zabbix_status_timer_file.stat.exists
+
+- name: Check whether /run/netbird-zabbix/connected exists
+  ansible.builtin.stat:
+    path: /run/netbird-zabbix/connected
+  register: netbird_zabbix_status_file
+  check_mode: false
+  when: netbird_zabbix_status_enabled | bool
+
+- name: Populate /run/netbird-zabbix/connected immediately
+  ansible.builtin.systemd:
+    name: netbird-zabbix-status.service
+    state: started
+  changed_when: false
+  when:
+    - netbird_zabbix_status_enabled | bool
+    - not (netbird_preview_only or (ansible_check_mode and netbird_install is changed))
+    - not ansible_check_mode
+    - netbird_zabbix_status_timer_file.stat.exists
+    - (not netbird_zabbix_status_file.stat.exists) or (netbird_zabbix_probe_script is changed)
+
+- name: Check whether the Zabbix agent include directory exists
+  ansible.builtin.stat:
+    path: "{{ netbird_zabbix_include_dir }}"
+  register: netbird_zabbix_include_dir_stat
+  check_mode: false
+  when: netbird_zabbix_status_enabled | bool
+
+- name: Install Zabbix UserParameter drop-in for netbird.connected
+  ansible.builtin.copy:
+    dest: "{{ netbird_zabbix_include_dir }}/netbird-status.conf"
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by ansible/netbird-peer (CODE-176).
+      UserParameter=netbird.connected,/usr/local/bin/zabbix-netbird-connected.sh
+  notify: Restart zabbix-agent if running
+  when:
+    - netbird_zabbix_status_enabled | bool
+    - netbird_zabbix_include_dir_stat.stat.exists
+    - netbird_zabbix_include_dir_stat.stat.isdir | default(false)

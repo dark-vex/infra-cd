@@ -23,6 +23,7 @@
             zabbix_hosts_tls_hosts: "{{ run.hosts | default([]) }}"
             awx_tls_hosts: "{{ run.awx_hosts | default('') }}"
             zabbix_hosts_tls_connect: "{{ run.connect | default('psk') }}"
+            zabbix_hosts_tls_accept: "{{ run.accept | default('') }}"
             zabbix_hosts_tls_force_rekey: "{{ run.rekey | default(false) }}"
             zabbix_hosts_tls_max_hosts: "{{ run.max | default(5) }}"
             zabbix_agent_tls_generation: "{{ run.generation | default(1) }}"
@@ -30,6 +31,7 @@
             zabbix_hosts_tls_cache_wait_seconds: 0
             zabbix_hosts_tls_derivation_file: "{{ playbook_dir }}/../../../zabbix-agent/vars/tls_derivation.yml"
             zabbix_hosts_templates: [Linux by Zabbix agent]
+            zabbix_hosts_files_dir: "{{ playbook_dir }}/../../files"
     - name: "Not reached when a refusal is expected ({{ run.name }})"
       ansible.builtin.fail:
         msg: "{{ run.name }}: the role did not refuse"
@@ -66,7 +68,7 @@
       id: 1
       method: host.get
       params:
-        output: [host, tls_connect, status]
+        output: [host, tls_connect, tls_accept, status]
         selectTags: [tag, value]
         filter: {host: "{{ run.watch | default([]) }}"}
   register: tls_state

@@ -25,8 +25,12 @@ netbird_packages:
 # management server to join).
 netbird_join: true
 
+# Dedicated non-root sudo user created by bootstrap.yml (CODE-175).
+netbird_ansible_user: ansible
+
 # Where playbook.yml reads the setup key (a 1Password item with that field).
-netbird_setup_key_item: NetBird_bgy_router
+# netbird_setup_key_item has no default on purpose — each host in inventory.yml must
+# declare its own 1Password item so a new peer can never silently join another site.
 netbird_setup_key_vault: k8s_secrets
 netbird_setup_key_field: credential
 
@@ -38,3 +42,10 @@ netbird_setup_key_field: credential
 netbird_isolation_enabled: true
 netbird_isolation_lan_interface: eth0
 netbird_isolation_dmz_interface: eth1
+
+# Local Zabbix status probe (CODE-176): a systemd timer writes 1/0 to
+# /run/netbird-zabbix/connected every 30 s, and a root-owned UserParameter reader
+# returns 0 whenever the file is missing, invalid, or older than max_age_seconds.
+netbird_zabbix_status_enabled: true
+netbird_zabbix_status_max_age_seconds: 120
+netbird_zabbix_include_dir: /etc/zabbix/zabbix_agentd.d

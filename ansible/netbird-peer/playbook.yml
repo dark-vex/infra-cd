@@ -27,3 +27,7 @@
   tasks:
     - name: Run the NetBird peer tasks
       ansible.builtin.import_tasks: tasks/main.yml
+
+  handlers:
+    - name: Import NetBird peer handlers
+      ansible.builtin.import_tasks: handlers/main.yml
