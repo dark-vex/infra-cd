@@ -139,6 +139,90 @@ resource "grafana_rule_group" "active_series_guard" {
       group_by      = ["alertname"]
     }
   }
+
+  # Samples rejected at ingestion for any reason (series cap, out-of-order,
+  # per-metric limits). 2026-12-26: about 2.9/s while at 14,7xx of 15,000
+  # active series, about 0.5/s after the pve-monitoring series drop; the
+  # series-count alert above cannot see this. 1/s for 15m leaves headroom over
+  # the residual baseline and still catches a real rejection episode.
+  rule {
+    name           = "GrafanaCloudSamplesDiscarded"
+    condition      = "B"
+    for            = "15m"
+    no_data_state  = "NoData"
+    exec_err_state = "Alerting"
+
+    data {
+      ref_id = "A"
+
+      relative_time_range {
+        from = 600
+        to   = 0
+      }
+
+      datasource_uid = "grafanacloud-usage"
+      model = jsonencode({
+        refId         = "A"
+        expr          = "sum(grafanacloud_instance_samples_discarded_per_second)"
+        instant       = true
+        range         = false
+        intervalMs    = 1000
+        maxDataPoints = 43200
+      })
+    }
+
+    data {
+      ref_id = "B"
+
+      relative_time_range {
+        from = 0
+        to   = 0
+      }
+
+      datasource_uid = "-100"
+      model = jsonencode({
+        refId = "B"
+        type  = "classic_conditions"
+        datasource = {
+          type = "__expr__"
+          uid  = "-100"
+        }
+        conditions = [
+          {
+            evaluator = {
+              type   = "gt"
+              params = [1]
+            }
+            operator = {
+              type = "and"
+            }
+            query = {
+              params = ["A"]
+            }
+            reducer = {
+              type   = "last"
+              params = []
+            }
+            type = "query"
+          }
+        ]
+      })
+    }
+
+    labels = {
+      severity = "warning"
+    }
+
+    annotations = {
+      summary     = "Grafana Cloud is discarding samples at ingestion"
+      description = "sum(grafanacloud_instance_samples_discarded_per_second) on grafanacloud-usage has been above 1/s for 15m. Check the Grafana Cloud usage page for the reason (active-series cap of 15,000, out-of-order or too-old samples, per-metric limits) and the sender that is rejected."
+    }
+
+    notification_settings {
+      contact_point = grafana_contact_point.infra_slack.name
+      group_by      = ["alertname"]
+    }
+  }
 }
 
 # ---------------------------------------------------------------------------
