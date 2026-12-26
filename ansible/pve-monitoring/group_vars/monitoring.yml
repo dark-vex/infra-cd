@@ -12,7 +12,7 @@ pve_exporter_port: 9221
 pve_exporter_user: pve-exporter
 pve_exporter_config_dir: /etc/prometheus-pve-exporter
 
-alloy_version: "1.22.1"
+alloy_version: "1.23.0"
 alloy_config_dir: /etc/alloy
 
 # Metric names dropped before remote write. The Grafana Cloud stack has a hard cap of
