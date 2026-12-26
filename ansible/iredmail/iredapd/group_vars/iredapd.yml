@@ -9,9 +9,6 @@
 # 1Password. Dedicated item in vault `k8s_secrets`:
 #   - `iRedAPD_Login_Mismatch_Senders`, text field `list`: JSON array of
 #     lowercase ASCII e-mail addresses.
-#
-# Legacy `iredapd-data.sops.yaml` is no longer read by this role. The repo
-# owner reconciles it privately and retires it separately.
 
 iredapd_settings_path: /opt/iredapd/settings.py
 iredapd_service_name: iredapd
