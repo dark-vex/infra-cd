@@ -1,0 +1,58 @@
+---
+# Reconciles per-host Zabbix agent.hostname identity mismatch triggers (CODE-124)
+# via a local Python 3 stdlib JSON-RPC helper.
+#
+# Credentials, host technical names, and trigger expressions are kept on stdin /
+# inside the helper with no_log: true; stdout prints only sanitized counts.
+# Pass zabbix_hosts_identity_trigger_priority WITHOUT `| int` so Python validates
+# strictly (rejecting booleans, malformed strings, and out-of-range numbers).
+# check_mode is computed inline from ansible_check_mode so no extra var can
+# bypass CLI --check; zabbix_hosts_identity_trigger_dry_run_override can only
+# force dry-run mode (used by Molecule verify.yml).
+- name: Reconcile Zabbix agent.hostname identity triggers
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_playbook_python }}"
+      - "{{ zabbix_hosts_files_dir }}/reconcile_identity_triggers.py"
+    stdin: >-
+      {{
+        {
+          'api_url': zabbix_hosts_api_url,
+          'auth_token': ansible_zabbix_auth_key | default(''),
+          'username': ansible_user | default(''),
+          'password': ansible_httpapi_pass | default(''),
+          'validate_certs': ansible_httpapi_validate_certs | default(true) | bool,
+          'check_mode': ((ansible_check_mode | bool) or (zabbix_hosts_identity_trigger_dry_run_override | default(false) | bool)),
+          'priority': zabbix_hosts_identity_trigger_priority
+        } | to_json
+      }}
+  delegate_to: localhost
+  register: zabbix_hosts_identity_triggers_result
+  changed_when: >-
+    zabbix_hosts_identity_triggers_result.rc == 0
+    and (zabbix_hosts_identity_triggers_result.stdout | trim | length > 0)
+    and ((zabbix_hosts_identity_triggers_result.stdout | from_json).changed | bool)
+  failed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Fail with sanitized message if identity trigger reconciler failed
+  ansible.builtin.fail:
+    msg: >-
+      {{
+        (zabbix_hosts_identity_triggers_result.stdout | from_json).error
+        if (zabbix_hosts_identity_triggers_result.stdout | trim | regex_search('^\{'))
+        else (
+          'reconcile_identity_triggers.py failed (rc='
+          ~ (zabbix_hosts_identity_triggers_result.rc | string)
+          ~ ') with non-JSON output'
+        )
+      }}
+  when: zabbix_hosts_identity_triggers_result.rc != 0
+
+- name: Report Zabbix identity trigger reconciliation counts
+  ansible.builtin.debug:
+    msg: "{{ zabbix_hosts_identity_triggers_result.stdout | from_json }}"
+  when:
+    - zabbix_hosts_identity_triggers_result.rc == 0
+    - ((zabbix_hosts_identity_triggers_result.stdout | from_json).changed | bool)

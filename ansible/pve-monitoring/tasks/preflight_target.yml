@@ -1,0 +1,43 @@
+---
+# Controller-only guard executed before any SSH connection or fact gathering.
+# Prevents Ansible from falling back to the inventory alias via DNS when
+# host_vars/<host>.sops.yaml is missing or the SOPS vars plugin is disabled.
+
+- name: Evaluate encrypted target connection variables without logging values
+  ansible.builtin.set_fact:
+    pve_mon_ansible_host_ok: >-
+      {{ (ansible_host is defined)
+         and (ansible_host is string)
+         and ((ansible_host | length) > 0)
+         and ((ansible_host | trim) == ansible_host)
+         and ((ansible_host.split() | length) == 1)
+         and ((ansible_host | lower | regex_replace('\.$', '')) != (inventory_hostname | lower)) }}
+    pve_mon_expected_host_set_ok: >-
+      {{ (pve_monitoring_expected_hostname is defined)
+         and (pve_monitoring_expected_hostname is string)
+         and ((pve_monitoring_expected_hostname | length) > 0)
+         and ((pve_monitoring_expected_hostname | trim) == pve_monitoring_expected_hostname)
+         and ((pve_monitoring_expected_hostname.split() | length) == 1) }}
+  no_log: true
+  diff: false
+
+- name: Assert encrypted ansible_host is configured before connecting
+  ansible.builtin.assert:
+    that:
+      - pve_mon_ansible_host_ok | bool
+    fail_msg: >-
+      Encrypted ansible_host is missing, empty, or identical to the inventory
+      alias. Create host_vars/{{ inventory_hostname }}.sops.yaml defining
+      ansible_host and pve_monitoring_expected_hostname (encrypted with SOPS)
+      and ensure the community.sops.sops vars plugin is enabled.
+    quiet: true
+
+- name: Assert encrypted pve_monitoring_expected_hostname is configured before connecting
+  ansible.builtin.assert:
+    that:
+      - pve_mon_expected_host_set_ok | bool
+    fail_msg: >-
+      Encrypted pve_monitoring_expected_hostname is missing, empty, or contains
+      whitespace. Define pve_monitoring_expected_hostname in
+      host_vars/{{ inventory_hostname }}.sops.yaml before running this playbook.
+    quiet: true

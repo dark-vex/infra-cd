@@ -11,19 +11,27 @@
 # lxc_net.netbird_bgy_lan / netbird_bgy_dmz, CIDR form); the gateway is the first address
 # of the LAN subnet. Only eth0 has a gateway: a container has one default route.
 #
-# MANUAL, ONCE, on the Proxmox host (the module cannot express it, and a device set by
-# the API would show as drift): the NetBird client needs the TUN device. Add to
-# /etc/pve/lxc/808.conf and restart the container:
+# Proxmox-host manual step, once (why /dev/net/tun is NOT in Terraform): Proxmox VE
+# restricts dev[n] passthrough on unprivileged LXCs to root@pam, and the proxmox.rabbit
+# provider deliberately authenticates with a scoped API token instead of root@pam. Add
+# these raw lxc.* keys to /etc/pve/lxc/808.conf on the Proxmox host and restart CT 808:
 #   lxc.cgroup2.devices.allow: c 10:200 rwm
 #   lxc.mount.entry: /dev/net/tun dev/net/tun none bind,create=file
 # These raw lxc.* keys are not read back by the provider, so they cause no plan drift.
 #
 # RECREATING this container (a template bump, a new disk datastore, anything that forces
 # replacement) loses those two lines AND the NetBird identity, and BGY routing is down
-# until both are restored: re-add the lines, then run ansible/netbird-peer with a NEW
-# setup key (the one-off key was consumed and is no longer kept in infra-vpn).
-# ansible/netbird-peer also installs the zone isolation (no forwarding between eth0 and
-# eth1), so a rebuilt container is not left routing between the LAN and the DMZ.
+# until all three steps below are completed:
+#   1. Re-add the two raw lxc.* lines to /etc/pve/lxc/808.conf on the Proxmox host and
+#      restart CT 808.
+#   2. Run ansible/netbird-peer/bootstrap.yml (introduced in the companion CODE-175
+#      Ansible PR) once as root via the SSH keys provisioned below to create the
+#      dedicated ansible sudo user and lock the root password.
+#   3. Restore /etc/netbird/config.json from PBS backup (if preserving peer identity)
+#      AND run ansible/netbird-peer/playbook.yml (installs the NetBird client, enables
+#      IPv4 forwarding, and restores the nftables LAN/DMZ isolation unit). If no backup
+#      is restored, provide a NEW setup key (the one-off key was consumed and is no
+#      longer kept in infra-vpn).
 module "rabbit_netbird_bgy_lxc" {
   source = "github.com/dark-vex/terraform-proxmox-lxc?ref=49277d5e2d4eb8a5f3173e02965170aecde6711a" # v2.0.0
   providers = {
@@ -62,7 +70,12 @@ module "rabbit_netbird_bgy_lxc" {
     local.ssh_public_key,
     local.ssh_public_key_new
   ]
-  password     = data.onepassword_item.lxc_access.password
+  # No root password set for new creates (CODE-175): bootstrap.yml (companion Ansible PR)
+  # runs once via SSH key to create the dedicated ansible sudo user and lock root's
+  # password. Because terraform-proxmox-lxc v2.0.0 ignores initialization[0].user_account
+  # after create, this produces zero plan diff on existing CT 808 (its prior password
+  # remains in historical state/on the running container until bootstrap.yml locks it;
+  # data.onepassword_item.lxc_access is still read by other LXC modules in this stack).
   unprivileged = true
 
   started       = true

@@ -1,0 +1,201 @@
+---
+# Creates the dedicated non-root sudo user for ansible/netbird-peer and locks the root
+# password (CODE-175). Mirrors ansible/seaweedfs/tasks/bootstrap-user.yml with strict
+# preflight assertions, ssh-keygen key validation, existing-account adopt guard,
+# fresh-host --check safety, and sudo verification BEFORE locking root.
+- name: Refuse an unsupported operating system
+  ansible.builtin.assert:
+    that: ansible_facts['os_family'] == 'Debian'
+    fail_msg: >-
+      {{ inventory_hostname }} is not Debian-family; this bootstrap only knows apt.
+
+- name: Refuse a machine that is not the expected one
+  ansible.builtin.assert:
+    that:
+      - netbird_expected_hostname is defined
+      - (ansible_facts['hostname'] | lower) == (netbird_expected_hostname | lower)
+    fail_msg: >-
+      The machine at the inventory address is named {{ ansible_facts['hostname'] }},
+      not the expected host. Check ansible_host in host_vars; nothing was changed.
+
+- name: Refuse an invalid or privileged ansible user name
+  ansible.builtin.assert:
+    that:
+      - netbird_ansible_user is defined
+      - netbird_ansible_user is string
+      - netbird_ansible_user is match('^[a-z_][a-z0-9_-]{0,31}\Z')
+      - netbird_ansible_user != 'root'
+    fail_msg: >-
+      netbird_ansible_user must be a valid non-root Unix username; nothing was changed.
+    quiet: true
+
+- name: Assert the managed SSH keys are valid single-line public keys
+  ansible.builtin.assert:
+    that:
+      - netbird_ansible_authorized_keys is defined
+      - netbird_ansible_authorized_keys is sequence
+      - netbird_ansible_authorized_keys is not string
+      - netbird_ansible_authorized_keys | length > 0
+      - netbird_ansible_authorized_keys | reject('string') | list | length == 0
+      - netbird_ansible_authorized_keys | select('search', '[\r\n]') | list | length == 0
+      - netbird_ansible_authorized_keys | reject('match', netbird_ssh_key_re) | list | length == 0
+    fail_msg: >-
+      netbird_ansible_authorized_keys must be a non-empty list of valid single-line SSH
+      public keys; an empty or malformed value would leave the ansible user unusable.
+    quiet: true
+  vars:
+    netbird_ssh_key_re: >-
+      ^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)
+      [A-Za-z0-9+/]+={0,2}( [^\r\n]+)?\Z
+  no_log: true
+
+# Parse every public key cryptographically with ssh-keygen on the controller so bogus
+# base64 or truncated keys fail before touching the host.
+- name: Verify every managed SSH public key with ssh-keygen
+  ansible.builtin.command:
+    argv: [ssh-keygen, -l, -f, /dev/stdin]
+    stdin: "{{ item }}\n"
+  delegate_to: localhost
+  become: false
+  check_mode: false
+  changed_when: false
+  failed_when: false
+  no_log: true
+  register: netbird_key_checks
+  loop: "{{ netbird_ansible_authorized_keys }}"
+  loop_control:
+    label: "ssh-key"
+
+- name: Refuse any SSH public key rejected by ssh-keygen
+  ansible.builtin.assert:
+    that: netbird_key_checks.results | selectattr('rc', 'ne', 0) | list | length == 0
+    fail_msg: >-
+      One or more entries in netbird_ansible_authorized_keys failed ssh-keygen -l
+      validation; nothing was changed on {{ inventory_hostname }}.
+    quiet: true
+  no_log: true
+
+# Refuse to take over a pre-existing account this role did not create (UID < 1000 or
+# lacking the managed GECOS comment) unless netbird_ansible_adopt_existing is true.
+- name: Check whether the ansible user already exists before making changes
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ netbird_ansible_user }}"
+    fail_key: false
+  check_mode: false
+
+- name: Refuse to adopt an unmanaged pre-existing account
+  ansible.builtin.assert:
+    that:
+      - (ansible_facts['getent_passwd'][netbird_ansible_user][1] | int) >= 1000
+      - "'Managed by ansible/netbird-peer' in (ansible_facts['getent_passwd'][netbird_ansible_user][3] | default(''))"
+    fail_msg: >-
+      Account {{ netbird_ansible_user }} already exists on {{ inventory_hostname }} and
+      is not managed by ansible/netbird-peer (or has UID < 1000). Pass
+      -e netbird_ansible_adopt_existing=true to adopt it deliberately; nothing was changed.
+    quiet: true
+  when:
+    - ansible_facts['getent_passwd'][netbird_ansible_user] is defined
+    - ansible_facts['getent_passwd'][netbird_ansible_user] is not none
+    - not (netbird_ansible_adopt_existing | default(false) | bool)
+
+# Refresh apt metadata even in check mode (matching zabbix-agent) so a fresh LXC with
+# empty package lists can preview installing sudo.
+- name: Refresh apt cache
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+  check_mode: false
+  changed_when: false
+
+- name: Install sudo
+  ansible.builtin.apt:
+    name: sudo
+    state: present
+
+- name: Create the ansible user
+  ansible.builtin.user:
+    name: "{{ netbird_ansible_user }}"
+    comment: "Managed by ansible/netbird-peer"
+    shell: /bin/bash
+    create_home: true
+    password_lock: true
+
+# In check mode on a fresh host the user above is only simulated, so authorized_key
+# would fail looking up its passwd entry.
+- name: Authorize the managed SSH keys
+  ansible.posix.authorized_key:
+    user: "{{ netbird_ansible_user }}"
+    path: "/home/{{ netbird_ansible_user }}/.ssh/authorized_keys"
+    key: "{{ netbird_ansible_authorized_keys | join('\n') }}"
+    exclusive: true
+  no_log: true
+  diff: false
+  when:
+    - not (ansible_check_mode
+           and (ansible_facts['getent_passwd'][netbird_ansible_user] is not defined
+                or ansible_facts['getent_passwd'][netbird_ansible_user] is none))
+
+- name: Say that authorized_keys cannot be previewed before the user exists
+  ansible.builtin.debug:
+    msg: >-
+      {{ inventory_hostname }}: user {{ netbird_ansible_user }} does not exist yet, so
+      check mode cannot preview installing authorized_keys; run without --check.
+  when:
+    - ansible_check_mode
+    - ansible_facts['getent_passwd'][netbird_ansible_user] is not defined
+      or ansible_facts['getent_passwd'][netbird_ansible_user] is none
+
+- name: Check whether visudo is installed
+  ansible.builtin.stat:
+    path: /usr/sbin/visudo
+  register: netbird_visudo
+  check_mode: false
+
+- name: Require visudo outside check mode
+  ansible.builtin.assert:
+    that: netbird_visudo.stat.exists
+    fail_msg: >-
+      /usr/sbin/visudo is missing on {{ inventory_hostname }} after installing sudo;
+      refusing to write an unvalidated sudoers drop-in or lock root.
+    quiet: true
+  when: not ansible_check_mode
+
+- name: Allow passwordless sudo for the ansible user
+  ansible.builtin.copy:
+    dest: "/etc/sudoers.d/90-{{ netbird_ansible_user }}"
+    content: "{{ netbird_ansible_user }} ALL=(ALL) NOPASSWD:ALL\n"
+    owner: root
+    group: root
+    mode: "0440"
+    validate: "{{ 'visudo -cf %s' if (netbird_visudo.stat.exists or not ansible_check_mode) else omit }}"
+
+# Prove non-root passwordless sudo works AND authorized_keys is non-empty before
+# locking the root password.
+- name: Verify passwordless sudo and authorized_keys before locking root
+  ansible.builtin.command:
+    argv: [su, -s, /bin/sh, "{{ netbird_ansible_user }}", -c, "sudo -n true"]
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Check authorized_keys is present and non-empty before locking root
+  ansible.builtin.stat:
+    path: "/home/{{ netbird_ansible_user }}/.ssh/authorized_keys"
+  register: netbird_auth_keys_stat
+  when: not ansible_check_mode
+
+- name: Refuse to lock root unless authorized_keys is non-empty
+  ansible.builtin.assert:
+    that:
+      - netbird_auth_keys_stat.stat.exists
+      - netbird_auth_keys_stat.stat.size > 0
+    fail_msg: >-
+      authorized_keys for {{ netbird_ansible_user }} is missing or empty; refusing to
+      lock the root password on {{ inventory_hostname }}.
+    quiet: true
+  when: not ansible_check_mode
+
+- name: Lock the root password
+  ansible.builtin.user:
+    name: root
+    password_lock: true

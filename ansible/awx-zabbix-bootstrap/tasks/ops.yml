@@ -119,7 +119,7 @@
     inventory: "{{ item.name }}"
     source: scm
     source_project: "{{ awx_ops_project }}"
-    source_path: "ansible/{{ item.name }}/inventory.yml"
+    source_path: "ansible/{{ item.role_dir | default(item.name) }}/inventory.yml"
     overwrite: true
     overwrite_vars: true
     update_on_launch: true
@@ -141,7 +141,7 @@
     organization: "{{ awx_ops_org }}"
     project: "{{ awx_ops_project }}"
     inventory: "{{ item.0.name }}"
-    playbook: "ansible/{{ item.0.name }}/playbook.yml"
+    playbook: "ansible/{{ item.0.role_dir | default(item.0.name) }}/playbook.yml"
     execution_environment: "{{ awx_ops_ee_name }}"
     job_type: "{{ item.1.job_type }}"
     credentials: "{{ [awx_ops_sops_credential, 'awx-guest-ssh'] + ([awx_ops_op_connect_credential] if item.0.op_connect else []) }}"
@@ -151,6 +151,8 @@
       ansible_user: "{{ awx_ops_guest_user }}"
     diff_mode: true
     verbosity: 0
+    start_at_task: ""
+    job_slice_count: 1
     timeout: "{{ item.0.timeout }}"
     allow_simultaneous: false
     ask_inventory_on_launch: false
@@ -179,7 +181,7 @@
 
 # --- access ------------------------------------------------------------------
 # Admin-only templates (k3s-embedded-registry-*, teleport-server-*,
-# pve-host-netmon-*) actively
+# pve-host-netmon-*, pve-monitoring-*, iredapd-*) actively
 # revoke Execute grants from operator teams listed in awx_ops_revoked_teams
 # and verify via the AWX REST API that zero team or direct user Execute grants
 # remain. RBAC grants for other teams/users are otherwise additive.

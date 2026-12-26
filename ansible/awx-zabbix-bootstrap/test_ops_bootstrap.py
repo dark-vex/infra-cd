@@ -4,12 +4,12 @@
 Runs real `ansible-playbook` using the `awx.awx` collection against a stateful
 in-memory HTTP stub of the AWX REST API v2 on 127.0.0.1:0. Proves:
   1. Creation of credential type (with literal Jinja-escaped injectors),
-     credentials, 13 inventories, 13 SCM inventory sources (no SOPS cred or EE),
-     26 job templates (with __limit_required__ sentinels on limit-prompting
+     credentials, 15 inventories, 15 SCM inventory sources (no SOPS cred or EE),
+     30 job templates (with __limit_required__ sentinels on limit-prompting
      templates), and Infrastructure operators team grants (20 templates only).
   2. Active revocation of pre-existing operator team Execute grants on
      admin-only templates (k3s-embedded-registry-*, teleport-server-*,
-     pve-host-netmon-*), plus
+     pve-host-netmon-*, pve-monitoring-*, iredapd-*), plus
      live API verification of zero team and zero direct user Execute grants.
   3. Idempotency: a second run reports changed=0 and failed=0.
   4. Fail-closed preflight assertions (missing age key, typo in update_secrets).
@@ -103,6 +103,8 @@ class _MockAwxState:
             obj["_credentials"] = []
             obj["_notif_error"] = []
             obj.setdefault("limit", "")
+            obj.setdefault("start_at_task", "")
+            obj.setdefault("job_slice_count", 1)
             obj.setdefault("extra_vars", "")
         elif ep == "teams":
             obj["related"]["roles"] = f"/api/v2/teams/{oid}/roles/"
@@ -172,6 +174,27 @@ class _MockAwxState:
         )
         exec_role_id = tpl["summary_fields"]["object_roles"]["execute_role"]["id"]
         self.role_teams[exec_role_id].add(mon_team["id"])
+        # Pre-seed nested-path admin-only template `iredapd-apply` with a stray
+        # operator Execute grant too, proving revocation on `role_dir` entries.
+        iredapd_inv = self.create("inventories", {"name": "iredapd", "organization": org["id"]})
+        iredapd_tpl = self.create(
+            "job_templates",
+            {
+                "name": "iredapd-apply",
+                "organization": org["id"],
+                "project": proj["id"],
+                "inventory": iredapd_inv["id"],
+                "playbook": "ansible/iredmail/iredapd/playbook.yml",
+                "execution_environment": ee["id"],
+                "job_type": "run",
+                "limit": "__limit_required__",
+                "ask_limit_on_launch": True,
+                "start_at_task": "Fetch iRedAPD sender list from 1Password Connect",
+                "job_slice_count": 2,
+            },
+        )
+        iredapd_exec_role_id = iredapd_tpl["summary_fields"]["object_roles"]["execute_role"]["id"]
+        self.role_teams[iredapd_exec_role_id].add(mon_team["id"])
         self._notif_id = notif["id"]
 
     def find_by_name(self, ep: str, name: str) -> dict[str, Any] | None:
@@ -600,16 +623,16 @@ class OpsBootstrapTests(unittest.TestCase):
         self.assertIsNotNone(self.state.find_by_name("credentials", "infra-cd-op-connect"))
         self.assertIsNotNone(self.state.find_by_name("credentials", "infra-cd-sops-ops"))
 
-        # 13 inventories + 13 SCM inventory sources with no SOPS cred or EE.
-        self.assertEqual(len(self.state.resources["inventories"]), 13)
-        self.assertEqual(len(self.state.resources["inventory_sources"]), 13)
+        # 15 inventories + 15 SCM inventory sources with no SOPS cred or EE.
+        self.assertEqual(len(self.state.resources["inventories"]), 15)
+        self.assertEqual(len(self.state.resources["inventory_sources"]), 15)
         for src in self.state.resources["inventory_sources"].values():
             self.assertEqual(src["name"], "repo")
             self.assertIsNone(src.get("credential"))
             self.assertIsNone(src.get("execution_environment"))
 
-        # 26 job templates with __limit_required__ on limit-prompting ones.
-        self.assertEqual(len(self.state.resources["job_templates"]), 26)
+        # 30 job templates with __limit_required__ on limit-prompting ones.
+        self.assertEqual(len(self.state.resources["job_templates"]), 30)
         ops_team = self.state.find_by_name("teams", "Infrastructure operators")
         self.assertIsNotNone(ops_team)
 
@@ -637,6 +660,27 @@ class OpsBootstrapTests(unittest.TestCase):
             rid = netmon_tpl["summary_fields"]["object_roles"]["execute_role"]["id"]
             self.assertEqual(self.state.role_teams[rid], set())
             self.assertEqual(self.state.role_users[rid], set())
+        for suffix in ("check", "apply"):
+            pvemon_tpl = self.state.find_by_name("job_templates", f"pve-monitoring-{suffix}")
+            self.assertIsNotNone(pvemon_tpl)
+            # Two monitoring hosts (LUG and BGY): a launch needs an explicit limit.
+            self.assertTrue(pvemon_tpl["ask_limit_on_launch"])
+            self.assertEqual(pvemon_tpl["limit"], "__limit_required__")
+            self.assertTrue(pvemon_tpl["become_enabled"])
+            self.assertEqual(set(pvemon_tpl["_credentials"]), sogo_expected_creds)
+            rid = pvemon_tpl["summary_fields"]["object_roles"]["execute_role"]["id"]
+            self.assertEqual(self.state.role_teams[rid], set())
+            self.assertEqual(self.state.role_users[rid], set())
+        for suffix in ("check", "apply"):
+            nb_tpl = self.state.find_by_name("job_templates", f"netbird-peer-{suffix}")
+            self.assertIsNotNone(nb_tpl)
+            # Two NetBird peers (BGY and LGU-2): a launch needs an explicit limit.
+            self.assertTrue(nb_tpl["ask_limit_on_launch"])
+            self.assertEqual(nb_tpl["limit"], "__limit_required__")
+            self.assertTrue(nb_tpl["become_enabled"])
+            self.assertEqual(set(nb_tpl["_credentials"]), sogo_expected_creds)
+            rid = nb_tpl["summary_fields"]["object_roles"]["execute_role"]["id"]
+            self.assertIn(ops_team["id"], self.state.role_teams[rid])
         zabbix_proxy_expected_creds = {
             self.state.find_by_name("credentials", name)["id"]
             for name in ("infra-cd-sops-ops", "awx-guest-ssh", "infra-cd-op-connect")
@@ -651,11 +695,53 @@ class OpsBootstrapTests(unittest.TestCase):
             rid = zp_tpl["summary_fields"]["object_roles"]["execute_role"]["id"]
             self.assertIn(ops_team["id"], self.state.role_teams[rid])
 
+        for suffix, expected_job_type in (("check", "check"), ("apply", "run")):
+            iredapd_tpl = self.state.find_by_name("job_templates", f"iredapd-{suffix}")
+            self.assertIsNotNone(iredapd_tpl)
+            self.assertEqual(iredapd_tpl["playbook"], "ansible/iredmail/iredapd/playbook.yml")
+            self.assertEqual(iredapd_tpl["job_type"], expected_job_type)
+            self.assertTrue(iredapd_tpl["ask_limit_on_launch"])
+            self.assertEqual(iredapd_tpl["limit"], "__limit_required__")
+            self.assertEqual(iredapd_tpl["start_at_task"], "")
+            self.assertEqual(iredapd_tpl["job_slice_count"], 1)
+            self.assertTrue(iredapd_tpl["become_enabled"])
+            self.assertEqual(iredapd_tpl["timeout"], 1800)
+            self.assertEqual(set(iredapd_tpl["_credentials"]), sogo_expected_creds)
+            rid = iredapd_tpl["summary_fields"]["object_roles"]["execute_role"]["id"]
+            self.assertEqual(self.state.role_teams[rid], set())
+            self.assertEqual(self.state.role_users[rid], set())
+        iredapd_inv = self.state.find_by_name("inventories", "iredapd")
+        self.assertIsNotNone(iredapd_inv)
+        iredapd_srcs = [
+            src
+            for src in self.state.resources["inventory_sources"].values()
+            if src["inventory"] == iredapd_inv["id"]
+        ]
+        self.assertEqual(len(iredapd_srcs), 1)
+        self.assertEqual(iredapd_srcs[0]["source_path"], "ansible/iredmail/iredapd/inventory.yml")
+        self.assertIsNone(iredapd_srcs[0].get("credential"))
+        self.assertIsNone(iredapd_srcs[0].get("execution_environment"))
+
+        operator_exec_count = 0
         for pb in self.playbooks:
-            for suffix in ("check", "apply"):
+            expected_dir = pb.get("role_dir", pb["name"])
+            inv = self.state.find_by_name("inventories", pb["name"])
+            self.assertIsNotNone(inv, f"missing inventory {pb['name']}")
+            inv_srcs = [
+                src
+                for src in self.state.resources["inventory_sources"].values()
+                if src["inventory"] == inv["id"]
+            ]
+            self.assertEqual(len(inv_srcs), 1, pb["name"])
+            self.assertEqual(inv_srcs[0]["source_path"], f"ansible/{expected_dir}/inventory.yml", pb["name"])
+            for suffix, expected_job_type in (("check", "check"), ("apply", "run")):
                 tpl_name = f"{pb['name']}-{suffix}"
                 tpl = self.state.find_by_name("job_templates", tpl_name)
                 self.assertIsNotNone(tpl, f"missing template {tpl_name}")
+                self.assertEqual(tpl["playbook"], f"ansible/{expected_dir}/playbook.yml", tpl_name)
+                self.assertEqual(tpl["job_type"], expected_job_type, tpl_name)
+                self.assertEqual(tpl["start_at_task"], "", tpl_name)
+                self.assertEqual(tpl["job_slice_count"], 1, tpl_name)
                 if pb["ask_limit"]:
                     self.assertTrue(tpl["ask_limit_on_launch"], tpl_name)
                     self.assertEqual(tpl["limit"], "__limit_required__", tpl_name)
@@ -666,10 +752,13 @@ class OpsBootstrapTests(unittest.TestCase):
                 rid = tpl["summary_fields"]["object_roles"]["execute_role"]["id"]
                 if pb["operators_execute"]:
                     self.assertIn(ops_team["id"], self.state.role_teams[rid], tpl_name)
+                    operator_exec_count += 1
                 else:
                     # Admin-only: zero team and zero user Execute grants.
                     self.assertEqual(self.state.role_teams[rid], set(), tpl_name)
                     self.assertEqual(self.state.role_users[rid], set(), tpl_name)
+
+        self.assertEqual(operator_exec_count, 20)
 
         # Second run must be idempotent (changed=0, failed=0).
         run2 = self._run_tasks(base_vars)

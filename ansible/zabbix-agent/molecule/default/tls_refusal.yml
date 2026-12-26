@@ -17,6 +17,8 @@
       ansible.builtin.include_tasks: ../../tasks/main.yml
       vars:
         zabbix_agent_tls_mode: "{{ case.mode }}"
+        zabbix_agent_tls_connect: "{{ case.tls_connect | default('unencrypted') }}"
+        zabbix_agent_server_active: "{{ case.server_active | default([]) }}"
         zabbix_agent_tls_psk_master: "{{ case.master | default(tls_vector_master) }}"
         zabbix_agent_tls_generation: "{{ case.generation | default(1) }}"
         zabbix_agent_api_conn: >-

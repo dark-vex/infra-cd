@@ -1,0 +1,40 @@
+---
+# Non-sensitive defaults for the `iredapd` group.
+# Encrypted target vars (`ansible_host`, `iredapd_expected_hostname`, optional
+# `ansible_port`) must be defined in `host_vars/<alias>.sops.yaml` (enforced by
+# Play 1 before connecting and by Play 2 before any 1Password lookup).
+#
+# The allowed sender list is fetched from 1Password Connect in `playbook.yml`
+# ONLY — never in group_vars, tasks, or templates, so Molecule never calls
+# 1Password. Dedicated item in vault `k8s_secrets`:
+#   - `iRedAPD_Login_Mismatch_Senders`, text field `list`: JSON array of
+#     lowercase ASCII e-mail addresses.
+
+iredapd_settings_path: /opt/iredapd/settings.py
+iredapd_service_name: iredapd
+iredapd_backup_dir: /var/backups/iredapd
+# Keeps `iredapd_backup_retain` TOTAL regular-file backups INCLUDING this
+# job's fresh backup (i.e. `retain - 1` prior backups).
+iredapd_backup_retain: 5
+iredapd_allow_empty_list: false
+iredapd_max_senders: 200
+# Mandatory one-node-per-launch safety limit enforced in Play 1.
+iredapd_max_nodes_per_run: 1
+# Intentional-maintenance opt-in: by default, refuse to run against a stopped
+# unit. Applies only to a CHANGED run (starts the service after writing); an
+# unchanged run never starts anything.
+iredapd_allow_inactive_start: false
+# Sustained health verification after every restart (and rollback restart).
+# Bounded in preflight: checks 1..30, interval 1..10, worst-case fits < 1800s.
+iredapd_health_checks: 5
+iredapd_health_interval: 2
+# Monotonic deadline (seconds) per tool invocation covering lock wait,
+# subprocess calls, restart, and both health windows (reserving recovery time).
+iredapd_total_deadline: 600
+# Standalone preflight `systemctl show` timeout and SIGKILL grace (seconds).
+iredapd_unit_query_timeout: 20
+iredapd_unit_query_kill_after: 5
+
+iredapd_1password_vault: k8s_secrets
+iredapd_1password_item: iRedAPD_Login_Mismatch_Senders
+iredapd_1password_field: list

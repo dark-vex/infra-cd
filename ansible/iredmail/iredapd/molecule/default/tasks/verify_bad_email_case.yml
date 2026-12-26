@@ -1,0 +1,16 @@
+---
+- name: Verify malformed e-mail address fails with exact task and message
+  block:
+    - name: Import preflight with malformed e-mail address
+      ansible.builtin.import_tasks: ../../../tasks/preflight.yml
+      vars:
+        iredapd_login_mismatch_senders_raw: "{{ bad_email_json }}"
+    - name: Fail if malformed e-mail passed
+      ansible.builtin.fail:
+        msg: "SENTINEL"
+  rescue:
+    - name: Assert exact task and message for malformed e-mail
+      ansible.builtin.assert:
+        that:
+          - ansible_failed_task.name == 'Assert every iRedAPD sender entry is a valid lowercase e-mail address'
+          - ansible_failed_result.msg == msg_email

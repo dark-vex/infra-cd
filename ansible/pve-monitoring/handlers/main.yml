@@ -7,8 +7,10 @@
   ansible.builtin.systemd:
     name: pve-exporter
     state: restarted
+  when: not ansible_check_mode or (pve_mon_exporter_unit_stat.stat.exists | default(false))
 
 - name: Restart alloy
   ansible.builtin.systemd:
     name: alloy
     state: restarted
+  when: not ansible_check_mode or (pve_mon_alloy_unit_stat.stat.exists | default(false))

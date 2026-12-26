@@ -1,0 +1,177 @@
+---
+# Reconciles global Zabbix autoregistration TLS settings (CODE-178) via a local
+# Python 3 stdlib JSON-RPC helper.
+#
+# Step 1 inspects autoregistration.get WITHOUT decrypting the TLS-PSK master, so
+# routine runs where tls_accept already matches desired never read tls-psk.sops.yaml.
+# When an update to PSK/mixed IS pending (including in check mode), Step 2 loads the
+# master and derives a domain-separated global autoregistration PSK.
+# Step 3 reconciles autoregistration.update (no-op in check mode).
+#
+# Credentials, master, and derived PSK values stay on stdin with no_log: true; stdout
+# emits only sanitized integer/boolean status fields.
+# Note: Zabbix API autoregistration PSK fields are write-only, so initial adoption
+# onto an already-PSK instance or any master/generation rotation MUST pass
+# -e zabbix_hosts_autoregistration_force_rekey=true.
+- name: Refuse malformed autoregistration control inputs
+  ansible.builtin.assert:
+    that:
+      - zabbix_hosts_autoregistration_tls_accept is integer
+      - zabbix_hosts_autoregistration_tls_accept is not boolean
+      - zabbix_hosts_autoregistration_tls_accept in [1, 2, 3]
+      - (zabbix_hosts_autoregistration_force_rekey | string | lower) in ['true', 'false']
+      - (ansible_httpapi_validate_certs | default(true) | string | lower) in ['true', 'false']
+      - (zabbix_hosts_autoregistration_dry_run_override | default(false) | string | lower) in ['true', 'false']
+    fail_msg: >-
+      zabbix_hosts_autoregistration_tls_accept must be integer 1, 2, or 3 (pass as JSON
+      with -e '{"zabbix_hosts_autoregistration_tls_accept": 2}'), and
+      zabbix_hosts_autoregistration_force_rekey / ansible_httpapi_validate_certs /
+      zabbix_hosts_autoregistration_dry_run_override must be true or false.
+    quiet: true
+
+- name: Inspect current global autoregistration TLS settings
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_playbook_python }}"
+      - "{{ zabbix_hosts_files_dir }}/reconcile_autoregistration.py"
+    stdin: >-
+      {{
+        {
+          'action': 'inspect',
+          'api_url': zabbix_hosts_api_url,
+          'auth_token': ansible_zabbix_auth_key | default(''),
+          'username': ansible_user | default(''),
+          'password': ansible_httpapi_pass | default(''),
+          'validate_certs': ansible_httpapi_validate_certs | default(true) | bool,
+          'desired_tls_accept': zabbix_hosts_autoregistration_tls_accept,
+          'force_rekey': zabbix_hosts_autoregistration_force_rekey | bool,
+          'check_mode': ((ansible_check_mode | bool) or (zabbix_hosts_autoregistration_dry_run_override | default(false) | bool))
+        } | to_json
+      }}
+  delegate_to: localhost
+  register: zabbix_hosts_autoreg_inspect_result
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Fail with sanitized message if autoregistration inspect failed
+  ansible.builtin.fail:
+    msg: >-
+      {{
+        (zabbix_hosts_autoreg_inspect_result.stdout | from_json).error
+        if (zabbix_hosts_autoreg_inspect_result.stdout | trim | regex_search('^\{'))
+        else (
+          'reconcile_autoregistration.py inspect failed (rc='
+          ~ (zabbix_hosts_autoreg_inspect_result.rc | string)
+          ~ ') with non-JSON output'
+        )
+      }}
+  when: zabbix_hosts_autoreg_inspect_result.rc != 0
+
+- name: Parse autoregistration inspect result
+  ansible.builtin.set_fact:
+    zabbix_hosts_autoreg_inspect: "{{ zabbix_hosts_autoreg_inspect_result.stdout | from_json }}"
+
+- name: Load the TLS-PSK master for global autoregistration update
+  community.sops.load_vars:
+    file: "{{ zabbix_hosts_tls_master_file }}"
+  delegate_to: localhost
+  no_log: true
+  check_mode: false
+  when:
+    - zabbix_hosts_autoreg_inspect.needs_update | bool
+    - zabbix_hosts_autoregistration_tls_accept in [2, 3]
+    - zabbix_agent_tls_psk_master is not defined
+
+- name: Load the shared PSK derivation for autoregistration
+  ansible.builtin.include_vars:
+    file: "{{ zabbix_hosts_tls_derivation_file }}"
+  when:
+    - zabbix_hosts_autoreg_inspect.needs_update | bool
+    - zabbix_hosts_autoregistration_tls_accept in [2, 3]
+
+- name: Check the shape of the master, generation, and autoregistration identity
+  ansible.builtin.set_fact:
+    zabbix_hosts_autoreg_master_ok: "{{ zabbix_agent_tls_psk_master | default('') is match('^[0-9a-f]{64}\\Z') }}"
+    zabbix_hosts_autoreg_generation_ok: "{{ zabbix_agent_tls_generation | string is match('^[1-9][0-9]{0,5}\\Z') }}"
+    zabbix_hosts_autoreg_identity_ok: "{{ zabbix_autoreg_tls_identity | default('') is match('^zbx-autoreg-[0-9a-f]{16}-g[1-9][0-9]{0,5}\\Z') }}"
+  no_log: true
+  when:
+    - zabbix_hosts_autoreg_inspect.needs_update | bool
+    - zabbix_hosts_autoregistration_tls_accept in [2, 3]
+
+- name: Refuse a missing or malformed master, generation, or autoregistration identity
+  ansible.builtin.assert:
+    that:
+      - zabbix_hosts_autoreg_master_ok | bool
+      - zabbix_hosts_autoreg_generation_ok | bool
+      - zabbix_hosts_autoreg_identity_ok | bool
+    fail_msg: >-
+      Global autoregistration TLS-PSK needs zabbix_agent_tls_psk_master (64 lowercase
+      hex characters), positive integer zabbix_agent_tls_generation, and a valid derived
+      autoregistration identity.
+    quiet: true
+  when:
+    - zabbix_hosts_autoreg_inspect.needs_update | bool
+    - zabbix_hosts_autoregistration_tls_accept in [2, 3]
+
+- name: Reconcile global autoregistration TLS settings
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_playbook_python }}"
+      - "{{ zabbix_hosts_files_dir }}/reconcile_autoregistration.py"
+    stdin: >-
+      {{
+        {
+          'action': 'reconcile',
+          'api_url': zabbix_hosts_api_url,
+          'auth_token': ansible_zabbix_auth_key | default(''),
+          'username': ansible_user | default(''),
+          'password': ansible_httpapi_pass | default(''),
+          'validate_certs': ansible_httpapi_validate_certs | default(true) | bool,
+          'desired_tls_accept': zabbix_hosts_autoregistration_tls_accept,
+          'force_rekey': zabbix_hosts_autoregistration_force_rekey | bool,
+          'check_mode': ((ansible_check_mode | bool) or (zabbix_hosts_autoregistration_dry_run_override | default(false) | bool))
+        }
+        | combine(
+            {'tls_psk_identity': zabbix_autoreg_tls_identity, 'tls_psk': zabbix_autoreg_tls_key}
+            if (zabbix_hosts_autoregistration_tls_accept in [2, 3])
+            else {}
+          )
+        | to_json
+      }}
+  delegate_to: localhost
+  register: zabbix_hosts_autoreg_result
+  changed_when: >-
+    zabbix_hosts_autoreg_result.rc == 0
+    and (zabbix_hosts_autoreg_result.stdout | trim | length > 0)
+    and ((zabbix_hosts_autoreg_result.stdout | from_json).changed | bool)
+  failed_when: false
+  check_mode: false
+  no_log: true
+  when: zabbix_hosts_autoreg_inspect.needs_update | bool
+
+- name: Fail with sanitized message if autoregistration reconcile failed
+  ansible.builtin.fail:
+    msg: >-
+      {{
+        (zabbix_hosts_autoreg_result.stdout | from_json).error
+        if (zabbix_hosts_autoreg_result.stdout | trim | regex_search('^\{'))
+        else (
+          'reconcile_autoregistration.py reconcile failed (rc='
+          ~ (zabbix_hosts_autoreg_result.rc | string)
+          ~ ') with non-JSON output'
+        )
+      }}
+  when:
+    - zabbix_hosts_autoreg_inspect.needs_update | bool
+    - zabbix_hosts_autoreg_result.rc != 0
+
+- name: Report global autoregistration TLS reconciliation result
+  ansible.builtin.debug:
+    msg: "{{ zabbix_hosts_autoreg_result.stdout | from_json }}"
+  when:
+    - zabbix_hosts_autoreg_inspect.needs_update | bool
+    - zabbix_hosts_autoreg_result.rc == 0
+    - ((zabbix_hosts_autoreg_result.stdout | from_json).changed | bool)
