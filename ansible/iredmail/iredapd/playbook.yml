@@ -1,0 +1,129 @@
+---
+# Updates ALLOWED_LOGIN_MISMATCH_SENDERS in /opt/iredapd/settings.py on mail
+# policy nodes, one node per launch (`iredapd_max_nodes_per_run: 1`,
+# `serial: 1`, `any_errors_fatal: true`). Parses the entire source AST without
+# executing it, validates the rewritten candidate by AST round-trip and
+# `python3 -m py_compile`, serializes cooperating runs with an exclusive lock,
+# verifies snapshot identity and digest before atomic replace, tracks durable
+# pending state until sustained service health passes, and rolls back under
+# digest/backup guards on restart or health-check failure.
+#
+# Encrypted host vars prerequisite:
+#   `host_vars/<alias>.sops.yaml` must define BOTH:
+#     - `ansible_host`              : real target IP/address
+#     - `iredapd_expected_hostname` : live target short hostname
+#   Play 1 enforces both (and single-node selection) before any SSH connection
+#   or fact gathering; Play 2 verifies Play 1's guard fact before `setup`, and
+#   verifies the live short hostname matches before reading 1Password.
+#
+# 1Password prerequisite:
+#   Create dedicated item `iRedAPD_Login_Mismatch_Senders` in vault
+#   `k8s_secrets` (readable by the AWX Connect token's vault grant) with text field `list` containing a JSON
+#   array of lowercase ASCII e-mail addresses (e.g. ["sender@example.invalid"]).
+#
+# Rotation = update the 1Password item, then launch via AWX (admin-only,
+# one node per launch):
+#   scripts/awx-run.py launch iredapd-check --limit <alias>
+#   scripts/awx-run.py launch iredapd-apply --limit <alias> --check-job <id> --confirm-apply
+
+- name: Verify encrypted target connection vars before connecting
+  hosts: iredapd
+  connection: local
+  become: false
+  gather_facts: false
+  any_errors_fatal: true
+
+  tasks:
+    - name: Run pre-connection target variable checks
+      ansible.builtin.import_tasks: tasks/preflight_target.yml
+
+- name: Update iRedAPD login mismatch senders
+  hosts: iredapd
+  become: true
+  gather_facts: false
+  serial: 1
+  any_errors_fatal: true
+
+  vars:
+    iredapd_files_dir: "{{ playbook_dir }}/files"
+    # Lazy lookup definition resolved ONCE in pre_tasks below (never in
+    # group_vars/tasks/templates, so Molecule never calls 1Password).
+    iredapd_login_mismatch_senders_lookup: >-
+      {{ lookup('community.general.onepassword',
+                 iredapd_1password_item,
+                 vault=iredapd_1password_vault,
+                 field=iredapd_1password_field,
+                 connect_host=lookup('env', 'OP_CONNECT_HOST'),
+                 connect_token=lookup('env', 'OP_CONNECT_TOKEN')) | trim }}
+
+  pre_tasks:
+    - name: Assert Play 1 target guard completed before connecting
+      ansible.builtin.assert:
+        that:
+          - iredapd_target_guard_ok | default(false) | bool
+        fail_msg: >-
+          Play 1 target guard did not complete before connecting. Do not use
+          --start-at-task to bypass encrypted host_vars validation.
+        quiet: true
+
+    - name: Gather target facts
+      ansible.builtin.setup:
+      when: iredapd_target_guard_ok | default(false) | bool
+
+    - name: Assert Play 1 target guard completed before host checks
+      ansible.builtin.assert:
+        that:
+          - iredapd_target_guard_ok | default(false) | bool
+        fail_msg: >-
+          Play 1 target guard did not complete before connecting. Do not use
+          --start-at-task to bypass encrypted host_vars validation.
+        quiet: true
+
+    - name: Verify target runtime and mandatory expected hostname before reading credentials
+      ansible.builtin.import_tasks: tasks/preflight_host.yml
+
+    - name: Assert target and host guards completed before reading 1Password
+      ansible.builtin.assert:
+        that:
+          - iredapd_target_guard_ok | default(false) | bool
+          - iredapd_host_guard_ok | default(false) | bool
+        fail_msg: >-
+          Target and host identity guards must pass before reading 1Password.
+          Do not use --start-at-task to bypass Play 1 or host verification.
+        quiet: true
+
+    - name: Resolve iRedAPD sender list once from 1Password Connect
+      block:
+        - name: Fetch iRedAPD sender list from 1Password Connect
+          ansible.builtin.set_fact:
+            iredapd_login_mismatch_senders_raw: "{{ iredapd_login_mismatch_senders_lookup }}"
+          when:
+            - iredapd_target_guard_ok | default(false) | bool
+            - iredapd_host_guard_ok | default(false) | bool
+          no_log: true
+          diff: false
+      rescue:
+        - name: Fail visibly when iRedAPD 1Password Connect lookup fails
+          ansible.builtin.fail:
+            msg: >-
+              Failed to read iRedAPD sender list from 1Password item
+              '{{ iredapd_1password_item | default("iRedAPD_Login_Mismatch_Senders") }}'
+              in vault '{{ iredapd_1password_vault | default("k8s_secrets") }}'
+              (expected field:
+              '{{ iredapd_1password_field | default("list") }}').
+              Verify OP_CONNECT_HOST, OP_CONNECT_TOKEN, Connect vault ACLs,
+              and that the item exists.
+
+    - name: Assert target and host guards completed for 1Password lookup
+      ansible.builtin.assert:
+        that:
+          - iredapd_target_guard_ok | default(false) | bool
+          - iredapd_host_guard_ok | default(false) | bool
+        fail_msg: >-
+          Target and host identity guards must pass before reading 1Password.
+          Do not use --start-at-task to bypass Play 1 or host verification.
+        quiet: true
+
+  tasks:
+    - name: Run iRedAPD settings update tasks
+      ansible.builtin.import_tasks: tasks/main.yml

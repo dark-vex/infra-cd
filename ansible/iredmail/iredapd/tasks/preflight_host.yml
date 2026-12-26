@@ -1,0 +1,66 @@
+---
+# Host identity and runtime guard executed after fact gathering and before any
+# 1Password Connect lookup or host-modifying task.
+
+- name: Evaluate target runtime facts
+  ansible.builtin.set_fact:
+    iredapd_runtime_ok: >-
+      {{ (ansible_facts['system'] is defined)
+         and (ansible_facts['system'] == 'Linux')
+         and (ansible_facts['service_mgr'] is defined)
+         and (ansible_facts['service_mgr'] == 'systemd') }}
+  no_log: true
+  diff: false
+
+- name: Assert target is a Linux host managed by systemd
+  ansible.builtin.assert:
+    that:
+      - iredapd_runtime_ok | bool
+    fail_msg: "iredapd supports Linux hosts managed by systemd only."
+    quiet: true
+
+- name: Evaluate mandatory expected hostname check without logging values
+  ansible.builtin.set_fact:
+    iredapd_expected_host_valid: >-
+      {{ (iredapd_expected_hostname is defined)
+         and (iredapd_expected_hostname is string)
+         and ((iredapd_expected_hostname | length) > 0)
+         and ((iredapd_expected_hostname | trim) == iredapd_expected_hostname)
+         and ((iredapd_expected_hostname.split() | length) == 1) }}
+    iredapd_hostname_matches: >-
+      {{ (iredapd_expected_hostname is defined)
+         and (iredapd_expected_hostname is string)
+         and (ansible_facts['hostname'] is defined)
+         and (ansible_facts['hostname'] == iredapd_expected_hostname) }}
+  no_log: true
+  diff: false
+
+- name: Assert iredapd_expected_hostname is defined and non-empty
+  ansible.builtin.assert:
+    that:
+      - iredapd_expected_host_valid | bool
+    fail_msg: >-
+      iredapd_expected_hostname is missing, empty, or contains whitespace.
+      Define the expected target hostname in host_vars/<alias>.sops.yaml
+      before running iredapd.
+    quiet: true
+
+- name: Assert target hostname matches expected host
+  ansible.builtin.assert:
+    that:
+      - iredapd_hostname_matches | bool
+    fail_msg: >-
+      Target hostname does not match iredapd_expected_hostname. Verify
+      ansible_host and iredapd_expected_hostname in
+      host_vars/<alias>.sops.yaml before proceeding.
+    quiet: true
+
+- name: Record live host guard completion
+  ansible.builtin.set_fact:
+    iredapd_host_guard_ok: true
+  when:
+    - iredapd_runtime_ok | default(false) | bool
+    - iredapd_expected_host_valid | default(false) | bool
+    - iredapd_hostname_matches | default(false) | bool
+  no_log: true
+  diff: false

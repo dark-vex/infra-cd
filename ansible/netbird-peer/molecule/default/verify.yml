@@ -15,6 +15,17 @@
           - "'tasks/main.yml' in playbook_text"
           - "'community.general.onepassword' in playbook_text"
 
+    - name: Read bootstrap.yml wiring
+      ansible.builtin.set_fact:
+        bootstrap_text: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../../bootstrap.yml') }}"
+
+    - name: bootstrap.yml imports bootstrap-user.yml, pins root, and reads keys from 1Password
+      ansible.builtin.assert:
+        that:
+          - "'tasks/bootstrap-user.yml' in bootstrap_text"
+          - "'ansible_user: root' in bootstrap_text"
+          - "'community.general.onepassword' in bootstrap_text"
+
 - name: Verify the peer
   hosts: all
   become: true
@@ -85,13 +96,112 @@
       ansible.builtin.command: nft list table inet bgy_isolation
       register: isolation_table
       changed_when: false
+      when: inventory_hostname != 'netbird-peer-ubuntu2404'
 
     - name: Forwarding between the LAN and the DMZ leg is dropped in both directions
       ansible.builtin.assert:
         that:
           - isolation_table.stdout is search('iifname "eth0" oifname "eth1".*drop')
           - isolation_table.stdout is search('iifname "eth1" oifname "eth0".*drop')
+      when: inventory_hostname != 'netbird-peer-ubuntu2404'
 
-    - name: The isolation unit is enabled
+    - name: The isolation unit is enabled on multi-NIC peers
       ansible.builtin.assert:
         that: ansible_facts.services['netbird-peer-isolation.service'].status == 'enabled'
+      when: inventory_hostname != 'netbird-peer-ubuntu2404'
+
+    - name: Single-NIC peer does not install the isolation unit
+      ansible.builtin.stat:
+        path: /etc/systemd/system/netbird-peer-isolation.service
+      register: isolation_unit_stat
+      when: inventory_hostname == 'netbird-peer-ubuntu2404'
+
+    - name: Confirm isolation unit is absent on single-NIC peer
+      ansible.builtin.assert:
+        that: not isolation_unit_stat.stat.exists
+      when: inventory_hostname == 'netbird-peer-ubuntu2404'
+
+    - name: Check NetBird Zabbix probe scripts and status file
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /usr/local/sbin/netbird-zabbix-status-probe
+        - /usr/local/bin/zabbix-netbird-connected.sh
+        - /run/netbird-zabbix/connected
+      register: nb_zbx_stats
+
+    - name: Probe scripts and status file exist with expected modes
+      ansible.builtin.assert:
+        that:
+          - nb_zbx_stats.results[0].stat.exists
+          - nb_zbx_stats.results[0].stat.mode == '0755'
+          - nb_zbx_stats.results[1].stat.exists
+          - nb_zbx_stats.results[1].stat.mode == '0755'
+          - nb_zbx_stats.results[2].stat.exists
+          - nb_zbx_stats.results[2].stat.mode == '0644'
+
+    - name: Check status timer enabled and active state via systemctl
+      ansible.builtin.command: "systemctl {{ item }} netbird-zabbix-status.timer"  # noqa: command-instead-of-module
+      loop:
+        - is-enabled
+        - is-active
+      register: nb_timer_state
+      changed_when: false
+
+    - name: Status timer is enabled and active
+      ansible.builtin.assert:
+        that:
+          - nb_timer_state.results[0].stdout | trim == 'enabled'
+          - nb_timer_state.results[1].stdout | trim == 'active'
+
+    - name: Reader returns 0 when not joined
+      ansible.builtin.command: /usr/local/bin/zabbix-netbird-connected.sh
+      register: nb_reader_zero
+      changed_when: false
+
+    - name: Confirm reader returned 0 for disconnected peer
+      ansible.builtin.assert:
+        that: nb_reader_zero.stdout | trim == '0'
+
+    - name: Reader fail-closed matrix (fresh, stale, future, malformed, symlink, unprivileged) and probe run
+      ansible.builtin.shell: |
+        set -eu
+        systemctl stop netbird-zabbix-status.timer
+        orig="$(cat /run/netbird-zabbix/connected)"
+        target="$(mktemp /run/netbird-zabbix/.target.XXXXXX)"
+        restore() {
+          rm -f /run/netbird-zabbix/connected "$target"
+          printf '%s\n' "$orig" >/run/netbird-zabbix/connected
+          chmod 0644 /run/netbird-zabbix/connected
+          systemctl start netbird-zabbix-status.timer
+        }
+        trap restore EXIT
+        printf '1\n' >/run/netbird-zabbix/connected
+        chmod 0644 /run/netbird-zabbix/connected
+        fresh="$(/usr/local/bin/zabbix-netbird-connected.sh)"
+        unpriv="$(su -s /bin/sh nobody -c /usr/local/bin/zabbix-netbird-connected.sh)"
+        touch -d '5 minutes ago' /run/netbird-zabbix/connected
+        stale="$(/usr/local/bin/zabbix-netbird-connected.sh)"
+        touch -d '5 minutes' /run/netbird-zabbix/connected
+        future="$(/usr/local/bin/zabbix-netbird-connected.sh)"
+        printf ' 1\n' >/run/netbird-zabbix/connected
+        padded="$(/usr/local/bin/zabbix-netbird-connected.sh)"
+        printf '1 foo\n' >/run/netbird-zabbix/connected
+        trailing="$(/usr/local/bin/zabbix-netbird-connected.sh)"
+        printf '1\n' >"$target"
+        chmod 0644 "$target"
+        ln -sf "$target" /run/netbird-zabbix/connected
+        symlinked="$(/usr/local/bin/zabbix-netbird-connected.sh)"
+        rm -f /run/netbird-zabbix/connected "$target"
+        /usr/local/sbin/netbird-zabbix-status-probe
+        after_probe="$(/usr/local/bin/zabbix-netbird-connected.sh)"
+        printf '%s:%s:%s:%s:%s:%s:%s:%s\n' \
+          "$fresh" "$unpriv" "$stale" "$future" "$padded" "$trailing" "$symlinked" "$after_probe"
+      args:
+        executable: /bin/sh
+      register: nb_reader_matrix
+      changed_when: false
+
+    - name: Confirm reader matrix and probe output
+      ansible.builtin.assert:
+        that: nb_reader_matrix.stdout | trim == '1:1:0:0:0:0:0:0'

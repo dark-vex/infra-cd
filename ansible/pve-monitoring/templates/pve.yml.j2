@@ -1,5 +1,7 @@
 default:
-  user: {{ pve_token_id }}
-  token_name: "exporter"
+  # pve_token_id is the full token ID <user>@<realm>!<tokenname>; the exporter wants the two
+  # halves separately (it builds user!token_name itself), so split it here.
+  user: "{{ pve_token_id.split('!')[0] }}"
+  token_name: "{{ pve_token_id.split('!')[1] }}"
   token_value: "{{ pve_token_secret }}"
   verify_ssl: false

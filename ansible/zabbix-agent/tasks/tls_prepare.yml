@@ -53,25 +53,40 @@
 # carries the key generation and a hash of the master, so a rotation (new generation or new
 # master) and a host moving to psk still have to run one at a time (-e zabbix_agent_serial=1),
 # while a routine run over hosts that are already psk-only is a no-op.
+- name: Work out whether this host needs the pre-PSK server guard
+  ansible.builtin.set_fact:
+    zabbix_agent_active_psk: >-
+      {{ (zabbix_agent_server_active | length > 0)
+         and (zabbix_agent_tls_connect == 'psk') }}
+    zabbix_agent_tls_needs_guard: >-
+      {{ (zabbix_agent_tls_mode == 'psk')
+         or ((zabbix_agent_server_active | length > 0)
+             and (zabbix_agent_tls_connect == 'psk')) }}
+
 - name: Work out whether this host already runs exactly the psk config this run would write
   ansible.builtin.set_fact:
     zabbix_agent_tls_already_target: >-
       {{ (zabbix_agent_current_conf.content | default('') | b64decode).splitlines()
-         is superset(['TLSAccept=psk', 'TLSPSKIdentity=' ~ zabbix_agent_tls_identity]) }}
+         is superset(
+           (['TLSAccept=psk'] if zabbix_agent_tls_mode == 'psk' else [])
+           + (['TLSConnect=psk'] if (zabbix_agent_active_psk | bool) else [])
+           + ['TLSPSKIdentity=' ~ zabbix_agent_tls_identity]
+         ) }}
   vars:
     zabbix_tls_name: "{{ inventory_hostname }}"
   no_log: true
-  when: zabbix_agent_tls_mode == 'psk'
+  when: zabbix_agent_tls_needs_guard | bool
 
 - name: Refuse psk unless the run is one host at a time or this host needs no change
   ansible.builtin.assert:
     that: ansible_play_batch | length == 1 or zabbix_agent_tls_already_target | bool
     fail_msg: >-
-      zabbix_agent_tls_mode=psk needs a serial run unless the host already runs this psk
-      config: add -e zabbix_agent_serial=1 (this batch has {{ ansible_play_batch | length }}
-      hosts and {{ inventory_hostname }} would change). Nothing was changed.
+      zabbix_agent_tls_mode=psk or active-check TLSConnect=psk needs a serial run unless
+      the host already runs this psk config: add -e zabbix_agent_serial=1 (this batch has
+      {{ ansible_play_batch | length }} hosts and {{ inventory_hostname }} would change).
+      Nothing was changed.
     quiet: true
-  when: zabbix_agent_tls_mode == 'psk'
+  when: zabbix_agent_tls_needs_guard | bool
 
 - name: Load the Zabbix API connection for the psk guard
   community.sops.load_vars:
@@ -82,13 +97,14 @@
   no_log: true
   check_mode: false
   when:
-    - zabbix_agent_tls_mode == 'psk'
+    - zabbix_agent_tls_needs_guard | bool
     - zabbix_agent_api_conn is not defined
 
 # The Zabbix API is the only place that can say the SERVER side is already speaking PSK to
 # this host. tls_connect alone is not enough (the key and identity are write-only, so it
 # cannot show they match what this run installs): zabbix-hosts also tags the host with the
-# generation of the key it pushed, and the two must agree.
+# generation of the key it pushed, and the two must agree. Active-check PSK also requires
+# tls_accept in [2, 3] (psk-only or mixed).
 - name: Ask the Zabbix API for the host record
   ansible.builtin.uri:
     url: >-
@@ -107,7 +123,7 @@
       id: 1
       method: host.get
       params:
-        output: [hostid, tls_connect]
+        output: [hostid, tls_connect, tls_accept]
         selectTags: [tag, value]
         filter:
           host: ["{{ inventory_hostname }}"]
@@ -119,32 +135,42 @@
   changed_when: false
   check_mode: false
   no_log: true
-  when: zabbix_agent_tls_mode == 'psk'
+  when: zabbix_agent_tls_needs_guard | bool
 
 - name: Work out what the host record says
   ansible.builtin.set_fact:
     zabbix_agent_tls_guard_found: "{{ (zabbix_agent_tls_guard_response.json.result | default([])) | length == 1 }}"
     zabbix_agent_tls_guard_psk: >-
       {{ (zabbix_agent_tls_guard_response.json.result | default([{}]) | first | default({})).get('tls_connect', '') | string == '2' }}
+    zabbix_agent_tls_guard_accept_psk: >-
+      {{ (zabbix_agent_tls_guard_response.json.result | default([{}]) | first | default({})).get('tls_accept', '') | string in ['2', '3'] }}
+    zabbix_agent_tls_guard_accept_plain: >-
+      {{ (zabbix_agent_tls_guard_response.json.result | default([{}]) | first | default({})).get('tls_accept', '') | string != '2' }}
     zabbix_agent_tls_guard_generation: >-
       {{ (zabbix_agent_tls_guard_response.json.result | default([{}]) | first | default({})).get('tags', [])
          | selectattr('tag', 'equalto', 'tls_psk_generation')
          | map(attribute='value') | list | first | default('') | string
          == (zabbix_agent_tls_generation | string) }}
   no_log: true
-  when: zabbix_agent_tls_mode == 'psk'
+  when: zabbix_agent_tls_needs_guard | bool
 
 - name: Refuse psk until the Zabbix host record already uses this host's key generation
   ansible.builtin.assert:
     that:
       - zabbix_agent_tls_guard_found | bool
-      - zabbix_agent_tls_guard_psk | bool
+      - zabbix_agent_tls_mode != 'psk' or (zabbix_agent_tls_guard_psk | bool)
+      - not (zabbix_agent_active_psk | bool) or (zabbix_agent_tls_guard_accept_psk | bool)
+      - (zabbix_agent_server_active | length == 0)
+        or (zabbix_agent_tls_connect != 'unencrypted')
+        or (zabbix_agent_tls_guard_accept_plain | bool)
       - zabbix_agent_tls_guard_generation | bool
     fail_msg: >-
-      {{ inventory_hostname }}: not switching to psk-only, the Zabbix host record is not
-      ready (found once: {{ zabbix_agent_tls_guard_found }}, tls_connect=PSK:
-      {{ zabbix_agent_tls_guard_psk }}, tag tls_psk_generation equals
+      Not switching TLS state: the Zabbix host record is not ready
+      (found once: {{ zabbix_agent_tls_guard_found }}, tls_connect=PSK:
+      {{ zabbix_agent_tls_guard_psk }}, tls_accept in [2,3]:
+      {{ zabbix_agent_tls_guard_accept_psk }}, tls_accept allows plain:
+      {{ zabbix_agent_tls_guard_accept_plain }}, tag tls_psk_generation equals
       {{ zabbix_agent_tls_generation }}: {{ zabbix_agent_tls_guard_generation }}). Run
       ansible/zabbix-hosts with zabbix_hosts_tls_enable first; nothing was changed.
     quiet: true
-  when: zabbix_agent_tls_mode == 'psk'
+  when: zabbix_agent_tls_needs_guard | bool

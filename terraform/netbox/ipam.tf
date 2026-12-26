@@ -520,6 +520,13 @@ resource "netbox_ip_address" "gozzi_zabbix_proxy_lgu_eth0" {
   virtual_machine_interface_id = netbox_virtual_machine_interface.gozzi_zabbix_proxy_lgu_eth0.id
 }
 
+# Secondary NetBird routing peer for LGU (CODE-176, terraform/proxmox/gozzi-hpelvisor/netbird-lxc.tf)
+resource "netbox_ip_address" "hpelvisor_netbird_lgu_2_lxc_eth0" {
+  ip_address                   = local.ips.vms.netbird_lgu_2
+  status                       = "active"
+  virtual_machine_interface_id = netbox_virtual_machine_interface.hpelvisor_netbird_lgu_2_lxc_eth0.id
+}
+
 resource "netbox_ip_address" "hpelvisor_dolibarr_test_lxc" {
   ip_address                   = local.ips.vms.dolibarr_test
   status                       = "active"

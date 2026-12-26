@@ -1,5 +1,12 @@
 ---
 # ---------------------------------------------------------------------------
+# Preflight: validate OS, inventory inputs, and secret shapes without logging
+# ---------------------------------------------------------------------------
+
+- name: Run preflight checks
+  ansible.builtin.import_tasks: preflight.yml
+
+# ---------------------------------------------------------------------------
 # System prerequisites
 # ---------------------------------------------------------------------------
 
@@ -7,6 +14,7 @@
   ansible.builtin.apt:
     update_cache: true
     cache_valid_time: 3600
+  check_mode: false
 
 - name: Install system dependencies
   ansible.builtin.apt:
@@ -18,6 +26,7 @@
       - gnupg
       - python3-debian  # required by ansible.builtin.deb822_repository
     state: present
+  register: pve_mon_apt_prereqs
 
 # ---------------------------------------------------------------------------
 # prometheus-pve-exporter
@@ -30,6 +39,25 @@
     shell: /usr/sbin/nologin
     create_home: false
 
+- name: Check whether pve-exporter user exists (for fresh-host check mode)
+  ansible.builtin.command: "getent passwd {{ pve_exporter_user }}"
+  register: pve_mon_exporter_user_check
+  changed_when: false
+  failed_when: pve_mon_exporter_user_check.rc not in [0, 2]
+  check_mode: false
+
+- name: Check whether pip3 exists (for fresh-host check mode)
+  ansible.builtin.stat:
+    path: /usr/bin/pip3
+  register: pve_mon_pip3_stat
+  check_mode: false
+
+- name: Check whether pve-exporter systemd unit exists (for fresh-host check mode)
+  ansible.builtin.stat:
+    path: /etc/systemd/system/pve-exporter.service
+  register: pve_mon_exporter_unit_stat
+  check_mode: false
+
 - name: Create pve-exporter config directory
   ansible.builtin.file:
     path: "{{ pve_exporter_config_dir }}"
@@ -37,6 +65,7 @@
     owner: "{{ pve_exporter_user }}"
     group: "{{ pve_exporter_user }}"
     mode: "0750"
+  when: not ansible_check_mode or pve_mon_exporter_user_check.rc == 0
 
 # --break-system-packages: target LXCs run Ubuntu 24.04 (PEP 668-enforced
 # Python), and pve-exporter.service.j2's ExecStart hardcodes the console-script
@@ -47,6 +76,15 @@
     executable: pip3
     state: present
     extra_args: --break-system-packages
+  when: not ansible_check_mode or pve_mon_pip3_stat.stat.exists
+
+- name: Say that pve-exporter pip install cannot be previewed in check mode
+  ansible.builtin.debug:
+    msg: >-
+      {{ inventory_hostname }}: /usr/bin/pip3 is not installed yet, so a check
+      run cannot preview the prometheus-pve-exporter pip install; apply after
+      reviewing preflight and prerequisite package changes.
+  when: ansible_check_mode and not pve_mon_pip3_stat.stat.exists
 
 - name: Deploy pve-exporter config
   ansible.builtin.template:
@@ -55,6 +93,9 @@
     owner: "{{ pve_exporter_user }}"
     group: "{{ pve_exporter_user }}"
     mode: "0600"
+  when: not ansible_check_mode or pve_mon_exporter_user_check.rc == 0
+  no_log: true
+  diff: false
   notify: Restart pve-exporter
 
 - name: Deploy pve-exporter systemd unit
@@ -73,12 +114,14 @@
     name: pve-exporter
     enabled: true
     daemon_reload: true
+  when: not ansible_check_mode or pve_mon_exporter_unit_stat.stat.exists
 
 - name: Start pve-exporter service
   ansible.builtin.systemd:
     name: pve-exporter
     state: started
   changed_when: false
+  when: not ansible_check_mode or pve_mon_exporter_unit_stat.stat.exists
 
 # ---------------------------------------------------------------------------
 # Grafana Alloy
@@ -86,10 +129,13 @@
 
 - name: Add Grafana APT GPG key
   ansible.builtin.shell: |
+    set -o pipefail
     curl -fsSL https://apt.grafana.com/gpg.key \
       | gpg --dearmor -o /usr/share/keyrings/grafana.gpg
   args:
+    executable: /bin/bash
     creates: /usr/share/keyrings/grafana.gpg
+  register: pve_mon_grafana_key
 
 # apt_repository is deprecated (removed in ansible-core 2.25); deb822_repository
 # writes grafana.sources. Drop the one-line grafana.list that earlier runs of this
@@ -108,12 +154,49 @@
     components: main
     signed_by: /usr/share/keyrings/grafana.gpg
     state: present
+  register: pve_mon_grafana_repo
+  when: not (ansible_check_mode and (pve_mon_apt_prereqs is changed))
+
+# In check mode the key and sources file are not written, so on a host without
+# the Grafana repository yet, apt cannot resolve `alloy` and post-install tasks
+# cannot be previewed (same pattern as ansible/graylog and pve-host-netmon).
+- name: Work out whether this check run can preview the Alloy install
+  ansible.builtin.set_fact:
+    pve_mon_preview_only: >-
+      {{ ansible_check_mode and (
+           (pve_mon_apt_prereqs is changed)
+           or (pve_mon_grafana_key is changed)
+           or (pve_mon_grafana_repo is changed)
+           or (pve_mon_grafana_repo is skipped)
+         ) }}
 
 - name: Install Grafana Alloy
   ansible.builtin.apt:
     name: "alloy={{ alloy_version }}-1"
     state: present
     update_cache: true
+  when: not pve_mon_preview_only
+
+- name: Say that the Alloy install cannot be previewed in check mode
+  ansible.builtin.debug:
+    msg: >-
+      {{ inventory_hostname }}: the Grafana APT repository is not configured
+      yet, so a check run cannot preview the Alloy install or config; apply
+      after reviewing preflight and repository changes.
+  when: pve_mon_preview_only
+
+- name: Check whether alloy user exists (for fresh-host check mode)
+  ansible.builtin.command: getent passwd alloy
+  register: pve_mon_alloy_user_check
+  changed_when: false
+  failed_when: pve_mon_alloy_user_check.rc not in [0, 2]
+  check_mode: false
+
+- name: Check whether alloy systemd unit exists (for fresh-host check mode)
+  ansible.builtin.stat:
+    path: /lib/systemd/system/alloy.service
+  register: pve_mon_alloy_unit_stat
+  check_mode: false
 
 - name: Create Alloy config directory
   ansible.builtin.file:
@@ -122,6 +205,7 @@
     owner: alloy
     group: alloy
     mode: "0750"
+  when: not ansible_check_mode or pve_mon_alloy_user_check.rc == 0
 
 - name: Deploy Alloy configuration
   ansible.builtin.template:
@@ -130,6 +214,9 @@
     owner: alloy
     group: alloy
     mode: "0640"
+  when: not ansible_check_mode or pve_mon_alloy_user_check.rc == 0
+  no_log: true
+  diff: false
   notify: Restart alloy
 
 - name: Configure Alloy to use custom config path
@@ -139,6 +226,7 @@
     line: 'CONFIG_FILE="{{ alloy_config_dir }}/config.alloy"'
     create: true
     mode: "0644"
+  when: not ansible_check_mode or pve_mon_alloy_user_check.rc == 0
   notify: Restart alloy
 
 - name: Reset Alloy CUSTOM_ARGS to package default
@@ -148,6 +236,7 @@
     line: 'CUSTOM_ARGS=""'
     create: true
     mode: "0644"
+  when: not ansible_check_mode or pve_mon_alloy_user_check.rc == 0
   notify: Restart alloy
 
 - name: Enable Alloy service
@@ -155,9 +244,11 @@
     name: alloy
     enabled: true
     daemon_reload: true
+  when: not ansible_check_mode or pve_mon_alloy_unit_stat.stat.exists
 
 - name: Start Alloy service
   ansible.builtin.systemd:
     name: alloy
     state: started
   changed_when: false
+  when: not ansible_check_mode or pve_mon_alloy_unit_stat.stat.exists

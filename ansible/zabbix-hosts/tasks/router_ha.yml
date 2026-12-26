@@ -1,0 +1,62 @@
+---
+# Reconciles Zabbix NetBird routing-peer HA monitoring and trigger dependencies (CODE-176)
+# via a local Python 3 stdlib JSON-RPC helper.
+#
+# Credentials and private host/group names stay on stdin with no_log: true; stdout emits
+# only sanitized integer/boolean counts.
+- name: Refuse malformed router_ha control inputs
+  ansible.builtin.assert:
+    that:
+      - (ansible_httpapi_validate_certs | default(true) | string | lower) in ['true', 'false']
+      - (zabbix_hosts_router_ha_dry_run_override | default(false) | string | lower) in ['true', 'false']
+    fail_msg: >-
+      ansible_httpapi_validate_certs and zabbix_hosts_router_ha_dry_run_override must be
+      true or false.
+    quiet: true
+
+- name: Reconcile Zabbix NetBird routing-peer HA monitoring
+  ansible.builtin.command:
+    argv:
+      - "{{ ansible_playbook_python }}"
+      - "{{ zabbix_hosts_files_dir }}/reconcile_router_ha.py"
+    stdin: >-
+      {{
+        {
+          'api_url': zabbix_hosts_api_url,
+          'auth_token': ansible_zabbix_auth_key | default(''),
+          'username': ansible_user | default(''),
+          'password': ansible_httpapi_pass | default(''),
+          'validate_certs': ansible_httpapi_validate_certs | default(true) | bool,
+          'check_mode': ((ansible_check_mode | bool) or (zabbix_hosts_router_ha_dry_run_override | default(false) | bool)),
+          'router_ha': zabbix_hosts_router_ha
+        } | to_json
+      }}
+  delegate_to: localhost
+  register: zabbix_hosts_router_ha_result
+  changed_when: >-
+    (zabbix_hosts_router_ha_result.stdout | trim | regex_search('^\{')) is not none
+    and ((zabbix_hosts_router_ha_result.stdout | from_json).changed | default(false) | bool)
+  failed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Fail with sanitized message if router HA reconciler failed
+  ansible.builtin.fail:
+    msg: >-
+      {{
+        (zabbix_hosts_router_ha_result.stdout | from_json).error
+        if (zabbix_hosts_router_ha_result.stdout | trim | regex_search('^\{'))
+        else (
+          'reconcile_router_ha.py failed (rc='
+          ~ (zabbix_hosts_router_ha_result.rc | string)
+          ~ ') with non-JSON output'
+        )
+      }}
+  when: zabbix_hosts_router_ha_result.rc != 0
+
+- name: Report Zabbix router HA reconciliation counts
+  ansible.builtin.debug:
+    msg: "{{ zabbix_hosts_router_ha_result.stdout | from_json }}"
+  when:
+    - zabbix_hosts_router_ha_result.rc == 0
+    - ((zabbix_hosts_router_ha_result.stdout | from_json).changed | bool)

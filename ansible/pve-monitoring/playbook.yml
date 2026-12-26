@@ -1,26 +1,140 @@
 ---
 # Provisions prometheus-pve-exporter and Grafana Alloy on monitoring LXCs.
 #
-# Required variables (provide via -e @secrets.yml or Ansible vault):
-#   pve_token_secret      - PVE API token value for monitoring@pve!exporter
-#   grafana_api_key       - Grafana Cloud API key (write access)
-#   grafana_metrics_username - Prometheus/Mimir instance username
-#   grafana_prometheus_url   - Grafana Cloud Prometheus remote_write URL
+# Credentials (pve_token_secret, grafana_api_key, grafana_metrics_username,
+# grafana_prometheus_url) are fetched from 1Password via Connect — never
+# committed. Requires OP_CONNECT_HOST / OP_CONNECT_TOKEN in the environment
+# running ansible-playbook (see docker/agents/docker-compose.yml).
+# The lookups live here, not in group_vars/tasks/templates, so Molecule's
+# converge.yml never touches 1Password (see ansible/CLAUDE.md).
 #
-# Usage:
-#   ansible-playbook -i inventory.yml playbook.yml -e @secrets.yml
+# Encrypted host vars prerequisite:
+#   host_vars/<host>.sops.yaml must define BOTH:
+#     - `ansible_host`                     : real target IP/address
+#     - `pve_monitoring_expected_hostname` : live target short hostname
+#   Play 1 enforces both before any SSH connection or fact gathering; Play 2
+#   verifies the live hostname matches before resolving any 1Password lookup.
 #
+# 1Password prerequisites: create two dedicated items in vault `k8s_secrets`
+# (UUID 66qfxcmgwlhutunx6slav6fyve; readable by the AWX Connect token's vault
+# grant):
+#   - `Grafana_Cloud_pve_monitoring` with fields:
+#       - `password`         : metrics-write-only Grafana Cloud access policy token
+#       - `metrics-username` : plain unquoted Prometheus/Mimir instance username
+#       - `prometheus_url`   : full https:// remote_write DNS URL
+#   - `PVE_Monitoring_API_Token` with field:
+#       - `password`         : PVE API token secret for monitoring@pve!exporter
+# Rotation = update the item(s), then run `pve-monitoring-check` followed by
+# `pve-monitoring-apply --check-job <id> --confirm-apply`.
+#
+# Normal live runs go through AWX (`pve-monitoring-check` /
+# `pve-monitoring-apply`, admin-only) via scripts/awx-run.py:
+#   scripts/awx-run.py launch pve-monitoring-check
+#   scripts/awx-run.py launch pve-monitoring-apply --check-job <id> --confirm-apply
+#
+- name: Verify encrypted target connection vars before connecting
+  hosts: monitoring
+  connection: local
+  become: false
+  gather_facts: false
+  any_errors_fatal: true
+
+  tasks:
+    - name: Run pre-connection target variable checks
+      ansible.builtin.import_tasks: tasks/preflight_target.yml
+
 - name: Deploy Proxmox monitoring stack
   hosts: monitoring
   become: true
-  gather_facts: true
+  gather_facts: false
+  any_errors_fatal: true
 
   vars:
     pve_templates_dir: "{{ playbook_dir }}/templates"
+    # Lazy lookup definitions resolved ONCE in pre_tasks below (never in
+    # group_vars/tasks/templates, so Molecule never calls 1Password).
+    pve_monitoring_pve_token_secret_lookup: >-
+      {{ lookup('community.general.onepassword',
+                 pve_monitoring_pve_token_1password_item,
+                 vault=pve_monitoring_1password_vault,
+                 field=pve_monitoring_pve_token_secret_field,
+                 connect_host=lookup('env', 'OP_CONNECT_HOST'),
+                 connect_token=lookup('env', 'OP_CONNECT_TOKEN')) | trim }}
+    pve_monitoring_grafana_api_key_lookup: >-
+      {{ lookup('community.general.onepassword',
+                 pve_monitoring_grafana_1password_item,
+                 vault=pve_monitoring_1password_vault,
+                 field=pve_monitoring_grafana_api_key_field,
+                 connect_host=lookup('env', 'OP_CONNECT_HOST'),
+                 connect_token=lookup('env', 'OP_CONNECT_TOKEN')) | trim }}
+    pve_monitoring_grafana_metrics_username_lookup: >-
+      {{ lookup('community.general.onepassword',
+                 pve_monitoring_grafana_1password_item,
+                 vault=pve_monitoring_1password_vault,
+                 field=pve_monitoring_grafana_metrics_username_field,
+                 connect_host=lookup('env', 'OP_CONNECT_HOST'),
+                 connect_token=lookup('env', 'OP_CONNECT_TOKEN')) | trim }}
+    pve_monitoring_grafana_prometheus_url_lookup: >-
+      {{ lookup('community.general.onepassword',
+                 pve_monitoring_grafana_1password_item,
+                 vault=pve_monitoring_1password_vault,
+                 field=pve_monitoring_grafana_prometheus_url_field,
+                 connect_host=lookup('env', 'OP_CONNECT_HOST'),
+                 connect_token=lookup('env', 'OP_CONNECT_TOKEN')) | trim }}
+
+  pre_tasks:
+    - name: Gather target facts
+      ansible.builtin.setup:
+
+    - name: Verify target OS and mandatory expected hostname before reading credentials
+      ansible.builtin.import_tasks: tasks/preflight_host.yml
+
+    - name: Resolve PVE API token secret once from 1Password Connect
+      block:
+        - name: Fetch PVE API token secret from 1Password Connect
+          ansible.builtin.set_fact:
+            pve_token_secret: "{{ pve_monitoring_pve_token_secret_lookup }}"
+          no_log: true
+          diff: false
+      rescue:
+        - name: Fail visibly when PVE API token 1Password Connect lookup fails
+          ansible.builtin.fail:
+            msg: >-
+              Failed to read PVE API token secret from 1Password item
+              '{{ pve_monitoring_pve_token_1password_item | default("PVE_Monitoring_API_Token") }}'
+              in vault '{{ pve_monitoring_1password_vault | default("k8s_secrets") }}'
+              (expected field:
+              '{{ pve_monitoring_pve_token_secret_field | default("password") }}').
+              Verify OP_CONNECT_HOST, OP_CONNECT_TOKEN, Connect vault ACLs,
+              and that the item exists.
+
+    - name: Resolve Grafana Cloud credentials once from 1Password Connect
+      block:
+        - name: Fetch Grafana Cloud credentials from 1Password Connect
+          ansible.builtin.set_fact:
+            grafana_api_key: "{{ pve_monitoring_grafana_api_key_lookup }}"
+            grafana_metrics_username: "{{ pve_monitoring_grafana_metrics_username_lookup }}"
+            grafana_prometheus_url: "{{ pve_monitoring_grafana_prometheus_url_lookup }}"
+          no_log: true
+          diff: false
+      rescue:
+        - name: Fail visibly when Grafana Cloud 1Password Connect lookup fails
+          ansible.builtin.fail:
+            msg: >-
+              Failed to read Grafana Cloud credentials from 1Password item
+              '{{ pve_monitoring_grafana_1password_item | default("Grafana_Cloud_pve_monitoring") }}'
+              in vault '{{ pve_monitoring_1password_vault | default("k8s_secrets") }}'
+              (expected fields:
+              '{{ pve_monitoring_grafana_api_key_field | default("password") }}',
+              '{{ pve_monitoring_grafana_metrics_username_field | default("metrics-username") }}',
+              '{{ pve_monitoring_grafana_prometheus_url_field | default("prometheus_url") }}').
+              Verify OP_CONNECT_HOST, OP_CONNECT_TOKEN, Connect vault ACLs,
+              and that the item exists.
 
   tasks:
     - name: Run monitoring tasks
       ansible.builtin.import_tasks: tasks/main.yml
 
   handlers:
-    - import_tasks: handlers/main.yml
+    - name: Import handlers
+      ansible.builtin.import_tasks: handlers/main.yml

@@ -204,6 +204,11 @@ resource "netbox_primary_ip" "gozzi_zabbix_proxy_lgu" {
   virtual_machine_id = netbox_virtual_machine.gozzi_zabbix_proxy_lgu.id
 }
 
+resource "netbox_primary_ip" "hpelvisor_netbird_lgu_2_lxc" {
+  ip_address_id      = netbox_ip_address.hpelvisor_netbird_lgu_2_lxc_eth0.id
+  virtual_machine_id = netbox_virtual_machine.hpelvisor_netbird_lgu_2_lxc.id
+}
+
 resource "netbox_primary_ip" "hpelvisor_dolibarr_test_lxc" {
   ip_address_id      = netbox_ip_address.hpelvisor_dolibarr_test_lxc.id
   virtual_machine_id = netbox_virtual_machine.hpelvisor_dolibarr_test_lxc.id

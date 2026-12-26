@@ -79,6 +79,14 @@ zabbix_hosts_tls_max_hosts: 5
 # psk (default) or unencrypted: `unencrypted` only puts tls_connect back to 1 (rollback, and
 # the first step of a rotation); it never touches the key or the generation tag.
 zabbix_hosts_tls_connect: psk
+# Optional active-check tls_accept for existing host records (CODE-178, workstation-only
+# until the AWX survey exposes it): "" (default) leaves tls_accept untouched; "unencrypted"
+# sets 1, "psk" sets 2, "mixed" sets 3.
+# Forward cutover: stage "mixed" (3) -> persist zabbix_agent_tls_connect=psk on the agent
+# -> lock down to "psk" (2).
+# Safe rollback: stage "mixed" (3) -> set zabbix_agent_tls_connect=unencrypted with
+# -e zabbix_agent_tls_connect_allow_downgrade=true -> set "unencrypted" (1).
+zabbix_hosts_tls_accept: ""
 # Re-push key + identity + generation tag to a host that is already tls_connect=PSK with the
 # current generation (rotation after bumping zabbix_agent_tls_generation, or a repair).
 zabbix_hosts_tls_force_rekey: false
@@ -148,3 +156,32 @@ zabbix_hosts_proxy_psk_key: "{{ lookup('env', 'ZBX_PROXY_PSK_KEY') }}"
 # carry technical host FQDNs and web scenario URLs.
 zabbix_hosts_files_dir: "{{ playbook_dir }}/files"
 zabbix_hosts_service_checks: []
+
+# --- Agent hostname identity trigger (CODE-124) -----------------------------------------
+# Reconciles a per-host trigger comparing agent.hostname against the host's technical name
+# (Zabbix 7.0 does not expand {HOST.HOST} inside trigger expression constants or
+# preprocessing). Runs on every routine apply at priority High (4) for every ordinary host
+# (flags=0) carrying an enabled agent.hostname item; hosts without that item (e.g.
+# SNMP-only) are skipped. Disabling the trigger in the UI is reverted on the next apply
+# unless the host carries tag `zabbix-identity-trigger: skip`.
+zabbix_hosts_identity_trigger_enable: true
+zabbix_hosts_identity_trigger_priority: 4
+
+# --- Global autoregistration TLS settings (CODE-178) ------------------------------------
+# Locks Zabbix global autoregistration to PSK-only (tls_accept=2) using a domain-separated
+# key and identity derived from zabbix_agent_tls_psk_master (never shared with any host).
+# Routine runs inspect autoregistration.get first and never decrypt tls-psk.sops.yaml when
+# tls_accept already matches desired (a pending update decrypts it, including in --check).
+# Because Zabbix PSK fields are write-only, initial adoption onto an already-PSK instance
+# and every master or generation rotation MUST pass
+# -e zabbix_hosts_autoregistration_force_rekey=true.
+zabbix_hosts_autoregistration_enable: true
+zabbix_hosts_autoregistration_tls_accept: 2
+zabbix_hosts_autoregistration_force_rekey: false
+
+# --- NetBird routing-peer HA monitoring & trigger dependencies (CODE-176) ---------------
+# Reconciles passive netbird.connected items, composite site-offline / HA-degraded
+# triggers, and additive downstream trigger dependencies via files/reconcile_router_ha.py.
+# Empty by default; real entries live in host_vars/zabbix_server.sops.yaml so technical
+# host FQDNs stay encrypted.
+zabbix_hosts_router_ha: []
