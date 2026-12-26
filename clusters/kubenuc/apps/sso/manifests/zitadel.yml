@@ -68,7 +68,7 @@ spec:
     zitadel:
       initContainers:
         - name: check-db-ready
-          image: postgres:17@sha256:1b1eb5b6a5814539681da4115da7c68dba070af277f94e0a771b05d3b2ff4b3a
+          image: postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
           command: ["sh", "-c",
             "until pg_isready -U $${ZITADEL_DATABASE_POSTGRES_ADMIN_USERNAME} -h $${ZITADEL_DATABASE_POSTGRES_HOST} -p 5432;
             do echo waiting for database; sleep 2; done;"]
@@ -84,7 +84,7 @@ spec:
                   name: sso-secrets
                   key: PGUSERNAME
         - name: init-db
-          image: postgres:17@sha256:1b1eb5b6a5814539681da4115da7c68dba070af277f94e0a771b05d3b2ff4b3a
+          image: postgres:17@sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57
           imagePullPolicy: Always
           command: [ "sh", "-c", "
             DB_EXISTS=$(psql -U $${ZITADEL_DATABASE_POSTGRES_ADMIN_USERNAME} -h $${ZITADEL_DATABASE_POSTGRES_HOST} -tAc \"SELECT 1 FROM pg_database WHERE datname='$${ZITADEL_DATABASE_POSTGRES_DATABASE}'\") ; \
