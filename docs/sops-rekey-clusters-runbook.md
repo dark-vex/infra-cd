@@ -29,11 +29,11 @@ Connect servers and tokens are the checklist on CODE-136 (comment 19759), which 
    so each cluster gets a **new Connect server** and new tokens. The files keep their Secret name, namespace and
    keys; their values change; they are encrypted to the new age key only.
 4. **Connect and the operator read their credentials once, at pod start, and nothing restarts them for you.** A
-   Reloader runs on `kubenuc` and `k8s-vms-daniele` (without `autoReloadAll`), the Connect and operator Deployments
-   carry no Reloader annotation (and there is no Reloader on `k3s-rabbit`), Connect mounts its credentials via
-   `subPath` (never updated in a running pod), and the operator reads its token from a `secretKeyRef` environment
-   variable (also frozen at pod start). Flux updating the Secret changes nothing in the running pods. You restart
-   them yourself (step 5).
+   Reloader runs on `kubenuc`, `k8s-vms-daniele`, and `k3s-rabbit` (without `autoReloadAll`), the Connect and
+   operator Deployments deliberately carry no Reloader annotation, Connect mounts its credentials via `subPath` (never
+   updated in a running pod), and the operator reads its token from a `secretKeyRef` environment variable (also
+   frozen at pod start). Flux updating the Secret changes nothing in the running pods. You restart them yourself
+   (step 5).
 5. **A Connect server accepts only the tokens of the server whose credentials it runs.** One pod cannot serve old
    and new tokens, so every consumer of that cluster's Connect must switch to a new token (`kubenuc`: Terraform CI,
    local Terraform and external-data scripts, your shell, `docker/agents`, Ansible). That is why `kubenuc` is last
@@ -638,6 +638,71 @@ Then clean up local key and Connect files:
    ```sh
    cd ../../..
    git worktree remove .claude/worktrees/sops-rekey-clusters
+   ```
+
+## 1Password Connect & Operator rotation/restart
+
+Use this standalone procedure for **operator-token-only rotation** on `k3s-rabbit`, `k8s-vms-daniele`, or
+`kubenuc`. For a full **Connect server credentials replacement** (which immediately invalidates every external
+consumer token), follow **Step 5** above instead — on `kubenuc` that cuts off Terraform CI, local Terraform/external-data
+scripts, your shell, `docker/agents`, and Ansible simultaneously and requires a planned maintenance window.
+
+Both Deployments deliberately omit Stakater Reloader annotations (even though chart `2.4.4` exposes
+`connect.annotations` and `operator.annotations`): `onepassword-connect` mounts its credentials via `subPath`
+(never refreshed in a running pod), `onepassword-connect-operator` reads its token from a `secretKeyRef` env var
+(frozen at pod start), and auto-reloading both in parallel would bypass the ordered rollout and token authentication
+gate below.
+
+Set the local variables first (replace uppercase placeholders before running):
+```sh
+export K=~/.sops-rekey
+c=kubenuc
+CTX=YOUR_CONTEXT
+ENDPOINT=CONNECT_ENDPOINT
+EXPECTED_REV=EXPECTED_COMMIT_SHA
+```
+
+1. **Pre-proof check (is the cluster synced and when did the pod start?).** Check the running
+   `onepassword-connect` pod's `startTime`, verify `1password-secrets` is `Ready=True` at the expected commit, and
+   compare against the 1Password item's `updated_at` timestamp (note: Flux's `lastAppliedRevision` identifies the
+   applied Git commit, not a Secret update timestamp — only the Flux revision check plus the live token auth check
+   below are reliable proofs):
+   ```sh
+   kubectl --context "$CTX" -n 1password get pods -l app.kubernetes.io/component=connect \
+     -o custom-columns=NAME:.metadata.name,STARTED:.status.startTime
+   kubectl --context "$CTX" -n flux-system get kustomization 1password-secrets \
+     -o jsonpath='ready={.status.conditions[?(@.type=="Ready")].status} applied={.status.lastAppliedRevision}{"\n"}'
+   op item get "ITEM_ID" --vault "VAULT" --format json \
+     | python3 -c 'import json,sys; d=json.load(sys.stdin); print("item updated_at:", d.get("updated_at"))'
+   ```
+   Confirm `applied=` ends with `@sha1:$EXPECTED_REV` (or a descendant) before continuing.
+2. **Restart the Connect server first** (required whenever the server credentials changed; if it fails to roll out,
+   stop — do not restart the operator):
+   ```sh
+   kubectl --context "$CTX" -n 1password rollout restart deployment/onepassword-connect \
+     && kubectl --context "$CTX" -n 1password rollout status deployment/onepassword-connect --timeout=180s
+   ```
+3. **Authenticate the new operator token** against the live Connect server before restarting the operator (pass the
+   token via a mode-`600` header file inside a `umask 077` subshell; never print the token or put it in argv).
+   `GET /v1/vaults` must return HTTP `200`:
+   ```sh
+   (
+     umask 077
+     trap 'rm -f "$K/hdr"' EXIT
+     { printf 'Authorization: Bearer '; tr -d '\r\n' < "$K/$c-connect/token"; printf '\n'; } > "$K/hdr"
+     code="$(curl -sS -o /dev/null -w '%{http_code}' -H @"$K/hdr" "$ENDPOINT/v1/vaults")"
+     echo "operator token check: HTTP $code"
+     test "$code" = "200"
+   )
+   ```
+4. **Restart the operator** only after step 3 returns HTTP `200`, then wait one polling cycle (~60 s) and verify
+   operator logs show no authentication errors and `OnePasswordItem` resources remain healthy:
+   ```sh
+   kubectl --context "$CTX" -n 1password rollout restart deployment/onepassword-connect-operator \
+     && kubectl --context "$CTX" -n 1password rollout status deployment/onepassword-connect-operator --timeout=180s
+   kubectl --context "$CTX" -n 1password logs deployment/onepassword-connect-operator --since=5m \
+     | grep -iE 'error|unauthor|forbidden|not found' | head
+   kubectl --context "$CTX" get onepassworditem -A
    ```
 
 ## Rollback

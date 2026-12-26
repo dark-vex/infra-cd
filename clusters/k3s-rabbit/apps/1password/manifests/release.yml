@@ -39,6 +39,14 @@ spec:
   driftDetection:
     mode: warn
   values:
+    # CODE-162 explicit Reloader exception: chart 2.4.4 exposes
+    # connect.annotations and operator.annotations on Deployment metadata, but
+    # both are deliberately left without Reloader annotations. Even with
+    # separate Secrets (op-credentials and onepassword-token), Connect server
+    # replacement must run in order (item synced -> restart Connect -> verify
+    # GET /v1/vaults returns 200 -> restart operator) rather than relying on
+    # unsequenced Reloader restarts. See docs/sops-rekey-clusters-runbook.md
+    # ("1Password Connect & Operator rotation/restart").
     connect:
       create: true
       serviceType: NodePort

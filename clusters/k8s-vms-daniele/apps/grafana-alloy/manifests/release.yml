@@ -30,6 +30,13 @@ spec:
   # external changes).
   driftDetection:
     mode: warn
+  # CODE-162: awx-metrics-token is watched live at runtime via Alloy's
+  # remote.kubernetes.secret (no restart required). Destination Secrets below
+  # are consumed via HelmRelease valuesFrom (Flux re-resolves every 15m, but
+  # valuesFrom alone does not prove a pod restart — verify rendered
+  # Secret/config reload behavior in the chart alongside alloy-operator's
+  # config-reloader sidecar). k8s-monitoring 4.x collectors.<name>.annotations
+  # only annotates the Alloy CR, not the underlying workload.
   valuesFrom:
     # --- Destination passwords ---
     - kind: Secret
