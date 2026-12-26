@@ -20,8 +20,6 @@
 #   Create dedicated item `iRedAPD_Login_Mismatch_Senders` in vault
 #   `k8s_secrets` (readable by the AWX Connect token's vault grant) with text field `list` containing a JSON
 #   array of lowercase ASCII e-mail addresses (e.g. ["sender@example.invalid"]).
-#   Legacy `iredapd-data.sops.yaml` is unused and no longer read; the owner
-#   reconciles it privately and retires it separately.
 #
 # Rotation = update the 1Password item, then launch via AWX (admin-only,
 # one node per launch):

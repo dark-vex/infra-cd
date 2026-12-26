@@ -26,17 +26,12 @@ The stock iRedMail `settings.py` header (`from libs.default_settings import *` a
 - `ansible/iredmail/iredapd/tasks/` — `preflight_target.yml`, `preflight_host.yml`, `preflight.yml`, `main.yml`
 - `ansible/iredmail/iredapd/molecule/default/` — Debian 12 Docker Molecule scenario
 
-### Legacy SOPS file
-
-`ansible/iredmail/iredapd/iredapd-data.sops.yaml` is **no longer read** by this role. It is intentionally kept in place so the repo owner can reconcile its contents privately against the 1Password item and retire it later.
-
 ### Prerequisites before first live run
 
 1. Create the dedicated 1Password item `iRedAPD_Login_Mismatch_Senders` in vault `k8s_secrets` (readable by the AWX Connect token; vault UUID stored in 1Password/private ops docs) with a text field named `list` containing a JSON array of lowercase ASCII e-mail addresses (for example `["sender@example.invalid"]`).
-2. Reconcile the approved sender list privately against `iredapd-data.sops.yaml` before retiring that file.
-3. Verify the AWX ops SOPS rule in `.sops.yaml` (and `scripts/sops-rekey-area.py` + test, merged in `#2858`) covers `ansible/iredmail/iredapd/host_vars/*.sops.yaml` before creating encrypted `host_vars`. Replace the placeholder alias in `inventory.yml` with real opaque node alias(es), and create matching encrypted `host_vars/<alias>.sops.yaml` files defining `ansible_host`, `iredapd_expected_hostname`, and `ansible_port` (omit `ansible_port` only if TCP/22 is verified). **Merge both the real inventory alias(es) and the encrypted `host_vars` to the branch AWX syncs BEFORE syncing the project** — the placeholder alias must not remain.
-4. Verify AWX pod reachability to each target with `ansible/awx-probe` and onboard `awx-ansible` onto each node via `ansible/awx-guest-access` with a narrow `awx_access_from` and explicit `--limit`.
-5. Sync the `infra-cd` project in AWX and re-run `ansible/awx-zabbix-bootstrap/ops-playbook.yml`.
+2. Verify the AWX ops SOPS rule in `.sops.yaml` (and `scripts/sops-rekey-area.py` + test, merged in `#2858`) covers `ansible/iredmail/iredapd/host_vars/*.sops.yaml` before creating encrypted `host_vars`. Replace the placeholder alias in `inventory.yml` with real opaque node alias(es), and create matching encrypted `host_vars/<alias>.sops.yaml` files defining `ansible_host`, `iredapd_expected_hostname`, and `ansible_port` (omit `ansible_port` only if TCP/22 is verified). **Merge both the real inventory alias(es) and the encrypted `host_vars` to the branch AWX syncs BEFORE syncing the project** — the placeholder alias must not remain.
+3. Verify AWX pod reachability to each target with `ansible/awx-probe` and onboard `awx-ansible` onto each node via `ansible/awx-guest-access` with a narrow `awx_access_from` and explicit `--limit`.
+4. Sync the `infra-cd` project in AWX and re-run `ansible/awx-zabbix-bootstrap/ops-playbook.yml`.
 
 ### Configuration variables (`group_vars/iredapd.yml`)
 
