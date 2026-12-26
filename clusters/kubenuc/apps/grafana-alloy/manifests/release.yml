@@ -30,6 +30,14 @@ spec:
   # external changes).
   driftDetection:
     mode: warn
+  # CODE-162: all 1Password-synced Secrets here are consumed via HelmRelease
+  # valuesFrom below; k8s-monitoring 4.x deploys Alloy CRs via alloy-operator
+  # (collectors.<name>.annotations only annotates the Alloy CR, not the
+  # underlying Deployment/StatefulSet/DaemonSet). Flux helm-controller
+  # re-resolves valuesFrom every 15m reconcile; valuesFrom alone does not prove
+  # a pod restart, so verify rendered Secret/config reload behavior in the
+  # chart (alloy-operator's config-reloader sidecar hot-reloads mounted Alloy
+  # config via /-/reload).
   valuesFrom:
     # --- Destination passwords (all use the same API key) ---
     - kind: Secret

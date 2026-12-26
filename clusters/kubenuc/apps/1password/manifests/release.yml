@@ -36,6 +36,16 @@ spec:
     # from live usage - no Grafana access this session) with headroom built
     # in; flagged for a follow-up tune once real container_memory_working_set_bytes
     # data is available. Policy: requests + memory limits, no CPU limits.
+    #
+    # CODE-162 explicit Reloader exception: chart 2.4.4 exposes
+    # connect.annotations and operator.annotations on Deployment metadata, but
+    # both are deliberately left without Reloader annotations. Both Deployments
+    # share Secret 1password-connect-credentials; auto-reloading would restart
+    # them in parallel as soon as Flux reconciles a Secret replacement,
+    # bypassing the maintenance window, the Connect rollout gate, and the
+    # GET /v1/vaults -> 200 token check required before restarting the operator.
+    # See docs/sops-rekey-clusters-runbook.md ("1Password Connect & Operator
+    # rotation/restart").
     connect:
       create: true
       priorityClassName: cluster-infra-critical
