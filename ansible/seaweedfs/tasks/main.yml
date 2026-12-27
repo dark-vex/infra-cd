@@ -218,13 +218,39 @@
     - Reload systemd
     - Restart seaweedfs-filer
 
+- name: Check which SeaweedFS systemd unit files exist on disk
+  ansible.builtin.stat:
+    path: "/etc/systemd/system/{{ item }}.service"
+  loop:
+    - seaweedfs-master
+    - seaweedfs-admin
+    - seaweedfs-volume
+    - seaweedfs-filer
+  register: seaweedfs_unit_stats
+  check_mode: false
+  when: ansible_check_mode
+
+- name: Record existing SeaweedFS systemd unit files for check mode
+  ansible.builtin.set_fact:
+    seaweedfs_existing_units: >-
+      {{
+        seaweedfs_unit_stats.results
+        | selectattr('stat.exists', 'defined')
+        | selectattr('stat.exists', 'equalto', true)
+        | map(attribute='item')
+        | list
+      }}
+  when: ansible_check_mode
+
 - name: Enable and start SeaweedFS services
   ansible.builtin.systemd:
     name: "{{ item }}"
     enabled: true
     state: started
     daemon_reload: true
-  when: inventory_hostname in seaweedfs_master_hosts
+  when:
+    - inventory_hostname in seaweedfs_master_hosts
+    - not ansible_check_mode or (item in (seaweedfs_existing_units | default([])))
   loop:
     - seaweedfs-master
     - seaweedfs-admin
@@ -235,6 +261,7 @@
     enabled: true
     state: started
     daemon_reload: true
+  when: not ansible_check_mode or (item in (seaweedfs_existing_units | default([])))
   loop:
     - seaweedfs-volume
     - seaweedfs-filer

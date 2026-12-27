@@ -7,20 +7,26 @@
   ansible.builtin.systemd:
     name: seaweedfs-master
     state: restarted
-  when: inventory_hostname in seaweedfs_master_hosts
+  when:
+    - inventory_hostname in seaweedfs_master_hosts
+    - not ansible_check_mode or ('seaweedfs-master' in (seaweedfs_existing_units | default([])))
 
 - name: Restart seaweedfs-volume
   ansible.builtin.systemd:
     name: seaweedfs-volume
     state: restarted
+  when: not ansible_check_mode or ('seaweedfs-volume' in (seaweedfs_existing_units | default([])))
 
 - name: Restart seaweedfs-filer
   ansible.builtin.systemd:
     name: seaweedfs-filer
     state: restarted
+  when: not ansible_check_mode or ('seaweedfs-filer' in (seaweedfs_existing_units | default([])))
 
 - name: Restart seaweedfs-admin
   ansible.builtin.systemd:
     name: seaweedfs-admin
     state: restarted
-  when: inventory_hostname in seaweedfs_master_hosts
+  when:
+    - inventory_hostname in seaweedfs_master_hosts
+    - not ansible_check_mode or ('seaweedfs-admin' in (seaweedfs_existing_units | default([])))

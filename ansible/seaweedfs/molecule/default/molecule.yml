@@ -44,11 +44,13 @@ provisioner:
     host_vars:
       seaweedfs-test-master:
         ansible_python_interpreter: /usr/bin/python3
+        seaweedfs_is_master: true
         seaweedfs_ip: 192.0.2.11
         seaweedfs_data_center: dc-a
         seaweedfs_rack: rack-a
       seaweedfs-test-worker:
         ansible_python_interpreter: /usr/bin/python3
+        seaweedfs_is_master: false
         seaweedfs_ip: 192.0.2.12
         seaweedfs_data_center: dc-b
         seaweedfs_rack: rack-b

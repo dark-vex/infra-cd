@@ -11,12 +11,12 @@
     expected_peers: "{{ hostvars['seaweedfs-test-master']['seaweedfs_ip'] }}:{{ seaweedfs_master_port }}"
 
   tasks:
-    - name: Assert the master platform is the first host of the group
+    - name: Assert the master host is selected explicitly via seaweedfs_is_master
       ansible.builtin.assert:
         that:
-          - groups['seaweedfs'] | first == 'seaweedfs-test-master'
-          - (inventory_hostname in seaweedfs_master_hosts) == ('seaweedfs-test-master' == inventory_hostname)
-        fail_msg: "Platform ordering changed: the master must be listed first in molecule.yml"
+          - seaweedfs_master_hosts == ['seaweedfs-test-master']
+          - (inventory_hostname in seaweedfs_master_hosts) == (seaweedfs_is_master | default(false) | bool)
+        fail_msg: "Master selection did not match seaweedfs_is_master host var"
 
     - name: Look up the seaweedfs user
       ansible.builtin.getent:
@@ -435,6 +435,254 @@
           when:
             - seaweedfs_checkmode_wrapper is defined
             - seaweedfs_checkmode_wrapper.path is defined
+
+- name: Verify master selection is order-independent and fails closed when unset
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  tasks:
+    - name: Verify synthetic alphabetically sorted inventory pins z-master
+      block:
+        - name: Create temp directory for synthetic inventory tests
+          ansible.builtin.tempfile:
+            state: directory
+            prefix: seaweedfs-master-order-
+          register: seaweedfs_order_tmpdir
+
+        - name: Write synthetic inventory with worker sorted before master
+          ansible.builtin.copy:
+            dest: "{{ seaweedfs_order_tmpdir.path }}/inv.yml"
+            mode: "0600"
+            content: |
+              all:
+                children:
+                  seaweedfs:
+                    hosts:
+                      a-worker:
+                        ansible_connection: local
+                        seaweedfs_is_master: false
+                        seaweedfs_ip: 192.0.2.21
+                      z-master:
+                        ansible_connection: local
+                        seaweedfs_is_master: true
+                        seaweedfs_ip: 192.0.2.22
+
+        - name: Write synthetic inventory with no host marked as master
+          ansible.builtin.copy:
+            dest: "{{ seaweedfs_order_tmpdir.path }}/inv-none.yml"
+            mode: "0600"
+            content: |
+              all:
+                children:
+                  seaweedfs:
+                    hosts:
+                      a-worker:
+                        ansible_connection: local
+                        seaweedfs_is_master: false
+                        seaweedfs_ip: 192.0.2.21
+                      z-worker:
+                        ansible_connection: local
+                        seaweedfs_is_master: false
+                        seaweedfs_ip: 192.0.2.22
+
+        - name: Write wrapper playbook evaluating seaweedfs_master_hosts
+          ansible.builtin.copy:
+            dest: "{{ seaweedfs_order_tmpdir.path }}/check.yml"
+            mode: "0600"
+            content: |
+              ---
+              - name: Check master selection
+                hosts: seaweedfs
+                gather_facts: false
+                vars_files:
+                  - "{{ role_dir }}/group_vars/seaweedfs.yml"
+                tasks:
+                  - name: Assert z-master is selected regardless of order or limit
+                    ansible.builtin.assert:
+                      that:
+                        - seaweedfs_master_hosts == ['z-master']
+                        - (inventory_hostname in seaweedfs_master_hosts) == (inventory_hostname == 'z-master')
+          vars:
+            role_dir: "{{ playbook_dir }}/../.."
+
+        - name: Run master selection check limited to a-worker
+          ansible.builtin.command:
+            argv:
+              - ansible-playbook
+              - -i
+              - "{{ seaweedfs_order_tmpdir.path }}/inv.yml"
+              - --limit
+              - a-worker
+              - "{{ seaweedfs_order_tmpdir.path }}/check.yml"
+          register: seaweedfs_order_result
+          changed_when: false
+
+        - name: Confirm a-worker sees z-master as the sole master
+          ansible.builtin.assert:
+            that: seaweedfs_order_result.rc == 0
+
+        - name: Write wrapper playbook testing fail-closed odd-masters guard
+          ansible.builtin.copy:
+            dest: "{{ seaweedfs_order_tmpdir.path }}/fail-closed.yml"
+            mode: "0600"
+            content: |
+              ---
+              - name: Fail-closed master guard
+                hosts: seaweedfs
+                gather_facts: false
+                vars:
+                  ansible_facts:
+                    os_family: Debian
+                vars_files:
+                  - "{{ role_dir }}/group_vars/seaweedfs.yml"
+                tasks:
+                  - name: Import SeaweedFS tasks (expected to fail)
+                    ansible.builtin.include_tasks: "{{ role_dir }}/tasks/main.yml"
+          vars:
+            role_dir: "{{ playbook_dir }}/../.."
+
+        - name: Run fail-closed check with no master marked
+          ansible.builtin.command:
+            argv:
+              - ansible-playbook
+              - --check
+              - -i
+              - "{{ seaweedfs_order_tmpdir.path }}/inv-none.yml"
+              - --limit
+              - a-worker
+              - "{{ seaweedfs_order_tmpdir.path }}/fail-closed.yml"
+          register: seaweedfs_no_master_result
+          failed_when: false
+          changed_when: false
+
+        - name: Confirm tasks/main.yml fails closed on odd-masters assertion
+          ansible.builtin.assert:
+            that:
+              - seaweedfs_no_master_result.rc != 0
+              - "'odd number of masters' in (seaweedfs_no_master_result.stdout ~ '\n' ~ seaweedfs_no_master_result.stderr)"
+            fail_msg: >-
+              Expected odd-masters failure (rc={{ seaweedfs_no_master_result.rc }}).
+              stdout={{ seaweedfs_no_master_result.stdout }}
+              stderr={{ seaweedfs_no_master_result.stderr }}
+      always:
+        - name: Remove synthetic inventory temp directory
+          ansible.builtin.file:
+            path: "{{ seaweedfs_order_tmpdir.path }}"
+            state: absent
+          when:
+            - seaweedfs_order_tmpdir is defined
+            - seaweedfs_order_tmpdir.path is defined
+
+- name: Verify check mode skips missing master/admin units and restart handlers
+  hosts: seaweedfs-test-worker
+  become: true
+  gather_facts: true
+
+  vars_files:
+    - ../../group_vars/seaweedfs.yml
+
+  tasks:
+    - name: Run real --check on worker pretending to be master (units absent)
+      block:
+        - name: Create temporary wrapper playbook for missing-units check
+          ansible.builtin.tempfile:
+            state: file
+            prefix: seaweedfs-missing-units-
+            suffix: .yml
+          delegate_to: localhost
+          become: false
+          register: seaweedfs_missing_units_wrapper
+
+        - name: Write temporary wrapper playbook for missing-units check
+          ansible.builtin.copy:
+            dest: "{{ seaweedfs_missing_units_wrapper.path }}"
+            mode: "0600"
+            content: |
+              ---
+              - name: Missing units check wrapper
+                hosts: all
+                become: true
+                gather_facts: true
+                vars_files:
+                  - "{{ role_dir }}/group_vars/seaweedfs.yml"
+                tasks:
+                  - name: Run SeaweedFS tasks in real --check mode
+                    ansible.builtin.include_tasks: "{{ role_dir }}/tasks/main.yml"
+                    vars:
+                      seaweedfs_templates_dir: "{{ role_dir }}/templates"
+                      seaweedfs_download_url: "file:///opt/molecule-fixtures/seaweedfs.tar.gz"
+                      seaweedfs_download_checksum: ""
+                  - name: Flush handlers to confirm missing units skip restarts
+                    ansible.builtin.meta: flush_handlers
+                handlers:
+                  - name: Import handlers
+                    ansible.builtin.import_tasks: "{{ role_dir }}/handlers/main.yml"
+          vars:
+            role_dir: "{{ playbook_dir }}/../.."
+          delegate_to: localhost
+          become: false
+
+        - name: Run real --check with worker overridden as master
+          ansible.builtin.command:
+            argv:
+              - ansible-playbook
+              - --check
+              - --limit
+              - "{{ inventory_hostname }}"
+              - -i
+              - "{{ lookup('env', 'MOLECULE_INVENTORY_FILE') }}"
+              - -e
+              - '{"seaweedfs_master_hosts":["seaweedfs-test-worker"]}'
+              - "{{ seaweedfs_missing_units_wrapper.path }}"
+          delegate_to: localhost
+          become: false
+          register: seaweedfs_missing_units_out
+          changed_when: false
+
+        - name: Stat master unit file to confirm check mode wrote nothing
+          ansible.builtin.stat:
+            path: /etc/systemd/system/seaweedfs-master.service
+          register: seaweedfs_missing_master_stat
+
+        - name: Assert missing master/admin units and restart handlers were skipped
+          ansible.builtin.assert:
+            that:
+              - seaweedfs_missing_units_out.rc == 0
+              - "'failed=0' in seaweedfs_missing_units_out.stdout"
+              - "'Could not find the requested service' not in seaweedfs_missing_units_out.stdout"
+              - not seaweedfs_missing_master_stat.stat.exists
+              - >-
+                'skipping: [' ~ inventory_hostname ~ '] => (item=seaweedfs-master)'
+                in seaweedfs_missing_units_out.stdout
+                .split('TASK [Enable and start SeaweedFS services]')[1]
+                .split('TASK [Enable and start SeaweedFS data services]')[0]
+              - >-
+                'skipping: [' ~ inventory_hostname ~ '] => (item=seaweedfs-admin)'
+                in seaweedfs_missing_units_out.stdout
+                .split('TASK [Enable and start SeaweedFS services]')[1]
+                .split('TASK [Enable and start SeaweedFS data services]')[0]
+              - >-
+                'skipping: [' ~ inventory_hostname ~ ']'
+                in seaweedfs_missing_units_out.stdout
+                .split('RUNNING HANDLER [Restart seaweedfs-master]')[1]
+                .split('RUNNING HANDLER [')[0]
+              - >-
+                'skipping: [' ~ inventory_hostname ~ ']'
+                in seaweedfs_missing_units_out.stdout
+                .split('RUNNING HANDLER [Restart seaweedfs-admin]')[1]
+                .split('RUNNING HANDLER [')[0]
+            fail_msg: "Missing-units --check failed:\n{{ seaweedfs_missing_units_out.stdout }}"
+      always:
+        - name: Remove missing-units wrapper playbook
+          ansible.builtin.file:
+            path: "{{ seaweedfs_missing_units_wrapper.path }}"
+            state: absent
+          delegate_to: localhost
+          become: false
+          when:
+            - seaweedfs_missing_units_wrapper is defined
+            - seaweedfs_missing_units_wrapper.path is defined
 
 - name: Verify the role rejects an unsupported operating system
   hosts: all

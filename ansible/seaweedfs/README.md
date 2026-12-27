@@ -5,10 +5,11 @@ This playbook installs SeaweedFS on the two Proxmox LXC containers created by Te
 - `seaweedfs-rabbit` on `rabbit-01-psp`
 - `seaweedfs-hpelvisor` on `hpelvisor`
 
-By default the first inventory host runs the SeaweedFS master, and both nodes
-run data services:
+The SeaweedFS master is pinned explicitly via `seaweedfs_is_master: true` on
+`seaweedfs-rabbit` in `inventory.yml` (never via `groups['seaweedfs'] | first`,
+because AWX sorts imported inventories alphabetically). Both nodes run data services:
 
-- `seaweedfs-master` on port `9333` plus gRPC port `19333` on the first inventory host
+- `seaweedfs-master` on port `9333` plus gRPC port `19333` on `seaweedfs-rabbit`
 - `seaweedfs-volume` on port `8080`
 - `seaweedfs-filer` on port `8888`
 - `seaweedfs-admin` on port `23646` on master hosts

@@ -26,11 +26,24 @@ seaweedfs_admin_port: 23646
 seaweedfs_replication: "100"
 seaweedfs_volume_max: 0
 
-# SeaweedFS requires an odd number of masters. The default is a single master
-# on the first inventory host, with all inventory hosts running volume/filer.
-# Override with an odd-sized list of inventory hostnames when adding masters.
-seaweedfs_master_hosts:
-  - "{{ groups['seaweedfs'] | first }}"
+# SeaweedFS requires an odd number of masters. Pin masters explicitly via
+# host var `seaweedfs_is_master: true` in the inventory (never via
+# `groups['seaweedfs'] | first`, because AWX sorts inventory groups
+# alphabetically and can elect the wrong host). `equalto(true)` is
+# intentionally strict: a non-boolean value such as string "true" yields an
+# empty list and fails closed on the odd-masters guard before non-master
+# cleanup runs. Override with an odd-sized list of inventory hostnames when
+# needed.
+seaweedfs_master_hosts: >-
+  {{
+    groups['seaweedfs']
+    | map('extract', hostvars)
+    | selectattr('seaweedfs_is_master', 'defined')
+    | selectattr('seaweedfs_is_master', 'equalto', true)
+    | map(attribute='inventory_hostname')
+    | sort
+    | list
+  }}
 
 # Add external master peers as "host-or-ip:9333" when extending the quorum with
 # masters outside this Ansible inventory. The total master count must stay odd.
