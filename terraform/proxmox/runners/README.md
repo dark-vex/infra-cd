@@ -67,6 +67,49 @@ Recovery from an empty VM: stop and delete it in Proxmox (it has no disk and no 
 4. Re-enable the disabled Terraform workflows only after the HCP and S3 migration, not on the
    new runners alone.
 
+## Right-sizing Terraform runner disks (CODE-148)
+
+The two Terraform runners default to `15` GB (`psp_runner.disk_size` and
+`gen8_runner.disk_size`, validation `10`–`400`), sized against observed live `/` usage
+(~3–4 GiB idle). The k3s e2e jobs run on the dedicated `e2e` VMs, which keep their `250` GB
+default. Proxmox disks can grow online later if needed, whereas shrinking a thick LVM disk
+requires rebuilding the VM.
+
+Rebuild **one Terraform runner at a time** so the other stays online:
+
+0. Before deleting either VM, pin the **current** `disk_size` for both Terraform runners in
+   the gitignored `runners.auto.tfvars` (do not rely on the old defaults) and run a baseline
+   `terraform plan` confirming **`No changes`** (with `create_*_e2e_runner` flags and e2e
+   tfvars unchanged).
+1. Confirm the target runner is idle in GitHub Actions and record the `from=` restriction on
+   `/home/awx-ansible/.ssh/authorized_keys` (needed when re-running `awx-guest-access`).
+2. Stop and delete only that VM in Proxmox (tick "Destroy unreferenced disks"). Do not use
+   `terraform destroy` (`prevent_destroy` is enabled).
+3. Update `disk_size = 15` (or remove the pin to use the `15` GB default) for **that VM
+   only** in `runners.auto.tfvars`, leaving the untouched runner pinned at its current size.
+4. Run `terraform plan` and confirm it shows **`1 to add, 0 to change, 0 to destroy`**, then
+   run `terraform apply`.
+5. Remove the old workstation host key (`ssh-keygen -R <vm-address>`), verify the new SSH
+   host key fingerprint through the Proxmox console before accepting it, and confirm
+   `hostname` and `df -h /`. (Refresh any pinned host key store if AWX enables strict host
+   key checking.)
+6. Re-onboard `ansible/awx-guest-access` first (`--check --diff`, then apply with
+   `-i '<vm-address>,' --limit '<vm-address>' -u <login-user> -e ansible_user=<login-user>`
+   and the saved `awx_access_from` list).
+7. Re-install `ansible/zabbix-agent` from a workstation (`--limit <name> -e
+   ansible_user=<login-user> -K -e zabbix_agent_serial=1` — defaults to `psk` and the
+   generation in `vars/tls_derivation.yml`; do not pass `zabbix_agent_tls_generation`), or
+   via AWX `zabbix-agent-check` → `zabbix-agent-apply`.
+8. Re-run `ansible/github-runner` last (registering starts the runner service immediately):
+   `--check --diff`, then apply with a fresh `GITHUB_RUNNER_TOKEN`,
+   `-e github_runner_name=<name>`, `-e github_runner_expected_hostname=<name>`, and
+   `-e '{"github_runner_labels": ["PSP"]}'` (or `["LGU"]`; do not pass the profile label
+   `terraform`). `--replace` takes over the existing registration.
+9. Confirm the runner is online in GitHub Actions, Zabbix shows passive availability, and
+   AWX `zabbix-agent-check --limit <name>` passes before rebuilding the second runner.
+10. After both runners are rebuilt, drop any temporary `disk_size` pins from
+    `runners.auto.tfvars` and confirm a final `terraform plan` shows **`No changes`**.
+
 ## e2e runners (CODE-146)
 
 The k3s e2e workflows (`validate-kubenuc`, `validate-k8s-vms`, `runs-on: [self-hosted, e2e]`)

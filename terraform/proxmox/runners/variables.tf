@@ -24,7 +24,7 @@ variable "psp_runner" {
     mac_address             = optional(string)
     datastore_id            = string
     cloud_init_datastore_id = optional(string)
-    disk_size               = optional(number, 200)
+    disk_size               = optional(number, 15)
     cpu_cores               = optional(number, 6)
     cpu_sockets             = optional(number, 2)
     memory                  = optional(number, 12288)
@@ -32,6 +32,11 @@ variable "psp_runner" {
     ipv4_gateway            = optional(string)
     dns_servers             = optional(list(string), [])
   })
+
+  validation {
+    condition     = var.psp_runner.disk_size >= 10 && var.psp_runner.disk_size <= 400
+    error_message = "psp_runner: disk_size must be between 10 and 400 (GB)."
+  }
 }
 
 variable "gen8_runner" {
@@ -45,7 +50,7 @@ variable "gen8_runner" {
     mac_address             = optional(string)
     datastore_id            = string
     cloud_init_datastore_id = optional(string)
-    disk_size               = optional(number, 245)
+    disk_size               = optional(number, 15)
     cpu_cores               = optional(number, 8)
     cpu_sockets             = optional(number, 2)
     memory                  = optional(number, 16400)
@@ -53,6 +58,11 @@ variable "gen8_runner" {
     ipv4_gateway            = optional(string)
     dns_servers             = optional(list(string), [])
   })
+
+  validation {
+    condition     = var.gen8_runner.disk_size >= 10 && var.gen8_runner.disk_size <= 400
+    error_message = "gen8_runner: disk_size must be between 10 and 400 (GB)."
+  }
 }
 
 # Dedicated e2e runners (CODE-146): one VM per Proxmox host, on the same node as the
