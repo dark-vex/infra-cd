@@ -150,14 +150,14 @@ def _load_allowlist(path: Path) -> tuple[dict[tuple[str, str, str], dict[str, st
             continue
         cluster = str(item.get("cluster") or "").strip()
         app = str(item.get("app") or "").strip()
-        secret = str(item.get("secret") or "").strip()
+        resource_name = str(item.get("name") or "").strip()
         category = str(item.get("category") or "").strip()
         reason = str(item.get("reason") or "").strip()
         ticket = str(item.get("ticket") or "").strip()
         required = [
             ("cluster", cluster),
             ("app", app),
-            ("secret", secret),
+            ("name", resource_name),
             ("category", category),
             ("reason", reason),
         ]
@@ -169,16 +169,16 @@ def _load_allowlist(path: Path) -> tuple[dict[tuple[str, str, str], dict[str, st
                 f"{path}: exceptions[{idx}] missing required field(s): {', '.join(missing)}"
             )
             continue
-        key = (cluster, app, secret)
-        if key in entries:
-            errors.append(f"{path}: duplicate exception for {cluster}/{app}/{secret}")
+        entry_id = (cluster, app, resource_name)
+        if entry_id in entries:
+            errors.append(f"{path}: duplicate exception for {cluster}/{app}/{resource_name}")
             continue
-        entries[key] = {"category": category, "reason": reason, "ticket": ticket}
+        entries[entry_id] = {"category": category, "reason": reason, "ticket": ticket}
 
     return entries, errors
 
 
-def _discover_secrets(clusters_root: Path, clusters: list[str]) -> tuple[list[dict[str, str]], list[str]]:
+def _discover_items(clusters_root: Path, clusters: list[str]) -> tuple[list[dict[str, str]], list[str]]:
     items: list[dict[str, str]] = []
     errors: list[str] = []
     seen: set[tuple[str, str, str]] = set()
@@ -213,7 +213,7 @@ def _discover_secrets(clusters_root: Path, clusters: list[str]) -> tuple[list[di
                                     {
                                         "cluster": cluster,
                                         "app": app,
-                                        "secret": name,
+                                        "name": name,
                                         "kind": "ConnectSecret",
                                         "source": str(yml),
                                     }
@@ -232,14 +232,14 @@ def _discover_secrets(clusters_root: Path, clusters: list[str]) -> tuple[list[di
                     if not name:
                         errors.append(f"{yml}: OnePasswordItem missing metadata.name")
                         continue
-                    key = (cluster, app, name)
-                    if key not in seen:
-                        seen.add(key)
+                    item_id = (cluster, app, name)
+                    if item_id not in seen:
+                        seen.add(item_id)
                         items.append(
                             {
                                 "cluster": cluster,
                                 "app": app,
-                                "secret": name,
+                                "name": name,
                                 "kind": "OnePasswordItem",
                                 "source": str(yml),
                             }
@@ -280,9 +280,12 @@ def _analyze_app_manifests(app_dir: Path) -> dict[str, Any]:
                     if isinstance(vf, dict) and vf.get("kind") == "Secret" and vf.get("name"):
                         values_from.add(str(vf["name"]).strip())
 
-            if api_version.startswith("notification.toolkit.fluxcd.io/") and kind in (
-                "Provider",
-                "Receiver",
+            api_group, api_sep, api_ver = api_version.partition("/")
+            if (
+                api_sep == "/"
+                and api_group == "notification.toolkit.fluxcd.io"
+                and api_ver
+                and kind in ("Provider", "Receiver")
             ):
                 sref = spec.get("secretRef")
                 if isinstance(sref, dict) and sref.get("name"):
@@ -335,63 +338,61 @@ def check_coverage(
     if errors:
         return [], errors
 
-    secrets, disc_errors = _discover_secrets(clusters_root, clusters)
+    discovered_items, disc_errors = _discover_items(clusters_root, clusters)
     errors.extend(disc_errors)
 
     selected_clusters = set(clusters)
     app_cache: dict[tuple[str, str], dict[str, Any]] = {}
     results: list[dict[str, str]] = []
-    discovered_keys: set[tuple[str, str, str]] = set()
-    covered_mechanisms: dict[tuple[str, str, str], str] = {}
+    discovered_ids: set[tuple[str, str, str]] = set()
 
-    for item in secrets:
+    for item in discovered_items:
         cluster = item["cluster"]
         app = item["app"]
-        secret = item["secret"]
-        key = (cluster, app, secret)
-        discovered_keys.add(key)
-        app_key = (cluster, app)
-        if app_key not in app_cache:
+        resource_name = item["name"]
+        item_id = (cluster, app, resource_name)
+        discovered_ids.add(item_id)
+        app_id = (cluster, app)
+        if app_id not in app_cache:
             signals = _analyze_app_manifests(clusters_root / cluster / "apps" / app)
-            app_cache[app_key] = signals
+            app_cache[app_id] = signals
             errors.extend(signals["parse_errors"])
-        signals = app_cache[app_key]
+        signals = app_cache[app_id]
 
         has_reloader = cluster in reloader_clusters
         mechanism = ""
         detail = ""
-        if has_reloader and secret in signals["reloader_targets"]:
+        if has_reloader and resource_name in signals["reloader_targets"]:
             mechanism = "reloader"
             detail = f"targeted {RELOADER_TARGET_KEY}"
-        elif has_reloader and secret in signals["reloader_auto_refs"]:
+        elif has_reloader and resource_name in signals["reloader_auto_refs"]:
             mechanism = "reloader"
             detail = "reloader auto annotation + structured Secret ref"
-        elif secret in signals["op_auto_restart_refs"]:
+        elif resource_name in signals["op_auto_restart_refs"]:
             mechanism = "operator-auto-restart"
             detail = OP_AUTO_RESTART_KEY
-        elif secret in signals["values_from"]:
+        elif resource_name in signals["values_from"]:
             mechanism = "values-from"
             detail = "HelmRelease.spec.valuesFrom (verify chart hashes/reloads rendered values)"
-        elif secret in signals["alloy_remote_secrets"]:
+        elif resource_name in signals["alloy_remote_secrets"]:
             mechanism = "alloy-remote-secret"
             detail = "Alloy remote.kubernetes.secret"
-        elif secret in signals["flux_notif_refs"]:
+        elif resource_name in signals["flux_notif_refs"]:
             mechanism = "flux-notification-controller"
             detail = "Flux Provider/Receiver secretRef"
 
         if mechanism:
-            covered_mechanisms[key] = mechanism
-            if key in allowlist:
+            if item_id in allowlist:
                 errors.append(
-                    f"stale allowlist entry: {cluster}/{app}/{secret} is now covered by "
+                    f"stale allowlist entry: {cluster}/{app}/{resource_name} is now covered by "
                     f"{mechanism}; remove allowlist entry"
                 )
-        elif key in allowlist:
-            mechanism = f"allowlist:{allowlist[key]['category']}"
-            detail = allowlist[key]["reason"]
+        elif item_id in allowlist:
+            mechanism = f"allowlist:{allowlist[item_id]['category']}"
+            detail = allowlist[item_id]["reason"]
         else:
             errors.append(
-                f"{cluster}/{app}/{secret} ({item['kind']} in {item['source']}): "
+                f"{cluster}/{app}/{resource_name} ({item['kind']} in {item['source']}): "
                 "no restart/reload path found and no allowlist exception"
             )
             mechanism = "UNCOVERED"
@@ -400,7 +401,7 @@ def check_coverage(
             {
                 "cluster": cluster,
                 "app": app,
-                "secret": secret,
+                "name": resource_name,
                 "kind": item["kind"],
                 "mechanism": mechanism,
                 "detail": detail,
@@ -408,13 +409,13 @@ def check_coverage(
         )
 
     # Validate staleness only for clusters included in this run.
-    for al_key in sorted(allowlist):
-        c, a, s = al_key
+    for al_id in sorted(allowlist):
+        c, a, n = al_id
         if c not in selected_clusters:
             continue
-        if al_key not in discovered_keys:
+        if al_id not in discovered_ids:
             errors.append(
-                f"stale allowlist entry: {c}/{a}/{s} matches no OnePasswordItem or Connect Secret"
+                f"stale allowlist entry: {c}/{a}/{n} matches no OnePasswordItem or Connect Secret"
             )
 
     return results, errors

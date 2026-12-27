@@ -114,7 +114,7 @@ class CheckOnePasswordRestartCoverageTest(unittest.TestCase):
             )
             al = self._make_allowlist(root)
             res, errs = mod.check_coverage(root / "clusters", ["c1"], al, reloader_clusters=set())
-            by_secret = {r["secret"]: r["mechanism"] for r in res}
+            by_secret = {r["name"]: r["mechanism"] for r in res}
             self.assertEqual(by_secret["secret-a"], "operator-auto-restart")
             self.assertEqual(by_secret["secret-b"], "UNCOVERED")
             self.assertEqual(len(errs), 1)
@@ -149,7 +149,7 @@ class CheckOnePasswordRestartCoverageTest(unittest.TestCase):
             al = self._make_allowlist(root)
             res, errs = mod.check_coverage(root / "clusters", ["c1"], al, reloader_clusters={"c1"})
             self.assertEqual(errs, [])
-            by_secret = {r["secret"]: r["mechanism"] for r in res}
+            by_secret = {r["name"]: r["mechanism"] for r in res}
             self.assertEqual(by_secret["falco-creds"], "values-from")
             self.assertEqual(by_secret["alloy-tok"], "alloy-remote-secret")
             self.assertEqual(by_secret["slack-url"], "flux-notification-controller")
@@ -160,7 +160,7 @@ class CheckOnePasswordRestartCoverageTest(unittest.TestCase):
             (root / "clusters/c1/apps").mkdir(parents=True)
             al = self._make_allowlist(
                 root,
-                "exceptions:\n  - cluster: c2\n    app: other\n    secret: x\n    category: test\n    reason: scoped to c2\n",
+                "exceptions:\n  - cluster: c2\n    app: other\n    name: x\n    category: test\n    reason: scoped to c2\n",
             )
             # Filtering to c1 must not treat c2's allowlist entry as stale.
             _res, errs = mod.check_coverage(root / "clusters", ["c1"], al)
@@ -181,7 +181,7 @@ class CheckOnePasswordRestartCoverageTest(unittest.TestCase):
             )
             al_cov = self._make_allowlist(
                 root,
-                "exceptions:\n  - cluster: c1\n    app: demo\n    secret: demo-secret\n    category: test\n    reason: old\n",
+                "exceptions:\n  - cluster: c1\n    app: demo\n    name: demo-secret\n    category: test\n    reason: old\n",
             )
             _res, errs_cov = mod.check_coverage(root / "clusters", ["c1"], al_cov)
             self.assertTrue(any("now covered by values-from" in e for e in errs_cov))
@@ -189,7 +189,7 @@ class CheckOnePasswordRestartCoverageTest(unittest.TestCase):
             # needs-followup requires ticket.
             al_followup = self._make_allowlist(
                 root,
-                "exceptions:\n  - cluster: c1\n    app: demo\n    secret: demo-secret\n    category: needs-followup\n    reason: missing ticket\n",
+                "exceptions:\n  - cluster: c1\n    app: demo\n    name: demo-secret\n    category: needs-followup\n    reason: missing ticket\n",
             )
             _res, errs_fu = mod.check_coverage(root / "clusters", ["c1"], al_followup)
             self.assertTrue(any("missing required field(s): ticket" in e for e in errs_fu))
