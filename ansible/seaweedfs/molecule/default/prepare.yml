@@ -55,3 +55,26 @@
         - seaweedfs-master
         - seaweedfs-admin
       when: inventory_hostname != 'seaweedfs-test-master'
+
+    - name: Install openssh-server and openssh-client for SSH hardening checks
+      ansible.builtin.apt:
+        name:
+          - openssh-server
+          - openssh-client
+        state: present
+        update_cache: true
+
+    - name: Ensure SSH privilege separation directory exists
+      ansible.builtin.file:
+        path: /run/sshd
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Enable and start SSH daemon for hardening and reload checks
+      ansible.builtin.systemd:
+        name: ssh
+        enabled: true
+        state: started
+        daemon_reload: true

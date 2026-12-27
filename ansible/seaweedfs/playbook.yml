@@ -9,6 +9,7 @@
 
 - name: Deploy SeaweedFS
   hosts: seaweedfs
+  serial: 1
   become: true
   gather_facts: true
 

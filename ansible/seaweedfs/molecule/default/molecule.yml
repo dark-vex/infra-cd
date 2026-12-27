@@ -39,8 +39,8 @@ provisioner:
     group_vars:
       seaweedfs:
         seaweedfs_ansible_authorized_keys:
-          - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMoleculeStubKeyOneNotARealKeyXXXXXXXXXXXX molecule-stub-one
-          - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMoleculeStubKeyTwoNotARealKeyXXXXXXXXXXXX molecule-stub-two
+          - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJnpdAkjcSsT70Lak83tuWozgnqaqrQZEJflCDxcUEVp molecule-test-only-1
+          - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKLXTyA5XIP76092if02BQIiaFOy6swQpeT1HlwzhKXY molecule-test-only-2
     host_vars:
       seaweedfs-test-master:
         ansible_python_interpreter: /usr/bin/python3

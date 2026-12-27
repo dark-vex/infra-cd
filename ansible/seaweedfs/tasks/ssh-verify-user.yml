@@ -1,0 +1,98 @@
+---
+# Per-user anti-lockout verification helper for tasks/ssh-hardening.yml (CODE-107).
+# Expects seaweedfs_guard_user to be set by the caller.
+
+- name: Look up non-root SSH user {{ seaweedfs_guard_user }}
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ seaweedfs_guard_user }}"
+    fail_key: false
+  register: seaweedfs_guard_passwd
+  check_mode: false
+
+- name: Assert non-root UID exists for {{ seaweedfs_guard_user }}
+  ansible.builtin.assert:
+    that:
+      - seaweedfs_guard_passwd.ansible_facts['getent_passwd'][seaweedfs_guard_user] is defined
+      - seaweedfs_guard_passwd.ansible_facts['getent_passwd'][seaweedfs_guard_user] is not none
+      - (seaweedfs_guard_passwd.ansible_facts['getent_passwd'][seaweedfs_guard_user][1] | int) != 0
+    fail_msg: >-
+      Non-root user '{{ seaweedfs_guard_user }}' does not exist (or has UID 0).
+      Run bootstrap.yml first before disabling root SSH.
+
+- name: Stat home, .ssh, and authorized_keys for {{ seaweedfs_guard_user }}
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ seaweedfs_guard_passwd.ansible_facts['getent_passwd'][seaweedfs_guard_user][4] }}"
+    - "{{ seaweedfs_guard_passwd.ansible_facts['getent_passwd'][seaweedfs_guard_user][4] }}/.ssh"
+    - "{{ seaweedfs_guard_passwd.ansible_facts['getent_passwd'][seaweedfs_guard_user][4] }}/.ssh/authorized_keys"
+  register: seaweedfs_guard_stats
+  check_mode: false
+
+- name: Assert StrictModes ownership and permissions for {{ seaweedfs_guard_user }}
+  ansible.builtin.assert:
+    that:
+      - seaweedfs_guard_stats.results[0].stat.exists
+      - seaweedfs_guard_stats.results[0].stat.isdir
+      - seaweedfs_guard_stats.results[0].stat.pw_name in [seaweedfs_guard_user, 'root']
+      - not seaweedfs_guard_stats.results[0].stat.wgrp
+      - not seaweedfs_guard_stats.results[0].stat.woth
+      - seaweedfs_guard_stats.results[1].stat.exists
+      - seaweedfs_guard_stats.results[1].stat.isdir
+      - seaweedfs_guard_stats.results[1].stat.pw_name in [seaweedfs_guard_user, 'root']
+      - not seaweedfs_guard_stats.results[1].stat.wgrp
+      - not seaweedfs_guard_stats.results[1].stat.woth
+      - seaweedfs_guard_stats.results[2].stat.exists
+      - seaweedfs_guard_stats.results[2].stat.isreg
+      - seaweedfs_guard_stats.results[2].stat.size > 0
+      - seaweedfs_guard_stats.results[2].stat.pw_name in [seaweedfs_guard_user, 'root']
+      - not seaweedfs_guard_stats.results[2].stat.wgrp
+      - not seaweedfs_guard_stats.results[2].stat.woth
+    fail_msg: >-
+      SSH StrictModes check failed for '{{ seaweedfs_guard_user }}': home, .ssh,
+      or authorized_keys is missing, empty, wrong file type, or has unsafe
+      ownership/write permissions. Refusing to disable root SSH.
+
+- name: Validate authorized_keys with ssh-keygen for {{ seaweedfs_guard_user }}
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/ssh-keygen
+      - -lf
+      - "{{ seaweedfs_guard_passwd.ansible_facts['getent_passwd'][seaweedfs_guard_user][4] }}/.ssh/authorized_keys"
+  changed_when: false
+  check_mode: false
+  failed_when: false
+  no_log: true
+  register: seaweedfs_guard_keygen
+
+- name: Assert ssh-keygen parsed at least one valid public key for {{ seaweedfs_guard_user }}
+  ansible.builtin.assert:
+    that:
+      - seaweedfs_guard_keygen.rc == 0
+      - seaweedfs_guard_keygen.stdout_lines | length > 0
+    fail_msg: >-
+      Public key file for '{{ seaweedfs_guard_user }}' failed ssh-keygen -lf
+      validation (no valid SSH public key parsed). Refusing to disable root SSH.
+
+- name: Verify passwordless sudo for {{ seaweedfs_guard_user }}
+  ansible.builtin.command:
+    argv:
+      - su
+      - -s
+      - /bin/sh
+      - "{{ seaweedfs_guard_user }}"
+      - -c
+      - "sudo -k -n true"
+  changed_when: false
+  check_mode: false
+  register: seaweedfs_guard_sudo_check
+  failed_when: false
+
+- name: Assert passwordless sudo succeeded for {{ seaweedfs_guard_user }}
+  ansible.builtin.assert:
+    that:
+      - seaweedfs_guard_sudo_check.rc == 0
+    fail_msg: >-
+      Passwordless sudo check (sudo -k -n true) failed for '{{ seaweedfs_guard_user }}'
+      (rc={{ seaweedfs_guard_sudo_check.rc }}). Refusing to disable root SSH.

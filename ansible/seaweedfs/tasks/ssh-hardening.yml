@@ -1,0 +1,340 @@
+---
+# Hardens SSH on SeaweedFS LXCs via a validated drop-in (CODE-107).
+# Intentionally kept in playbook.yml (not Terraform or bootstrap.yml) so fresh
+# LXCs can still be bootstrapped over root SSH via bootstrap.yml before
+# playbook.yml disables root and password logins.
+# Named 00-seaweedfs-hardening.conf to win over later drop-ins (for example
+# 50-cloud-init.conf) under OpenSSH first-match-wins ordering.
+
+- name: Initialize SSH hardening state flags
+  ansible.builtin.set_fact:
+    seaweedfs_sshd_dropin_path: /etc/ssh/sshd_config.d/00-seaweedfs-hardening.conf
+    seaweedfs_sshd_reload_started: false
+    seaweedfs_active_user: "{{ ansible_user | default(ansible_ssh_user | default(seaweedfs_ansible_user, true), true) }}"
+
+- name: Assert SSH hardening is not run with a root or unexpected connection user
+  ansible.builtin.assert:
+    that:
+      - seaweedfs_ansible_user is defined
+      - seaweedfs_ansible_user is string
+      - seaweedfs_ansible_user | length > 0
+      - seaweedfs_ansible_user != 'root'
+      - (ansible_user | default('')) != 'root'
+      - (ansible_ssh_user | default('')) != 'root'
+      - seaweedfs_active_user | length > 0
+      - seaweedfs_active_user != 'root'
+      - >-
+        (ansible_connection | default('ssh')) not in ['ssh', 'smart', 'paramiko']
+        or (
+          (ansible_user | default(ansible_ssh_user | default(''))) | length > 0
+          and seaweedfs_active_user in [seaweedfs_ansible_user, 'awx-ansible']
+        )
+    fail_msg: >-
+      Refusing to disable root SSH while ansible_user, ansible_ssh_user, or
+      seaweedfs_ansible_user is root, unset on an SSH connection, or not in the
+      allowed non-root automation accounts. Run bootstrap.yml first, then run
+      playbook.yml as a non-root sudo user.
+
+- name: Check whether ssh-keygen and sshd binaries are installed
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /usr/bin/ssh-keygen
+    - /usr/sbin/sshd
+  register: seaweedfs_ssh_bins
+  check_mode: false
+
+- name: Require ssh-keygen for anti-lockout key validation
+  ansible.builtin.assert:
+    that:
+      - seaweedfs_ssh_bins.results[0].stat.exists
+    fail_msg: >-
+      /usr/bin/ssh-keygen was not found; cannot validate authorized_keys before
+      disabling root SSH.
+
+- name: Require sshd outside check mode
+  ansible.builtin.assert:
+    that:
+      - seaweedfs_ssh_bins.results[1].stat.exists
+    fail_msg: >-
+      /usr/sbin/sshd was not found; cannot validate or harden SSH configuration.
+  when: not ansible_check_mode
+
+- name: Verify anti-lockout prerequisites for the active non-root user
+  ansible.builtin.include_tasks: ssh-verify-user.yml
+  vars:
+    seaweedfs_guard_user: "{{ seaweedfs_active_user }}"
+
+- name: Check whether configured seaweedfs_ansible_user exists when distinct from active user
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ seaweedfs_ansible_user }}"
+    fail_key: false
+  register: seaweedfs_configured_user_passwd
+  check_mode: false
+  when: seaweedfs_ansible_user != seaweedfs_active_user
+
+- name: Verify anti-lockout prerequisites for seaweedfs_ansible_user when distinct and present
+  ansible.builtin.include_tasks: ssh-verify-user.yml
+  vars:
+    seaweedfs_guard_user: "{{ seaweedfs_ansible_user }}"
+  when:
+    - seaweedfs_ansible_user != seaweedfs_active_user
+    - seaweedfs_configured_user_passwd.ansible_facts['getent_passwd'][seaweedfs_ansible_user] is defined
+    - seaweedfs_configured_user_passwd.ansible_facts['getent_passwd'][seaweedfs_ansible_user] is not none
+
+- name: Check whether /etc/ssh/sshd_config.d exists
+  ansible.builtin.stat:
+    path: /etc/ssh/sshd_config.d
+  register: seaweedfs_sshd_dir_stat
+  check_mode: false
+
+- name: Ensure /etc/ssh/sshd_config.d exists
+  ansible.builtin.file:
+    path: /etc/ssh/sshd_config.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Note that check mode cannot preview drop-in before /etc/ssh/sshd_config.d exists
+  ansible.builtin.debug:
+    msg: >-
+      /etc/ssh/sshd_config.d does not exist yet on {{ inventory_hostname }};
+      check mode cannot preview installing 00-seaweedfs-hardening.conf or run
+      sshd -t until the directory exists.
+  when:
+    - ansible_check_mode
+    - not seaweedfs_sshd_dir_stat.stat.exists
+
+- name: Stat existing SSH hardening drop-in for rollback
+  ansible.builtin.stat:
+    path: "{{ seaweedfs_sshd_dropin_path }}"
+  register: seaweedfs_sshd_dropin_before
+  check_mode: false
+
+- name: Read existing SSH hardening drop-in for rollback
+  ansible.builtin.slurp:
+    src: "{{ seaweedfs_sshd_dropin_path }}"
+  register: seaweedfs_sshd_dropin_orig
+  when:
+    - not ansible_check_mode
+    - seaweedfs_sshd_dropin_before.stat.exists
+  check_mode: false
+
+- name: Gather service facts to identify the active SSH daemon or socket unit
+  ansible.builtin.service_facts:
+  register: seaweedfs_service_facts
+  check_mode: false
+  when: not ansible_check_mode
+
+- name: Determine the active SSH daemon service or socket state
+  ansible.builtin.set_fact:
+    seaweedfs_sshd_service: >-
+      {{
+        'ssh'
+        if ('ssh.service' in seaweedfs_services and seaweedfs_services['ssh.service'].state == 'running')
+        else (
+          'sshd'
+          if ('sshd.service' in seaweedfs_services and seaweedfs_services['sshd.service'].state == 'running')
+          else ''
+        )
+      }}
+    seaweedfs_sshd_socket_active: >-
+      {{
+        'ssh.socket' in seaweedfs_services
+        and seaweedfs_services['ssh.socket'].state == 'running'
+      }}
+  vars:
+    seaweedfs_services: "{{ seaweedfs_service_facts.ansible_facts.get('services', {}) }}"
+  when: not ansible_check_mode
+
+- name: Require an active SSH service or socket unit outside check mode
+  ansible.builtin.assert:
+    that:
+      - (seaweedfs_sshd_service | length > 0) or (seaweedfs_sshd_socket_active | bool)
+    fail_msg: >-
+      No active ssh.service, sshd.service, or ssh.socket unit was found; cannot
+      confirm SSH hardening will take effect.
+  when: not ansible_check_mode
+
+- name: Install, validate, and apply SSH hardening drop-in
+  when: not (ansible_check_mode and not seaweedfs_sshd_dir_stat.stat.exists)
+  block:
+    - name: Install SSH hardening drop-in
+      ansible.builtin.copy:
+        dest: "{{ seaweedfs_sshd_dropin_path }}"
+        content: |
+          # Managed by Ansible (ansible/seaweedfs) - CODE-107
+          # Disable root and password SSH login on SeaweedFS LXCs.
+          # Break-glass: Proxmox console or `pct exec <vmid> -- bash` on the hypervisor.
+          PermitRootLogin no
+          PasswordAuthentication no
+          KbdInteractiveAuthentication no
+        owner: root
+        group: root
+        mode: "0644"
+        validate: "{{ '/usr/sbin/sshd -t -f %s' if (seaweedfs_ssh_bins.results[1].stat.exists and not ansible_check_mode) else omit }}"
+      diff: true
+      register: seaweedfs_sshd_dropin
+
+    - name: Validate full merged SSH configuration with sshd -t
+      ansible.builtin.command:
+        argv:
+          - /usr/sbin/sshd
+          - -t
+      changed_when: false
+      check_mode: false
+      when: seaweedfs_ssh_bins.results[1].stat.exists
+
+    - name: Read effective SSH configuration for root with sshd -T -C
+      ansible.builtin.command:
+        argv:
+          - /usr/sbin/sshd
+          - -T
+          - -C
+          - user=root
+      changed_when: false
+      register: seaweedfs_sshd_effective_root
+      when:
+        - not ansible_check_mode
+        - seaweedfs_ssh_bins.results[1].stat.exists
+
+    - name: Assert effective root SSH settings disable root and password login
+      ansible.builtin.assert:
+        that:
+          - "'permitrootlogin no' in seaweedfs_sshd_root_lines"
+          - "'passwordauthentication no' in seaweedfs_sshd_root_lines"
+          - >-
+            'kbdinteractiveauthentication no' in seaweedfs_sshd_root_lines
+            or (
+              (seaweedfs_sshd_root_lines | select('match', '^kbdinteractiveauthentication ') | list | length == 0)
+              and 'challengeresponseauthentication no' in seaweedfs_sshd_root_lines
+            )
+        fail_msg: >-
+          Effective sshd -T -C user=root settings did not apply SSH hardening
+          (an earlier drop-in, Match block, or sshd_config line may take
+          precedence under OpenSSH first-match-wins rules, or sshd_config may
+          not include /etc/ssh/sshd_config.d/*.conf).
+      vars:
+        seaweedfs_sshd_root_lines: "{{ seaweedfs_sshd_effective_root.stdout_lines | map('lower') | list }}"
+      when:
+        - not ansible_check_mode
+        - seaweedfs_ssh_bins.results[1].stat.exists
+        - not (seaweedfs_sshd_effective_root.skipped | default(false))
+        - seaweedfs_sshd_effective_root.stdout_lines is defined
+
+    - name: Read effective SSH configuration for active non-root user with sshd -T -C
+      ansible.builtin.command:
+        argv:
+          - /usr/sbin/sshd
+          - -T
+          - -C
+          - "user={{ seaweedfs_active_user }}"
+      changed_when: false
+      register: seaweedfs_sshd_effective_user
+      when:
+        - not ansible_check_mode
+        - seaweedfs_ssh_bins.results[1].stat.exists
+
+    - name: Assert effective non-root SSH settings allow pubkey and disable password login
+      ansible.builtin.assert:
+        that:
+          - "'pubkeyauthentication yes' in seaweedfs_sshd_user_lines"
+          - "'passwordauthentication no' in seaweedfs_sshd_user_lines"
+          - >-
+            'kbdinteractiveauthentication no' in seaweedfs_sshd_user_lines
+            or (
+              (seaweedfs_sshd_user_lines | select('match', '^kbdinteractiveauthentication ') | list | length == 0)
+              and 'challengeresponseauthentication no' in seaweedfs_sshd_user_lines
+            )
+        fail_msg: >-
+          Effective sshd -T -C user={{ seaweedfs_active_user }} settings did not
+          preserve pubkey authentication or disable password login.
+      vars:
+        seaweedfs_sshd_user_lines: "{{ seaweedfs_sshd_effective_user.stdout_lines | map('lower') | list }}"
+      when:
+        - not ansible_check_mode
+        - seaweedfs_ssh_bins.results[1].stat.exists
+        - not (seaweedfs_sshd_effective_user.skipped | default(false))
+        - seaweedfs_sshd_effective_user.stdout_lines is defined
+
+    - name: Mark SSH daemon reload phase before reloading
+      ansible.builtin.set_fact:
+        seaweedfs_sshd_reload_started: true
+      when:
+        - not ansible_check_mode
+        - seaweedfs_sshd_dropin.changed
+        - seaweedfs_sshd_service | length > 0
+
+    - name: Reload SSH daemon after validation succeeds
+      ansible.builtin.systemd:
+        name: "{{ seaweedfs_sshd_service }}"
+        state: reloaded
+      when:
+        - not ansible_check_mode
+        - seaweedfs_sshd_dropin.changed
+        - seaweedfs_sshd_service | length > 0
+
+  rescue:
+    - name: Fail without mutating disk in check mode
+      ansible.builtin.fail:
+        msg: >-
+          SSH hardening check-mode validation failed ({{ ansible_failed_result.msg | default('unknown error') }});
+          no changes were made on disk and sshd was not reloaded.
+      when: ansible_check_mode
+
+    - name: Restore previous SSH hardening drop-in after failure
+      ansible.builtin.copy:
+        dest: "{{ seaweedfs_sshd_dropin_path }}"
+        content: "{{ seaweedfs_sshd_dropin_orig.content | b64decode }}"
+        owner: "{{ seaweedfs_sshd_dropin_before.stat.pw_name }}"
+        group: "{{ seaweedfs_sshd_dropin_before.stat.gr_name }}"
+        mode: "{{ seaweedfs_sshd_dropin_before.stat.mode }}"
+      when:
+        - not ansible_check_mode
+        - seaweedfs_sshd_dropin_before.stat.exists
+        - seaweedfs_sshd_dropin_orig is defined
+        - seaweedfs_sshd_dropin_orig.content is defined
+
+    - name: Remove new SSH hardening drop-in after failure
+      ansible.builtin.file:
+        path: "{{ seaweedfs_sshd_dropin_path }}"
+        state: absent
+      when:
+        - not ansible_check_mode
+        - not seaweedfs_sshd_dropin_before.stat.exists
+
+    - name: Re-validate SSH configuration after rollback
+      ansible.builtin.command:
+        argv:
+          - /usr/sbin/sshd
+          - -t
+      changed_when: false
+      check_mode: false
+      failed_when: false
+      register: seaweedfs_rollback_sshd_t
+      when:
+        - not ansible_check_mode
+        - seaweedfs_ssh_bins.results[1].stat.exists
+
+    - name: Fail after rolling back when daemon reload failed
+      ansible.builtin.fail:
+        msg: >-
+          SSH hardening reload failed ({{ ansible_failed_result.msg | default('unknown error') }});
+          running sshd state is uncertain. Rolled back {{ seaweedfs_sshd_dropin_path }}
+          (post-rollback sshd -t rc={{ seaweedfs_rollback_sshd_t.rc | default('skipped') }}).
+      when:
+        - not ansible_check_mode
+        - seaweedfs_sshd_reload_started | bool
+
+    - name: Fail after rolling back the SSH hardening drop-in
+      ansible.builtin.fail:
+        msg: >-
+          SSH hardening validation failed ({{ ansible_failed_result.msg | default('unknown error') }});
+          rolled back {{ seaweedfs_sshd_dropin_path }}
+          (post-rollback sshd -t rc={{ seaweedfs_rollback_sshd_t.rc | default('skipped') }})
+          and did not reload sshd.
+      when:
+        - not ansible_check_mode
+        - not (seaweedfs_sshd_reload_started | bool)

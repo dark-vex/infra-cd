@@ -37,8 +37,55 @@ ansible-playbook -i inventory.yml bootstrap.yml --limit <host>
 ```
 
 It creates the user, authorizes exactly the two managed public keys (read from
-1Password) and adds a validated passwordless sudoers drop-in. Root SSH is left
-enabled on the LXCs.
+1Password) and adds a validated passwordless sudoers drop-in.
+
+`playbook.yml` then installs `/etc/ssh/sshd_config.d/00-seaweedfs-hardening.conf`
+to disable root and password logins (`PermitRootLogin no`,
+`PasswordAuthentication no`, `KbdInteractiveAuthentication no`). It is prefixed
+`00-` so it takes precedence over later drop-ins (such as `50-cloud-init.conf`)
+under OpenSSH first-match-wins ordering. SSH hardening intentionally lives in
+`playbook.yml` rather than Terraform or `bootstrap.yml` so fresh LXCs can still
+be bootstrapped as `root` before being locked down.
+
+Before touching SSH configuration, `tasks/ssh-hardening.yml` runs a fail-closed
+anti-lockout guard (`tasks/ssh-verify-user.yml`) verifying:
+
+- `ansible_user`, `ansible_ssh_user`, and `seaweedfs_ansible_user` are not `root`; on SSH connections a non-empty user must be set and match either `seaweedfs_ansible_user` or `awx-ansible`
+- the active non-root user (and `seaweedfs_ansible_user`, if distinct and present) exists with a non-zero UID
+- its home directory, `.ssh` directory, and `authorized_keys` satisfy OpenSSH `StrictModes` (valid types, non-empty key file, owned by the user or `root`, not group/world-writable)
+- `/usr/bin/ssh-keygen -lf` parses at least one valid SSH public key
+- `sudo -k -n true` succeeds as that user (after clearing any cached sudo ticket)
+
+After writing the drop-in, it validates the full merged configuration with
+`sshd -t` and checks effective `sshd -T -C` settings for both `user=root`
+(`permitrootlogin no`, `passwordauthentication no`, `kbdinteractiveauthentication no`,
+falling back to `challengeresponseauthentication no` only when
+`kbdinteractiveauthentication` is absent) and the active non-root user
+(`pubkeyauthentication yes`, `passwordauthentication no`,
+`kbdinteractiveauthentication no`). It requires an active `ssh.service`,
+`sshd.service`, or `ssh.socket` unit outside check mode, reloading the running
+service after validation succeeds (`ssh.socket` spawns fresh instances per
+connection). On validation failure it restores the previous drop-in (or removes
+the new one), re-runs `sshd -t`, and does not reload the daemon. If daemon
+reload itself fails, it rolls back the drop-in, re-runs `sshd -t`, and reports
+that the running daemon state is uncertain.
+
+### Rollout & Break-Glass
+
+- **Fresh LXC ordering:** always run `bootstrap.yml` first (as `root`), then run
+  `playbook.yml` (as `ansible`). Running `playbook.yml` against an unbootstrapped
+  host fails closed at the anti-lockout guard.
+- **One host at a time:** `playbook.yml` sets `serial: 1` so multi-host runs
+  process one LXC at a time. AWX templates enforce `ask_limit: true` (prompting
+  for a limit; note operators currently have Execute). Roll out with
+  `--limit <host>` one LXC at a time:
+  1. Keep an existing `ansible` SSH session open on the target host.
+  2. Run `--check --diff --limit <host>`, review the diff, then apply with `--limit <host>`.
+  3. Open a *second* fresh `ansible` SSH login (and confirm `root` login is
+     refused) before closing the first session or moving to the next host.
+- **Break-glass recovery:** if SSH access is lost, use the Proxmox web console
+  or run `pct exec <vmid> -- bash` on the hypervisor to inspect or revert
+  `/etc/ssh/sshd_config.d/00-seaweedfs-hardening.conf` and reload `ssh`.
 
 Override the SeaweedFS version when needed. The archive is verified against
 `seaweedfs_download_checksum`, so override both together:
@@ -100,7 +147,18 @@ worker. From `docker/agents`:
 docker compose exec -w /workspace/ansible/seaweedfs ansible-agent molecule test
 ```
 
-The `weed` binary is stubbed with a fake tarball built in `prepare.yml`, so the
-test proves unit rendering, the master versus non-master handling (including
-removal of stale master and admin units), the topology and OS asserts, and
-idempotence. It does not prove the real GitHub download or a working cluster.
+The `weed` binary is stubbed with a fake tarball built in `prepare.yml`, and
+`openssh-server` plus `openssh-client` are installed with `ssh` started in
+`prepare.yml`. The test proves unit rendering, the master versus non-master
+handling (including removal of stale master and admin units), the topology and
+OS asserts, the `ansible` user bootstrap (using valid throwaway `ssh-ed25519`
+test public keys), SSH hardening (anti-lockout guards for root/unexpected
+connection user, missing user, empty/comment-only/malformed `authorized_keys`
+via `ssh-keygen -lf`, unsafe `StrictModes` permissions, and missing sudo;
+`00-seaweedfs-hardening.conf` drop-in content; `sshd -t`; effective
+`sshd -T -C` checks for `root` and `ansible`; live localhost `ssh` enforcement
+refusing root and password auth while allowing `ansible` key login; task-level
+check-mode safety; validation rollback restoring distinct previous content and
+removing new drop-ins), and idempotence. It does not prove a full fresh-host
+`--check` run (because `main.yml` requires the bootstrapped user and tarball),
+the real GitHub download, or a working cluster.
