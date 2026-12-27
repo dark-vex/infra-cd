@@ -20,6 +20,7 @@ provisioner:
   playbooks:
     prepare: prepare.yml
     converge: converge.yml
+    side_effect: side_effect.yml
   inventory:
     host_vars:
       graylog-test:
@@ -37,6 +38,7 @@ scenario:
     - check
     - converge
     - idempotence
+    - side_effect
     - verify
     - cleanup
     - destroy

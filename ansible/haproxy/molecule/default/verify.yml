@@ -1,4 +1,54 @@
 ---
+- name: Verify non-root SSH wiring and bootstrap playbook contract
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    role_dir: "{{ playbook_dir }}/../.."
+
+  tasks:
+    - name: Validate playbook, bootstrap, group_vars, and inventory YAML contracts
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_playbook_python }}"
+          - -c
+          - |
+            import pathlib, sys, yaml
+            role = pathlib.Path(sys.argv[1])
+            playbook = yaml.safe_load((role / "playbook.yml").read_text())
+            bootstrap_text = (role / "bootstrap.yml").read_text()
+            bootstrap = yaml.safe_load(bootstrap_text)
+            bootstrap_tasks = yaml.safe_load((role / "tasks/bootstrap-user.yml").read_text())
+            group_vars = yaml.safe_load((role / "group_vars/haproxy_hosts.yml").read_text())
+            inventory = yaml.safe_load((role / "inventory.yml").read_text())
+
+            assert playbook[0].get("remote_user") != "root", "playbook.yml sets remote_user: root"
+            assert (playbook[0].get("vars") or {}).get("ansible_user") != "root", "playbook.yml sets ansible_user: root"
+            assert "tasks/main.yml" in [t.get("ansible.builtin.import_tasks") for t in playbook[0]["tasks"]]
+
+            assert bootstrap[0].get("become") is False, "bootstrap.yml must set become: false"
+            assert bootstrap[0].get("remote_user") == "root", "bootstrap.yml must set remote_user: root"
+            assert (bootstrap[0].get("vars") or {}).get("ansible_user") == "root", "bootstrap.yml must pin vars.ansible_user: root"
+            assert "tasks/bootstrap-user.yml" in [t.get("ansible.builtin.import_tasks") for t in bootstrap[0]["tasks"]]
+            assert "community.general.onepassword" in bootstrap_text
+            assert "notesPlain" in bootstrap_text
+
+            for task in bootstrap_tasks:
+                user_mod = task.get("ansible.builtin.user")
+                if isinstance(user_mod, dict):
+                    assert user_mod.get("name") != "root", "bootstrap-user.yml must not modify root"
+                for key in ("ansible.builtin.copy", "ansible.builtin.template", "ansible.builtin.lineinfile", "ansible.builtin.blockinfile"):
+                    mod = task.get(key)
+                    if isinstance(mod, dict):
+                        dest = str(mod.get("dest") or mod.get("path") or "")
+                        assert "sshd_config" not in dest, f"bootstrap-user.yml must not touch {dest}"
+
+            assert group_vars.get("haproxy_ansible_user") == "ansible"
+            assert inventory["all"]["children"]["haproxy_hosts"]["vars"]["ansible_user"] == "{% raw %}{{ haproxy_ansible_user }}{% endraw %}"
+          - "{{ role_dir }}"
+      changed_when: false
+
 - name: Verify haproxy installation
   hosts: all
   become: true

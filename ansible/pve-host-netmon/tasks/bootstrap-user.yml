@@ -1,0 +1,262 @@
+---
+# Creates the dedicated non-root sudo user for ansible/pve-host-netmon (CODE-106).
+# Mirrors ansible/netbird-peer/tasks/bootstrap-user.yml with strict preflight
+# assertions (including the CODE-32 bare-metal guard), ssh-keygen validation,
+# cross-role managed GECOS preservation, check-mode safety (no host mutations
+# during --check), and sudo verification.
+# Does NOT lock root's password and does NOT disable root SSH (separate ticket).
+- name: Refuse an unsupported operating system
+  ansible.builtin.assert:
+    that: ansible_facts['os_family'] == 'Debian'
+    fail_msg: >-
+      {{ inventory_hostname }} is not Debian-family; this bootstrap only knows apt.
+
+- name: Refuse a container target (Docker stays allowed for Molecule)
+  ansible.builtin.assert:
+    that: ansible_facts['virtualization_type'] not in ['lxc', 'openvz']
+    fail_msg: >-
+      pve-host-netmon bootstrap must run on bare metal, not inside a container
+      (virtualization_type={{ ansible_facts['virtualization_type'] }}).
+      Check ansible_host in host_vars before proceeding (see CODE-32).
+
+- name: Refuse a machine that is not the expected one
+  ansible.builtin.assert:
+    that:
+      - netmon_expected_hostname is defined
+      - netmon_expected_hostname is string
+      - netmon_expected_hostname | length > 0
+      - (ansible_facts['hostname'] | lower) == (netmon_expected_hostname | lower)
+    fail_msg: >-
+      The machine at the inventory address is named {{ ansible_facts['hostname'] }},
+      not the expected host. Check ansible_host in host_vars; nothing was changed.
+
+- name: Refuse an invalid or privileged ansible user name
+  ansible.builtin.assert:
+    that:
+      - netmon_ansible_user is defined
+      - netmon_ansible_user is string
+      - netmon_ansible_user is match('^[a-z_][a-z0-9_-]{0,31}\Z')
+      - netmon_ansible_user != 'root'
+    fail_msg: >-
+      netmon_ansible_user must be a valid non-root Unix username; nothing was changed.
+    quiet: true
+
+- name: Assert the managed SSH keys are valid single-line public keys
+  ansible.builtin.assert:
+    that:
+      - netmon_ansible_authorized_keys is defined
+      - netmon_ansible_authorized_keys is sequence
+      - netmon_ansible_authorized_keys is not string
+      - netmon_ansible_authorized_keys | length > 0
+      - netmon_ansible_authorized_keys | reject('string') | list | length == 0
+      - netmon_ansible_authorized_keys | select('search', '[\r\n\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029\x00]') | list | length == 0
+      - netmon_ansible_authorized_keys | reject('match', netmon_ssh_key_re) | list | length == 0
+    fail_msg: >-
+      netmon_ansible_authorized_keys must be a non-empty list of valid single-line SSH
+      public keys; an empty or malformed value would leave the ansible user unusable.
+    quiet: true
+  vars:
+    netmon_ssh_key_re: >-
+      ^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)
+      [A-Za-z0-9+/]+={0,2}( [^\r\n\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029\x00]+)?\Z
+  no_log: true
+
+# Parse every public key cryptographically with ssh-keygen on the controller so bogus
+# base64 or truncated keys fail before touching the host.
+- name: Verify every managed SSH public key with ssh-keygen
+  ansible.builtin.command:
+    argv: [ssh-keygen, -l, -f, /dev/stdin]
+    stdin: "{{ item }}\n"
+  delegate_to: localhost
+  become: false
+  check_mode: false
+  changed_when: false
+  failed_when: false
+  no_log: true
+  register: netmon_key_checks
+  loop: "{{ netmon_ansible_authorized_keys }}"
+  loop_control:
+    label: "ssh-key"
+
+- name: Refuse any SSH public key rejected by ssh-keygen
+  ansible.builtin.assert:
+    that: netmon_key_checks.results | selectattr('rc', 'ne', 0) | list | length == 0
+    fail_msg: >-
+      One or more entries in netmon_ansible_authorized_keys failed ssh-keygen -l
+      validation; nothing was changed on {{ inventory_hostname }}.
+    quiet: true
+  no_log: true
+
+# Refuse to take over any system account (UID < 1000, even when adopt_existing is true),
+# any account with a non-standard home directory, or an unmanaged pre-existing account
+# lacking a `Managed by ansible/<role>` GECOS comment unless
+# netmon_ansible_adopt_existing is true.
+- name: Check whether the ansible user already exists before making changes
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ netmon_ansible_user }}"
+    fail_key: false
+  check_mode: false
+
+- name: Refuse to adopt a system or unmanaged pre-existing account
+  ansible.builtin.assert:
+    that:
+      - (ansible_facts['getent_passwd'][netmon_ansible_user][1] | int) >= 1000
+      - >-
+        (netmon_ansible_adopt_existing | default(false) | bool)
+        or
+        ((ansible_facts['getent_passwd'][netmon_ansible_user][3] | default(''))
+         is match('^Managed by ansible/[a-z0-9][a-z0-9_/-]*\Z'))
+    fail_msg: >-
+      Account {{ netmon_ansible_user }} already exists on {{ inventory_hostname }} and
+      either has UID < 1000 or is not managed by ansible/. System/root-equivalent
+      accounts are always refused; for a UID >= 1000 account pass
+      -e netmon_ansible_adopt_existing=true to adopt it deliberately. Nothing was changed.
+    quiet: true
+  when:
+    - ansible_facts['getent_passwd'][netmon_ansible_user] is defined
+    - ansible_facts['getent_passwd'][netmon_ansible_user] is not none
+
+- name: Refuse an existing account with a non-standard home directory
+  ansible.builtin.assert:
+    that:
+      - (ansible_facts['getent_passwd'][netmon_ansible_user][4] | default('')) == ('/home/' ~ netmon_ansible_user)
+    fail_msg: >-
+      Account {{ netmon_ansible_user }} already exists on {{ inventory_hostname }} with
+      non-standard home directory {{ ansible_facts['getent_passwd'][netmon_ansible_user][4] | default('(empty)') }};
+      expected /home/{{ netmon_ansible_user }}. Nothing was changed.
+    quiet: true
+  when:
+    - ansible_facts['getent_passwd'][netmon_ansible_user] is defined
+    - ansible_facts['getent_passwd'][netmon_ansible_user] is not none
+
+- name: Check whether sudo is already installed
+  ansible.builtin.command:
+    argv: [dpkg-query, -W, "-f=${Status}", sudo]
+  register: netmon_sudo_pkg
+  check_mode: false
+  changed_when: false
+  failed_when: false
+
+# Avoid mutating apt lists or installing python3-apt during --check.
+- name: Refresh apt cache
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Install sudo
+  ansible.builtin.apt:
+    name: sudo
+    state: present
+  when: not ansible_check_mode
+
+- name: Say that sudo installation cannot be previewed in check mode
+  ansible.builtin.debug:
+    msg: >-
+      {{ inventory_hostname }}: sudo is not installed yet, so check mode skips apt
+      cache refresh and cannot preview installing sudo; run without --check.
+  when:
+    - ansible_check_mode
+    - netmon_sudo_pkg.rc != 0
+      or 'install ok installed' not in (netmon_sudo_pkg.stdout | default(''))
+
+# Preserve an existing `Managed by ansible/<role>` GECOS comment so running
+# bootstrap playbooks from different roles stays idempotent (changed=0).
+- name: Create the ansible user
+  ansible.builtin.user:
+    name: "{{ netmon_ansible_user }}"
+    comment: >-
+      {{
+        netmon_existing_gecos
+        if (netmon_existing_gecos is match('^Managed by ansible/[a-z0-9][a-z0-9_/-]*\Z'))
+        else 'Managed by ansible/pve-host-netmon'
+      }}
+    shell: /bin/bash
+    home: "/home/{{ netmon_ansible_user }}"
+    create_home: true
+    password_lock: true
+  vars:
+    netmon_existing_gecos: >-
+      {{
+        (ansible_facts['getent_passwd'][netmon_ansible_user][3] | default(''))
+        if (ansible_facts['getent_passwd'][netmon_ansible_user] is defined
+            and ansible_facts['getent_passwd'][netmon_ansible_user] is not none)
+        else ''
+      }}
+
+# In check mode on a fresh host the user above is only simulated, so authorized_key
+# would fail looking up its passwd entry. When the user already exists, run
+# authorized_key in check mode so key replacement is never hidden.
+- name: Authorize the managed SSH keys
+  ansible.posix.authorized_key:
+    user: "{{ netmon_ansible_user }}"
+    path: "/home/{{ netmon_ansible_user }}/.ssh/authorized_keys"
+    key: "{{ netmon_ansible_authorized_keys | join('\n') }}"
+    exclusive: true
+  no_log: true
+  diff: false
+  when:
+    - not (ansible_check_mode
+           and (ansible_facts['getent_passwd'][netmon_ansible_user] is not defined
+                or ansible_facts['getent_passwd'][netmon_ansible_user] is none))
+
+- name: Say that authorized_keys cannot be previewed before the user exists
+  ansible.builtin.debug:
+    msg: >-
+      {{ inventory_hostname }}: user {{ netmon_ansible_user }} does not exist yet, so
+      check mode cannot preview installing authorized_keys; run without --check.
+  when:
+    - ansible_check_mode
+    - ansible_facts['getent_passwd'][netmon_ansible_user] is not defined
+      or ansible_facts['getent_passwd'][netmon_ansible_user] is none
+
+- name: Check whether visudo is installed
+  ansible.builtin.stat:
+    path: /usr/sbin/visudo
+  register: netmon_visudo
+  check_mode: false
+
+- name: Require visudo outside check mode
+  ansible.builtin.assert:
+    that: netmon_visudo.stat.exists
+    fail_msg: >-
+      /usr/sbin/visudo is missing on {{ inventory_hostname }} after installing sudo;
+      refusing to write an unvalidated sudoers drop-in.
+    quiet: true
+  when: not ansible_check_mode
+
+- name: Allow passwordless sudo for the ansible user
+  ansible.builtin.copy:
+    dest: "/etc/sudoers.d/90-{{ netmon_ansible_user }}"
+    content: "{{ netmon_ansible_user }} ALL=(ALL) NOPASSWD:ALL\n"
+    owner: root
+    group: root
+    mode: "0440"
+    validate: "{{ 'visudo -cf %s' if (netmon_visudo.stat.exists or not ansible_check_mode) else omit }}"
+
+# Prove non-root passwordless sudo works and authorized_keys is non-empty.
+# Intentionally leaves root's password and SSH configuration untouched (CODE-106).
+- name: Verify passwordless sudo works as the ansible user
+  ansible.builtin.command:
+    argv: [su, -s, /bin/sh, "{{ netmon_ansible_user }}", -c, "sudo -n true"]
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Check authorized_keys is present and non-empty
+  ansible.builtin.stat:
+    path: "/home/{{ netmon_ansible_user }}/.ssh/authorized_keys"
+  register: netmon_auth_keys_stat
+  when: not ansible_check_mode
+
+- name: Assert authorized_keys is present and non-empty
+  ansible.builtin.assert:
+    that:
+      - netmon_auth_keys_stat.stat.exists
+      - netmon_auth_keys_stat.stat.size > 0
+    fail_msg: >-
+      authorized_keys for {{ netmon_ansible_user }} is missing or empty on
+      {{ inventory_hostname }}.
+    quiet: true
+  when: not ansible_check_mode

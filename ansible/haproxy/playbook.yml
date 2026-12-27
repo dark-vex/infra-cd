@@ -22,7 +22,6 @@
   hosts: haproxy_hosts
   become: true
   gather_facts: true
-  remote_user: root
 
   vars:
     haproxy_templates_dir: "{{ playbook_dir }}/templates"

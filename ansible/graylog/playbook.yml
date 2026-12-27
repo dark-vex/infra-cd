@@ -20,9 +20,12 @@
   hosts: graylog_clients
   become: true
   gather_facts: true
-  remote_user: root
 
   vars:
+    # Pin ansible_user in play vars so legacy encrypted ansible_user entries in
+    # host_vars/*.sops.yaml (precedence 10) cannot override the dedicated user
+    # (precedence 12). AWX template extra_vars (precedence 22) still wins.
+    ansible_user: "{{ graylog_ansible_user }}"
     graylog_templates_dir: "{{ playbook_dir }}/templates"
     graylog_otlp_endpoint: >-
       {{ lookup('community.general.onepassword',

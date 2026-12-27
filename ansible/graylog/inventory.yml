@@ -5,6 +5,8 @@
 all:
   children:
     graylog_clients:
+      vars:
+        ansible_user: "{{ graylog_ansible_user }}"
       hosts:
         haproxy1:
           # ansible_host is in host_vars/haproxy1.sops.yaml (SOPS-encrypted —

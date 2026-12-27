@@ -1,0 +1,697 @@
+---
+# Molecule side_effect tests for ansible/pve-host-netmon/tasks/bootstrap-user.yml (CODE-106).
+# Verifies negative guards (including the CODE-32 bare-metal guard), fresh-host
+# --check mode, real converge, idempotence, existing-user --check key replacement,
+# cross-role managed GECOS preservation and idempotence, visudo, sudo -n true, and
+# that root's password is NOT locked.
+- name: Bootstrap user refusals (root username, invalid keys, unmanaged/spoofed account, wrong hostname)
+  hosts: all
+  become: true
+  gather_facts: true
+
+  vars:
+    fake_ssh_key_1: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBTGIUy4+nTUQxMKW/SCz1PYE5JBK86OVx1XQh7fMXde molecule-1@example.invalid"
+    fake_ssh_key_2: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINhu8tAiWTNDu0EJ7zw3IONCXUpGz5X28rG7lkmGE8/M molecule-2@example.invalid"
+
+  vars_files:
+    - ../../group_vars/pve_hosts.yml
+
+  pre_tasks:
+    # set_fact outranks vars_files (production hostname from group_vars).
+    - name: Match the Molecule container hostname
+      ansible.builtin.set_fact:
+        netmon_expected_hostname: "{{ ansible_facts['hostname'] }}"
+
+  tasks:
+    - name: Refuse root username
+      block:
+        - name: Run bootstrap with root username (expected to fail)
+          ansible.builtin.include_tasks: ../../tasks/bootstrap-user.yml
+          vars:
+            netmon_ansible_user: root
+            netmon_ansible_authorized_keys: ["{{ fake_ssh_key_1 }}"]
+        - name: Fail if root username was accepted
+          ansible.builtin.fail:
+            msg: "SENTINEL: Expected root username refusal"
+      rescue:
+        - name: Confirm root username refusal
+          ansible.builtin.assert:
+            that:
+              - "'SENTINEL:' not in (ansible_failed_result.msg | default(''))"
+              - "'valid non-root Unix username' in ansible_failed_result.msg"
+
+    - name: Refuse empty SSH key list
+      block:
+        - name: Run bootstrap with empty SSH keys (expected to fail)
+          ansible.builtin.include_tasks: ../../tasks/bootstrap-user.yml
+          vars:
+            netmon_ansible_authorized_keys: []
+        - name: Fail if empty key list was accepted
+          ansible.builtin.fail:
+            msg: "SENTINEL: Expected empty key list refusal"
+      rescue:
+        - name: Confirm empty SSH key list refusal
+          ansible.builtin.assert:
+            that:
+              - "'SENTINEL:' not in (ansible_failed_result.msg | default(''))"
+              - "'valid single-line SSH' in ansible_failed_result.msg"
+
+    - name: Refuse malformed SSH key
+      block:
+        - name: Run bootstrap with malformed SSH key (expected to fail)
+          ansible.builtin.include_tasks: ../../tasks/bootstrap-user.yml
+          vars:
+            netmon_ansible_authorized_keys: ["not-a-valid-key"]
+        - name: Fail if malformed key was accepted
+          ansible.builtin.fail:
+            msg: "SENTINEL: Expected malformed key refusal"
+      rescue:
+        - name: Confirm malformed SSH key refusal
+          ansible.builtin.assert:
+            that:
+              - "'SENTINEL:' not in (ansible_failed_result.msg | default(''))"
+              - "'valid single-line SSH' in ansible_failed_result.msg"
+
+    - name: Refuse multi-line SSH key
+      block:
+        - name: Run bootstrap with multi-line SSH key (expected to fail)
+          ansible.builtin.include_tasks: ../../tasks/bootstrap-user.yml
+          vars:
+            netmon_ansible_authorized_keys:
+              - "{{ fake_ssh_key_1 }}\n{{ fake_ssh_key_2 }}"
+        - name: Fail if multi-line key was accepted
+          ansible.builtin.fail:
+            msg: "SENTINEL: Expected multi-line key refusal"
+      rescue:
+        - name: Confirm multi-line SSH key refusal
+          ansible.builtin.assert:
+            that:
+              - "'SENTINEL:' not in (ansible_failed_result.msg | default(''))"
+              - "'valid single-line SSH' in ansible_failed_result.msg"
+
+    - name: Refuse SSH key containing Unicode line separator (splitlines bypass)
+      block:
+        - name: Run bootstrap with U+2028 in SSH key comment (expected to fail)
+          ansible.builtin.include_tasks: ../../tasks/bootstrap-user.yml
+          vars:
+            netmon_ansible_authorized_keys:
+              - "{{ fake_ssh_key_1 }}\u2028{{ fake_ssh_key_2 }}"
+        - name: Fail if Unicode line separator was accepted
+          ansible.builtin.fail:
+            msg: "SENTINEL: Expected Unicode line separator refusal"
+      rescue:
+        - name: Confirm Unicode line separator refusal
+          ansible.builtin.assert:
+            that:
+              - "'SENTINEL:' not in (ansible_failed_result.msg | default(''))"
+              - "'valid single-line SSH' in ansible_failed_result.msg"
+
+    - name: Refuse invalid base64 key with valid prefix via ssh-keygen
+      block:
+        - name: Run bootstrap with bogus ed25519 key material (expected to fail)
+          ansible.builtin.include_tasks: ../../tasks/bootstrap-user.yml
+          vars:
+            netmon_ansible_authorized_keys: ["ssh-ed25519 notvalidbase64key=="]
+        - name: Fail if bogus base64 key was accepted
+          ansible.builtin.fail:
+            msg: "SENTINEL: Expected ssh-keygen refusal"
+      rescue:
+        - name: Confirm ssh-keygen refusal
+          ansible.builtin.assert:
+            that:
+              - "'SENTINEL:' not in (ansible_failed_result.msg | default(''))"
+              - "'ssh-keygen -l' in ansible_failed_result.msg"
+
+    - name: Refuse wrong hostname
+      block:
+        - name: Run bootstrap with wrong hostname (expected to fail)
+          ansible.builtin.include_tasks: ../../tasks/bootstrap-user.yml
+          vars:
+            netmon_expected_hostname: some-other-host
+            netmon_ansible_authorized_keys: ["{{ fake_ssh_key_1 }}"]
+        - name: Fail if wrong hostname was accepted
+          ansible.builtin.fail:
+            msg: "SENTINEL: Expected hostname mismatch refusal"
+      rescue:
+        - name: Confirm wrong hostname refusal
+          ansible.builtin.assert:
+            that:
+              - "'SENTINEL:' not in (ansible_failed_result.msg | default(''))"
+              - "'not the expected host' in ansible_failed_result.msg"
+
+    - name: Refuse unmanaged pre-existing account without adopt flag
+      block:
+        - name: Create an unmanaged pre-existing user
+          ansible.builtin.user:
+            name: unmanaged-test
+            shell: /bin/bash
+            create_home: true
+            comment: "Pre-existing manual account"
+
+        - name: Attempt bootstrap targeting the unmanaged user (expected to fail)
+          ansible.builtin.include_tasks: ../../tasks/bootstrap-user.yml
+          vars:
+            netmon_ansible_user: unmanaged-test
+            netmon_ansible_authorized_keys: ["{{ fake_ssh_key_1 }}"]
+        - name: Fail if unmanaged account was adopted
+          ansible.builtin.fail:
+            msg: "SENTINEL: Expected unmanaged account refusal"
+      rescue:
+        - name: Confirm unmanaged account refusal
+          ansible.builtin.assert:
+            that:
+              - "'SENTINEL:' not in (ansible_failed_result.msg | default(''))"
+              - "'not managed by ansible/' in ansible_failed_result.msg"
+      always:
+        - name: Remove unmanaged test account
+          ansible.builtin.user:
+            name: unmanaged-test
+            state: absent
+            remove: true
+
+    - name: Refuse spoofed managed GECOS comment
+      block:
+        - name: Create user with spoofed comment
+          ansible.builtin.user:
+            name: spoofed-test
+            shell: /bin/bash
+            create_home: true
+            comment: "John Doe, Managed by ansible/pve-host-netmon"
+
+        - name: Attempt bootstrap targeting user with spoofed comment (expected to fail)
+          ansible.builtin.include_tasks: ../../tasks/bootstrap-user.yml
+          vars:
+            netmon_ansible_user: spoofed-test
+            netmon_ansible_authorized_keys: ["{{ fake_ssh_key_1 }}"]
+        - name: Fail if spoofed account was accepted
+          ansible.builtin.fail:
+            msg: "SENTINEL: Expected spoofed comment refusal"
+      rescue:
+        - name: Confirm spoofed comment refusal
+          ansible.builtin.assert:
+            that:
+              - "'SENTINEL:' not in (ansible_failed_result.msg | default(''))"
+              - "'not managed by ansible/' in ansible_failed_result.msg"
+      always:
+        - name: Remove spoofed test account
+          ansible.builtin.user:
+            name: spoofed-test
+            state: absent
+            remove: true
+
+    - name: Refuse bare Managed by ansible/ comment with no role suffix
+      block:
+        - name: Create user with empty role suffix comment
+          ansible.builtin.user:
+            name: bare-marker-test
+            shell: /bin/bash
+            create_home: true
+            comment: "Managed by ansible/"
+
+        - name: Attempt bootstrap targeting user with bare marker comment (expected to fail)
+          ansible.builtin.include_tasks: ../../tasks/bootstrap-user.yml
+          vars:
+            netmon_ansible_user: bare-marker-test
+            netmon_ansible_authorized_keys: ["{{ fake_ssh_key_1 }}"]
+        - name: Fail if bare marker comment was accepted
+          ansible.builtin.fail:
+            msg: "SENTINEL: Expected bare marker comment refusal"
+      rescue:
+        - name: Confirm bare marker comment refusal
+          ansible.builtin.assert:
+            that:
+              - "'SENTINEL:' not in (ansible_failed_result.msg | default(''))"
+              - "'not managed by ansible/' in ansible_failed_result.msg"
+      always:
+        - name: Remove bare marker test account
+          ansible.builtin.user:
+            name: bare-marker-test
+            state: absent
+            remove: true
+
+    - name: Refuse system account (UID < 1000) even when adopt_existing is true
+      block:
+        - name: Create a system user with UID below 1000
+          ansible.builtin.user:
+            name: sysacct-test
+            system: true
+            shell: /bin/bash
+            create_home: true
+            comment: "Managed by ansible/pve-host-netmon"
+
+        - name: Attempt bootstrap targeting system account with adopt_existing=true (expected to fail)
+          ansible.builtin.include_tasks: ../../tasks/bootstrap-user.yml
+          vars:
+            netmon_ansible_user: sysacct-test
+            netmon_ansible_adopt_existing: true
+            netmon_ansible_authorized_keys: ["{{ fake_ssh_key_1 }}"]
+        - name: Fail if system account was adopted
+          ansible.builtin.fail:
+            msg: "SENTINEL: Expected UID < 1000 refusal"
+      rescue:
+        - name: Confirm UID < 1000 refusal even with adopt_existing=true
+          ansible.builtin.assert:
+            that:
+              - "'SENTINEL:' not in (ansible_failed_result.msg | default(''))"
+              - "'UID < 1000' in ansible_failed_result.msg"
+      always:
+        - name: Remove system test account
+          ansible.builtin.user:
+            name: sysacct-test
+            state: absent
+            remove: true
+
+    - name: Refuse existing account with non-standard home directory even when adopt_existing is true
+      block:
+        - name: Create user with non-standard home directory
+          ansible.builtin.user:
+            name: althome-test
+            shell: /bin/bash
+            home: /var/tmp/althome-test
+            create_home: true
+            comment: "Managed by ansible/pve-host-netmon"
+
+        - name: Attempt bootstrap targeting non-standard home account (expected to fail)
+          ansible.builtin.include_tasks: ../../tasks/bootstrap-user.yml
+          vars:
+            netmon_ansible_user: althome-test
+            netmon_ansible_adopt_existing: true
+            netmon_ansible_authorized_keys: ["{{ fake_ssh_key_1 }}"]
+        - name: Fail if non-standard home account was accepted
+          ansible.builtin.fail:
+            msg: "SENTINEL: Expected non-standard home refusal"
+      rescue:
+        - name: Confirm non-standard home refusal
+          ansible.builtin.assert:
+            that:
+              - "'SENTINEL:' not in (ansible_failed_result.msg | default(''))"
+              - "'non-standard home directory' in ansible_failed_result.msg"
+      always:
+        - name: Remove non-standard home test account
+          ansible.builtin.user:
+            name: althome-test
+            state: absent
+            remove: true
+
+- name: Bootstrap user refuses LXC container target (CODE-32)
+  hosts: all
+  become: true
+  gather_facts: false
+
+  vars:
+    ansible_facts:
+      os_family: Debian
+      virtualization_type: lxc
+      hostname: pve-host-netmon-test
+    netmon_expected_hostname: pve-host-netmon-test
+    netmon_ansible_user: ansible
+    netmon_ansible_authorized_keys:
+      - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBTGIUy4+nTUQxMKW/SCz1PYE5JBK86OVx1XQh7fMXde molecule-1@example.invalid"
+
+  tasks:
+    - name: Refuse LXC target
+      block:
+        - name: Run bootstrap with lxc virtualization_type (expected to fail)
+          ansible.builtin.include_tasks: ../../tasks/bootstrap-user.yml
+        - name: Fail if LXC target was accepted
+          ansible.builtin.fail:
+            msg: "SENTINEL: Expected bare-metal refusal"
+      rescue:
+        - name: Confirm bare-metal refusal
+          ansible.builtin.assert:
+            that:
+              - "'SENTINEL:' not in (ansible_failed_result.msg | default(''))"
+              - "'must run on bare metal' in ansible_failed_result.msg"
+
+- name: Bootstrap user check mode, converge, idempotence, cross-role acceptance, and root preserved
+  hosts: all
+  become: true
+  gather_facts: true
+
+  vars:
+    fake_ssh_key_1: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBTGIUy4+nTUQxMKW/SCz1PYE5JBK86OVx1XQh7fMXde molecule-1@example.invalid"
+    fake_ssh_key_2: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINhu8tAiWTNDu0EJ7zw3IONCXUpGz5X28rG7lkmGE8/M molecule-2@example.invalid"
+    stale_ssh_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMOLECULESTALEKEY0000000000000000000000000 stale@example.invalid"
+    role_dir: "{{ playbook_dir }}/../.."
+
+  vars_files:
+    - ../../group_vars/pve_hosts.yml
+
+  tasks:
+    - name: Run full bootstrap lifecycle checks
+      block:
+        - name: Record original root shadow hash
+          ansible.builtin.getent:
+            database: shadow
+            key: root
+          no_log: true
+
+        - name: Save original root shadow hash
+          ansible.builtin.set_fact:
+            netmon_root_orig_hash: "{{ ansible_facts['getent_shadow']['root'][0] }}"
+          no_log: true
+
+        - name: Give root a disposable random password hash so non-locking is genuinely tested
+          ansible.builtin.user:
+            name: root
+            password: >-
+              {{ lookup('ansible.builtin.password', '/dev/null', chars='ascii_letters,digits', length=48)
+                 | password_hash('sha512') }}
+          no_log: true
+
+        - name: Confirm root password is set (status P) before bootstrap
+          ansible.builtin.command:
+            argv: [passwd, -S, root]
+          register: root_passwd_before
+          changed_when: false
+          failed_when: root_passwd_before.stdout.split()[1] != 'P'
+
+        - name: Create temporary bootstrap wrapper playbook on controller
+          ansible.builtin.tempfile:
+            state: file
+            prefix: netmon-bootstrap-test.
+            suffix: .yml
+          delegate_to: localhost
+          become: false
+          register: bootstrap_pb
+
+        - name: Write temporary bootstrap wrapper playbook
+          ansible.builtin.copy:
+            dest: "{{ bootstrap_pb.path }}"
+            mode: "0600"
+            content: |
+              ---
+              - name: Test pve-host-netmon bootstrap-user tasks
+                hosts: all
+                become: true
+                gather_facts: true
+                vars:
+                  netmon_expected_hostname: "{{ ansible_facts['hostname'] }}"
+                  netmon_ansible_user: "{{ netmon_ansible_user }}"
+                  netmon_ansible_authorized_keys:
+                    - "{{ fake_ssh_key_1 }}"
+                    - "{{ fake_ssh_key_2 }}"
+                tasks:
+                  - name: Run pve-host-netmon bootstrap tasks
+                    ansible.builtin.import_tasks: "{{ role_dir }}/tasks/bootstrap-user.yml"
+          delegate_to: localhost
+          become: false
+
+        - name: Run bootstrap-user.yml with real CLI --check on a fresh host
+          ansible.builtin.command:
+            argv:
+              - ansible-playbook
+              - --check
+              - -i
+              - "{{ lookup('env', 'MOLECULE_INVENTORY_FILE') }}"
+              - --limit
+              - "{{ inventory_hostname }}"
+              - "{{ bootstrap_pb.path }}"
+          delegate_to: localhost
+          become: false
+          register: bootstrap_fresh_check
+          changed_when: false
+          failed_when: >-
+            bootstrap_fresh_check.rc != 0
+            or ('cannot preview installing authorized_keys' not in bootstrap_fresh_check.stdout)
+
+        - name: Check user was not created in check mode
+          ansible.builtin.getent:
+            database: passwd
+            key: "{{ netmon_ansible_user }}"
+            fail_key: false
+
+        - name: Check sudoers drop-in was not created in check mode
+          ansible.builtin.stat:
+            path: "/etc/sudoers.d/90-{{ netmon_ansible_user }}"
+          register: sudoers_after_check
+
+        - name: Assert check mode left no user or sudoers drop-in behind
+          ansible.builtin.assert:
+            that:
+              - ansible_facts['getent_passwd'][netmon_ansible_user] is not defined
+                or ansible_facts['getent_passwd'][netmon_ansible_user] is none
+              - not sudoers_after_check.stat.exists
+
+        - name: Run bootstrap-user.yml for real on the fresh host
+          ansible.builtin.command:
+            argv:
+              - ansible-playbook
+              - -i
+              - "{{ lookup('env', 'MOLECULE_INVENTORY_FILE') }}"
+              - --limit
+              - "{{ inventory_hostname }}"
+              - "{{ bootstrap_pb.path }}"
+          delegate_to: localhost
+          become: false
+          register: bootstrap_apply
+          changed_when: false
+          failed_when: >-
+            bootstrap_apply.rc != 0
+            or ('failed=0' not in bootstrap_apply.stdout)
+
+        - name: Verify created user attributes
+          ansible.builtin.getent:
+            database: passwd
+            key: "{{ netmon_ansible_user }}"
+
+        - name: Assert user has UID >= 1000 and pve-host-netmon managed comment
+          ansible.builtin.assert:
+            that:
+              - (ansible_facts['getent_passwd'][netmon_ansible_user][1] | int) >= 1000
+              - ansible_facts['getent_passwd'][netmon_ansible_user][3] == 'Managed by ansible/pve-host-netmon'
+
+        - name: Stat authorized_keys and sudoers drop-in
+          ansible.builtin.stat:
+            path: "{{ item }}"
+          loop:
+            - "/home/{{ netmon_ansible_user }}/.ssh/authorized_keys"
+            - "/etc/sudoers.d/90-{{ netmon_ansible_user }}"
+          register: bootstrap_files
+
+        - name: Assert authorized_keys and sudoers permissions
+          ansible.builtin.assert:
+            that:
+              - bootstrap_files.results[0].stat.exists
+              - bootstrap_files.results[0].stat.mode == '0600'
+              - bootstrap_files.results[1].stat.exists
+              - bootstrap_files.results[1].stat.mode == '0440'
+
+        - name: Validate sudoers drop-in with visudo
+          ansible.builtin.command:
+            argv: [visudo, -cf, "/etc/sudoers.d/90-{{ netmon_ansible_user }}"]
+          changed_when: false
+
+        - name: Verify passwordless sudo works as the ansible user
+          ansible.builtin.command:
+            argv: [su, -s, /bin/sh, "{{ netmon_ansible_user }}", -c, "sudo -n true"]
+          changed_when: false
+
+        - name: Read authorized_keys after fresh apply
+          ansible.builtin.slurp:
+            src: "/home/{{ netmon_ansible_user }}/.ssh/authorized_keys"
+          register: auth_keys_fresh
+
+        - name: Assert both managed keys are present
+          ansible.builtin.assert:
+            that:
+              - "'IBTGIUy4+nTUQxMKW/SCz1PYE5JBK86OVx1XQh7fMXde' in (auth_keys_fresh.content | b64decode)"
+              - "'INhu8tAiWTNDu0EJ7zw3IONCXUpGz5X28rG7lkmGE8/M' in (auth_keys_fresh.content | b64decode)"
+
+        - name: Confirm root password was NOT locked (still status P)
+          ansible.builtin.command:
+            argv: [passwd, -S, root]
+          register: root_passwd_after_apply
+          changed_when: false
+          failed_when: root_passwd_after_apply.stdout.split()[1] != 'P'
+
+        - name: Verify idempotence with a real second ansible-playbook run
+          ansible.builtin.command:
+            argv:
+              - ansible-playbook
+              - -i
+              - "{{ lookup('env', 'MOLECULE_INVENTORY_FILE') }}"
+              - --limit
+              - "{{ inventory_hostname }}"
+              - "{{ bootstrap_pb.path }}"
+          delegate_to: localhost
+          become: false
+          register: bootstrap_idempotence
+          changed_when: false
+          failed_when: >-
+            bootstrap_idempotence.rc != 0
+            or ('changed=0' not in bootstrap_idempotence.stdout)
+
+        # Real cross-role idempotence: execute graylog's real bootstrap-user.yml
+        # against the host created by pve-host-netmon, then pve-host-netmon again.
+        - name: Create temporary graylog cross-role bootstrap wrapper playbook
+          ansible.builtin.tempfile:
+            state: file
+            prefix: graylog-cross-role-test.
+            suffix: .yml
+          delegate_to: localhost
+          become: false
+          register: cross_bootstrap_pb
+
+        - name: Write temporary graylog cross-role bootstrap wrapper playbook
+          ansible.builtin.copy:
+            dest: "{{ cross_bootstrap_pb.path }}"
+            mode: "0600"
+            content: |
+              ---
+              - name: Test graylog bootstrap-user tasks on netmon-bootstrapped host
+                hosts: all
+                become: true
+                gather_facts: true
+                vars:
+                  graylog_expected_hostname: "{{ ansible_facts['hostname'] }}"
+                  graylog_ansible_user: "{{ netmon_ansible_user }}"
+                  graylog_ansible_authorized_keys:
+                    - "{{ fake_ssh_key_1 }}"
+                    - "{{ fake_ssh_key_2 }}"
+                tasks:
+                  - name: Run graylog bootstrap tasks
+                    ansible.builtin.import_tasks: "{{ role_dir }}/../graylog/tasks/bootstrap-user.yml"
+          delegate_to: localhost
+          become: false
+
+        - name: Run real graylog bootstrap after netmon bootstrap (must be changed=0)
+          ansible.builtin.command:
+            argv:
+              - ansible-playbook
+              - -i
+              - "{{ lookup('env', 'MOLECULE_INVENTORY_FILE') }}"
+              - --limit
+              - "{{ inventory_hostname }}"
+              - "{{ cross_bootstrap_pb.path }}"
+          delegate_to: localhost
+          become: false
+          register: cross_graylog_run
+          changed_when: false
+          failed_when: >-
+            cross_graylog_run.rc != 0
+            or ('changed=0' not in cross_graylog_run.stdout)
+
+        - name: Run netmon bootstrap again after graylog bootstrap (must be changed=0)
+          ansible.builtin.command:
+            argv:
+              - ansible-playbook
+              - -i
+              - "{{ lookup('env', 'MOLECULE_INVENTORY_FILE') }}"
+              - --limit
+              - "{{ inventory_hostname }}"
+              - "{{ bootstrap_pb.path }}"
+          delegate_to: localhost
+          become: false
+          register: cross_netmon_recheck
+          changed_when: false
+          failed_when: >-
+            cross_netmon_recheck.rc != 0
+            or ('changed=0' not in cross_netmon_recheck.stdout)
+
+        - name: Verify netmon comment stayed intact after cross-role runs
+          ansible.builtin.getent:
+            database: passwd
+            key: "{{ netmon_ansible_user }}"
+
+        - name: Assert netmon managed comment was preserved across real cross-role runs
+          ansible.builtin.assert:
+            that:
+              - ansible_facts['getent_passwd'][netmon_ansible_user][3] == 'Managed by ansible/pve-host-netmon'
+
+        # Existing-user --check test: never hide key replacement on an existing managed user.
+        - name: Plant a stale SSH key on the existing managed account
+          ansible.builtin.copy:
+            dest: "/home/{{ netmon_ansible_user }}/.ssh/authorized_keys"
+            content: "{{ stale_ssh_key }}\n"
+            owner: "{{ netmon_ansible_user }}"
+            group: "{{ netmon_ansible_user }}"
+            mode: "0600"
+
+        - name: Run bootstrap-user.yml with real CLI --check on existing managed user
+          ansible.builtin.command:
+            argv:
+              - ansible-playbook
+              - --check
+              - -i
+              - "{{ lookup('env', 'MOLECULE_INVENTORY_FILE') }}"
+              - --limit
+              - "{{ inventory_hostname }}"
+              - "{{ bootstrap_pb.path }}"
+          delegate_to: localhost
+          become: false
+          register: bootstrap_existing_check
+          changed_when: false
+
+        - name: Assert --check did not hide key replacement on existing managed user
+          ansible.builtin.assert:
+            that:
+              - bootstrap_existing_check.rc == 0
+              - "'cannot preview installing authorized_keys' not in bootstrap_existing_check.stdout"
+              - >-
+                ('changed: [' ~ inventory_hostname ~ ']')
+                in bootstrap_existing_check.stdout.split('TASK [Authorize the managed SSH keys]')[1].split('TASK [')[0]
+
+        - name: Confirm stale key is still intact after --check
+          ansible.builtin.slurp:
+            src: "/home/{{ netmon_ansible_user }}/.ssh/authorized_keys"
+          register: auth_keys_after_existing_check
+
+        - name: Assert --check made no change to authorized_keys
+          ansible.builtin.assert:
+            that:
+              - "'stale@example.invalid' in (auth_keys_after_existing_check.content | b64decode)"
+
+        - name: Run bootstrap-user.yml for real to replace the stale key
+          ansible.builtin.command:
+            argv:
+              - ansible-playbook
+              - -i
+              - "{{ lookup('env', 'MOLECULE_INVENTORY_FILE') }}"
+              - --limit
+              - "{{ inventory_hostname }}"
+              - "{{ bootstrap_pb.path }}"
+          delegate_to: localhost
+          become: false
+          register: bootstrap_replace_apply
+          changed_when: false
+          failed_when: >-
+            bootstrap_replace_apply.rc != 0
+            or ('failed=0' not in bootstrap_replace_apply.stdout)
+
+        - name: Read authorized_keys after stale-key replacement
+          ansible.builtin.slurp:
+            src: "/home/{{ netmon_ansible_user }}/.ssh/authorized_keys"
+          register: auth_keys_replaced
+
+        - name: Assert stale key was removed and managed keys installed
+          ansible.builtin.assert:
+            that:
+              - "'stale@example.invalid' not in (auth_keys_replaced.content | b64decode)"
+              - "'IBTGIUy4+nTUQxMKW/SCz1PYE5JBK86OVx1XQh7fMXde' in (auth_keys_replaced.content | b64decode)"
+              - "'INhu8tAiWTNDu0EJ7zw3IONCXUpGz5X28rG7lkmGE8/M' in (auth_keys_replaced.content | b64decode)"
+
+        - name: Confirm root password is still NOT locked (status P) after all runs
+          ansible.builtin.command:
+            argv: [passwd, -S, root]
+          register: root_passwd_final
+          changed_when: false
+          failed_when: root_passwd_final.stdout.split()[1] != 'P'
+      always:
+        - name: Restore original root shadow hash
+          ansible.builtin.user:
+            name: root
+            password: "{{ netmon_root_orig_hash }}"
+          when: netmon_root_orig_hash is defined
+          no_log: true
+
+        - name: Remove temporary bootstrap wrapper playbooks
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop:
+            - "{{ (bootstrap_pb | default({})).path | default('') }}"
+            - "{{ (cross_bootstrap_pb | default({})).path | default('') }}"
+          when: item | length > 0
+          delegate_to: localhost
+          become: false

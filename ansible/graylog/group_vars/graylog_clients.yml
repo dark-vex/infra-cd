@@ -22,6 +22,9 @@ graylog_1password_item: Graylog_kubenuc
 # access-log service to drop 2xx health/ping noise without touching app logs or
 # promoting labels.
 
+# Dedicated non-root sudo user created by bootstrap.yml (CODE-106).
+graylog_ansible_user: ansible
+
 # Pinned like the other Alloy roles; Renovate does not track apt packages.
 alloy_version: "1.23.0"
 alloy_config_dir: /etc/alloy

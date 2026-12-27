@@ -11,6 +11,9 @@ netmon_device_include: "^(eno1|eno2)$"
 # before anything is installed (see CODE-32).
 netmon_expected_hostname: rabbit-01-psp
 
+# Dedicated non-root sudo user created by bootstrap.yml (CODE-106).
+netmon_ansible_user: ansible
+
 # 1Password Connect item coordinates (fetched in playbook.yml only, never in
 # Molecule). Dedicated item in vault k8s_secrets (UUID 66qfxcmgwlhutunx6slav6fyve)
 # holding a metrics-write-only Grafana Cloud token (`password`), plain unquoted

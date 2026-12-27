@@ -4,6 +4,9 @@
 # host_vars/haproxy1.sops.yaml — this repo is public.
 haproxy_expected_hostname: haproxy1
 
+# Dedicated non-root sudo user created by bootstrap.yml (CODE-106).
+haproxy_ansible_user: ansible
+
 haproxy_maxconn: 4096
 haproxy_timeout_connect: 5s
 haproxy_timeout_client: 50s
