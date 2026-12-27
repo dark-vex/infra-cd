@@ -1,5 +1,5 @@
 ---
-zabbix_agent_tls_generation: 1
+zabbix_agent_tls_generation: 2
 # Per-host PSK derivation, shared by ansible/zabbix-agent (agent side) and
 # ansible/zabbix-hosts (host record side): both MUST compute the same key and identity.
 # Callers set zabbix_tls_name to the monitored host name (inventory_hostname in the
