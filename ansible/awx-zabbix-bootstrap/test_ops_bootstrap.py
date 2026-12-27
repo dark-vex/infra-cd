@@ -4,12 +4,12 @@
 Runs real `ansible-playbook` using the `awx.awx` collection against a stateful
 in-memory HTTP stub of the AWX REST API v2 on 127.0.0.1:0. Proves:
   1. Creation of credential type (with literal Jinja-escaped injectors),
-     credentials, 15 inventories, 15 SCM inventory sources (no SOPS cred or EE),
-     30 job templates (with __limit_required__ sentinels on limit-prompting
+     credentials, 16 inventories, 16 SCM inventory sources (no SOPS cred or EE),
+     32 job templates (with __limit_required__ sentinels on limit-prompting
      templates), and Infrastructure operators team grants (20 templates only).
   2. Active revocation of pre-existing operator team Execute grants on
      admin-only templates (k3s-embedded-registry-*, teleport-server-*,
-     pve-host-netmon-*, pve-monitoring-*, iredapd-*), plus
+     pve-host-netmon-*, pve-monitoring-*, iredapd-*, falco-*), plus
      live API verification of zero team and zero direct user Execute grants.
   3. Idempotency: a second run reports changed=0 and failed=0.
   4. Fail-closed preflight assertions (missing age key, typo in update_secrets).
@@ -195,6 +195,28 @@ class _MockAwxState:
         )
         iredapd_exec_role_id = iredapd_tpl["summary_fields"]["object_roles"]["execute_role"]["id"]
         self.role_teams[iredapd_exec_role_id].add(mon_team["id"])
+        # Pre-seed admin-only template `falco-apply` with a stray operator
+        # Execute grant and drifted start_at_task/job_slice_count to prove
+        # revocation and pinning.
+        falco_inv = self.create("inventories", {"name": "falco", "organization": org["id"]})
+        falco_tpl = self.create(
+            "job_templates",
+            {
+                "name": "falco-apply",
+                "organization": org["id"],
+                "project": proj["id"],
+                "inventory": falco_inv["id"],
+                "playbook": "ansible/falco/playbook.yml",
+                "execution_environment": ee["id"],
+                "job_type": "run",
+                "limit": "__limit_required__",
+                "ask_limit_on_launch": True,
+                "start_at_task": "Install or upgrade Falco package",
+                "job_slice_count": 2,
+            },
+        )
+        falco_exec_role_id = falco_tpl["summary_fields"]["object_roles"]["execute_role"]["id"]
+        self.role_teams[falco_exec_role_id].add(mon_team["id"])
         self._notif_id = notif["id"]
 
     def find_by_name(self, ep: str, name: str) -> dict[str, Any] | None:
@@ -623,16 +645,16 @@ class OpsBootstrapTests(unittest.TestCase):
         self.assertIsNotNone(self.state.find_by_name("credentials", "infra-cd-op-connect"))
         self.assertIsNotNone(self.state.find_by_name("credentials", "infra-cd-sops-ops"))
 
-        # 15 inventories + 15 SCM inventory sources with no SOPS cred or EE.
-        self.assertEqual(len(self.state.resources["inventories"]), 15)
-        self.assertEqual(len(self.state.resources["inventory_sources"]), 15)
+        # 16 inventories + 16 SCM inventory sources with no SOPS cred or EE.
+        self.assertEqual(len(self.state.resources["inventories"]), 16)
+        self.assertEqual(len(self.state.resources["inventory_sources"]), 16)
         for src in self.state.resources["inventory_sources"].values():
             self.assertEqual(src["name"], "repo")
             self.assertIsNone(src.get("credential"))
             self.assertIsNone(src.get("execution_environment"))
 
-        # 30 job templates with __limit_required__ on limit-prompting ones.
-        self.assertEqual(len(self.state.resources["job_templates"]), 30)
+        # 32 job templates with __limit_required__ on limit-prompting ones.
+        self.assertEqual(len(self.state.resources["job_templates"]), 32)
         ops_team = self.state.find_by_name("teams", "Infrastructure operators")
         self.assertIsNotNone(ops_team)
 
@@ -721,6 +743,37 @@ class OpsBootstrapTests(unittest.TestCase):
         self.assertEqual(iredapd_srcs[0]["source_path"], "ansible/iredmail/iredapd/inventory.yml")
         self.assertIsNone(iredapd_srcs[0].get("credential"))
         self.assertIsNone(iredapd_srcs[0].get("execution_environment"))
+
+        falco_expected_creds = {
+            self.state.find_by_name("credentials", name)["id"]
+            for name in ("infra-cd-sops-ops", "awx-guest-ssh")
+        }
+        for suffix, expected_job_type in (("check", "check"), ("apply", "run")):
+            falco_tpl = self.state.find_by_name("job_templates", f"falco-{suffix}")
+            self.assertIsNotNone(falco_tpl)
+            self.assertEqual(falco_tpl["playbook"], "ansible/falco/playbook.yml")
+            self.assertEqual(falco_tpl["job_type"], expected_job_type)
+            self.assertTrue(falco_tpl["ask_limit_on_launch"])
+            self.assertEqual(falco_tpl["limit"], "__limit_required__")
+            self.assertEqual(falco_tpl["start_at_task"], "")
+            self.assertEqual(falco_tpl["job_slice_count"], 1)
+            self.assertTrue(falco_tpl["become_enabled"])
+            self.assertEqual(falco_tpl["timeout"], 1800)
+            self.assertEqual(set(falco_tpl["_credentials"]), falco_expected_creds)
+            rid = falco_tpl["summary_fields"]["object_roles"]["execute_role"]["id"]
+            self.assertEqual(self.state.role_teams[rid], set())
+            self.assertEqual(self.state.role_users[rid], set())
+        falco_inv = self.state.find_by_name("inventories", "falco")
+        self.assertIsNotNone(falco_inv)
+        falco_srcs = [
+            src
+            for src in self.state.resources["inventory_sources"].values()
+            if src["inventory"] == falco_inv["id"]
+        ]
+        self.assertEqual(len(falco_srcs), 1)
+        self.assertEqual(falco_srcs[0]["source_path"], "ansible/falco/inventory.yml")
+        self.assertIsNone(falco_srcs[0].get("credential"))
+        self.assertIsNone(falco_srcs[0].get("execution_environment"))
 
         operator_exec_count = 0
         for pb in self.playbooks:
