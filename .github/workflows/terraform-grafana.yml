@@ -239,3 +239,6 @@ jobs:
       - name: Terraform Apply
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
         run: terraform apply -auto-approve -lock-timeout=5m
+        env:
+          TF_VAR_onepassword_token: '${{ secrets.OP_TOKEN }}'
+          TF_VAR_onepassword_endpoint: '${{ secrets.OP_ENDPOINT }}'
