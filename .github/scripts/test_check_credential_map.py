@@ -121,9 +121,9 @@ class CredentialMapCheckerTests(unittest.TestCase):
             stats, errors = MOD.check_repo(root, map_path)
             self.assertEqual(errors, [])
             self.assertEqual(stats["entries"], 1)
-            self.assertEqual(stats["onepassword_items"], 1)
-            self.assertEqual(stats["terraform_items"], 1)
-            self.assertEqual(stats["github_refs"], 1)
+            self.assertEqual(stats["opi_manifests"], 1)
+            self.assertEqual(stats["tf_blocks"], 1)
+            self.assertEqual(stats["gh_refs"], 1)
 
     def test_data_to_ephemeral_migration_stays_valid_without_map_change(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -131,7 +131,7 @@ class CredentialMapCheckerTests(unittest.TestCase):
             map_path = self._create_fixture(root, tf_block_kind="ephemeral")
             stats, errors = MOD.check_repo(root, map_path)
             self.assertEqual(errors, [])
-            self.assertEqual(stats["terraform_items"], 1)
+            self.assertEqual(stats["tf_blocks"], 1)
 
     def test_missing_onepassword_item_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
