@@ -1,0 +1,39 @@
+---
+# Host-level Falco (modern_ebpf, >= 0.45.0) on Debian 12/13 (CODE-180).
+# Requires host_vars/<alias>.sops.yaml (ansible_host, falco_expected_hostname).
+- name: Verify encrypted target connection vars before connecting
+  hosts: falco
+  connection: local
+  become: false
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Run pre-connection target variable checks
+      ansible.builtin.import_tasks: tasks/preflight_target.yml
+
+- name: Install and manage Falco on Debian hosts
+  hosts: falco
+  become: true
+  gather_facts: false
+  serial: 1
+  any_errors_fatal: true
+  vars:
+    falco_templates_dir: "{{ playbook_dir }}/templates"
+    falco_files_dir: "{{ playbook_dir }}/files"
+  pre_tasks:
+    - name: Assert Play 1 target guard completed before connecting
+      ansible.builtin.assert:
+        that: falco_target_guard_ok | default(false) | bool
+        fail_msg: "Play 1 target guard did not complete; do not bypass with --start-at-task."
+        quiet: true
+    - name: Gather target facts
+      ansible.builtin.setup:
+      when: falco_target_guard_ok | default(false) | bool
+    - name: Verify target OS, hostname, kernel, and BTF requirements
+      ansible.builtin.import_tasks: tasks/preflight_host.yml
+  tasks:
+    - name: Run Falco installation and configuration tasks
+      ansible.builtin.import_tasks: tasks/main.yml
+  handlers:
+    - name: Import Falco handlers
+      ansible.builtin.import_tasks: handlers/main.yml

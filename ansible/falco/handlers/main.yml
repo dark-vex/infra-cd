@@ -1,0 +1,11 @@
+---
+- name: Restart Falco
+  ansible.builtin.systemd_service:
+    name: "{{ falco_service_name }}"
+    state: restarted
+    daemon_reload: true
+  register: falco_service_restart
+  when:
+    - falco_manage_service | bool
+    - not (falco_service_start is defined and falco_service_start is changed)
+    - not ansible_check_mode or (falco_is_installed | default(false))

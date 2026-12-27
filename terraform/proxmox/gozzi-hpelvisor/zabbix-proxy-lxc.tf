@@ -33,7 +33,6 @@ module "gozzi_zabbix_proxy_lgu_lxc" {
     local.ssh_public_key,
     local.ssh_public_key_new
   ]
-  password     = data.onepassword_item.lxc_access.password
   unprivileged = true
 
   started       = true

@@ -131,12 +131,12 @@ locals {
 
   stack_env_items = toset([for v in values(local.stacks) : v.env_item if try(v.env_item, null) != null])
 
-  # Every field of every section of the stack's 1Password item (values stay
-  # sensitive). Only the names a catalog entry lists in env_vars are exported
-  # to the stack (see the env block on portainer_stack.this).
+  # Every field of every section of the stack's 1Password item (ephemeral;
+  # never enters Terraform state). Only the names a catalog entry lists in
+  # env_vars are exported to the stack (see the env_wo block on portainer_stack.this).
   stack_env = {
     for k, v in local.stacks : k => merge([
-      for s in data.onepassword_item.stack_env[v.env_item].section : { for f in s.field : f.label => f.value }
+      for s in ephemeral.onepassword_item.stack_env[v.env_item].section : { for f in s.field : f.label => f.value }
     ]...)
     if try(v.env_item, null) != null
   }
@@ -151,7 +151,7 @@ locals {
   }
 }
 
-data "onepassword_item" "stack_env" {
+ephemeral "onepassword_item" "stack_env" {
   for_each = local.stack_env_items
 
   vault = "66qfxcmgwlhutunx6slav6fyve"
@@ -185,14 +185,18 @@ resource "portainer_stack" "this" {
   pull_image      = try(each.value.pull_image, false)
   force_update    = try(each.value.prune, false)
 
-  # Only the names declared in env_vars are exported; extra fields in the
-  # 1Password item are ignored. A declared name missing from the item fails the
-  # plan (preconditions below), so the env can never shrink silently by a typo.
-  dynamic "env" {
-    for_each = setintersection(toset(try(each.value.env_vars, [])), try(local.stack_env_labels[each.key], toset([])))
+  # Only the names declared in env_vars are exported via write-only env_wo; extra
+  # fields in the 1Password item are ignored. A declared name missing from the
+  # item fails the plan (preconditions below), so the env can never shrink
+  # silently by a typo. Increment that catalog entry's env_wo_version (default 1)
+  # when rotating a stack env value so only that stack redeploys.
+  env_wo_version = try(each.value.env_item, null) != null ? try(each.value.env_wo_version, 1) : null
+
+  dynamic "env_wo" {
+    for_each = try(each.value.env_item, null) != null ? toset(try(each.value.env_vars, [])) : toset([])
     content {
-      name  = env.value
-      value = local.stack_env[each.key][env.value]
+      name  = env_wo.value
+      value = local.stack_env[each.key][env_wo.value]
     }
   }
 
@@ -210,8 +214,10 @@ resource "portainer_stack" "this" {
     }
 
     precondition {
-      condition     = length(lookup(local.stack_env_missing, each.key, [])) == 0
-      error_message = "stack_env allowlist: ${each.key} declares env_vars missing from its 1Password item: ${join(", ", lookup(local.stack_env_missing, each.key, []))}"
+      condition = length(lookup(local.stack_env_missing, each.key, [])) == 0
+      # Keep error_message non-ephemeral (only reference each.key) so Terraform
+      # does not suppress the "stack_env allowlist:" prefix needed by tf-error-hint.sh.
+      error_message = "stack_env allowlist: ${each.key} declares env_vars missing from its 1Password item (verify section field labels)."
     }
   }
 }

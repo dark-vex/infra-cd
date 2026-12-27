@@ -39,7 +39,6 @@ module "hpelvisor_teleport_lxc" {
     local.ssh_public_key,
     local.ssh_public_key_new
   ]
-  password = data.onepassword_item.lxc_access.password
 
   # Deliberately imported stopped, not started - repo owner's explicit
   # choice (adopt it stopped rather than have Terraform start it).
