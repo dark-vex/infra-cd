@@ -93,6 +93,134 @@ git worktree add -b chore/sops-rekey-clusters-work .claude/worktrees/sops-rekey-
 cd .claude/worktrees/sops-rekey-clusters
 ```
 
+#### Step 0a: mandatory Flux freshness preflight (all four production clusters, BEFORE keys)
+
+**Run this before retrieving or generating any keys, and do not start Phase A (step 3) on a stale or unhealthy
+cluster.** Earlier operations found `k3s-rabbit` silently stuck on an older Flux revision; a re-key PR merged onto a
+stale cluster can appear green in Git while the cluster never applies phase A (causing an outage when `sops-age` or
+phase B lands).
+
+Run this **fail-closed** preflight against **each** production cluster (`oc-ampere`, `k3s-rabbit`, `k8s-vms-daniele`,
+`kubenuc`), replacing `YOUR_CONTEXT` and `c`. It uses `&&` chaining so a failed fetch or check stops without closing
+an interactive shell. It verifies:
+- `git fetch origin main` succeeds and resolves `FETCH_HEAD^{commit}` (never a potentially stale `origin/main`).
+- The selected context's root `Kustomization/flux-system` `spec.path` matches `clusters/<c>` (catches wrong `CTX`).
+- `GitRepository/flux-system` and **every** `Kustomization` in `flux-system` referencing `GitRepository/flux-system`
+  have `observedGeneration == metadata.generation`, are not suspended, are `Ready=True`, are not reconciling, carry a
+  strict `(refs/heads/)?main@sha1:<40-hex>` revision at/newer than `FETCH_HEAD`, and match the `GitRepository`
+  revision exactly.
+- Condition `message` text is never printed (only `type`, `status`, and `reason`).
+
+```sh
+c=kubenuc
+CTX=YOUR_CONTEXT
+git fetch origin main \
+  && HEAD_SHA="$(git rev-parse --verify 'FETCH_HEAD^{commit}')" \
+  && python3 - "$CTX" "$c" "$HEAD_SHA" <<'EOF'
+import json, re, subprocess, sys
+ctx, cluster, head_sha = sys.argv[1:4]
+if not re.fullmatch(r"[0-9a-f]{40}", head_sha):
+    sys.exit(f"STOP: invalid HEAD_SHA: {head_sha!r}")
+
+REV_RE = re.compile(r"^(?:refs/heads/)?main@sha1:([0-9a-f]{40})$")
+HINT = f' (if STOP right after a merge, run: flux --context "{ctx}" reconcile ks apps --with-source -n flux-system and re-run)'
+
+def run_json(args, label):
+    try:
+        r = subprocess.run(args, capture_output=True, text=True, check=True)
+    except subprocess.CalledProcessError as e:
+        sys.exit(f"STOP: {label} failed (exit {e.returncode})")
+    try:
+        return json.loads(r.stdout)
+    except json.JSONDecodeError as e:
+        sys.exit(f"STOP: {label} returned invalid JSON: {e.msg}")
+
+def check_gen(label, obj):
+    gen = obj.get("metadata", {}).get("generation")
+    obs = obj.get("status", {}).get("observedGeneration")
+    if not isinstance(gen, int) or gen < 1 or obs != gen:
+        sys.exit(f"STOP: {label} observedGeneration ({obs}) != metadata.generation ({gen}){HINT}")
+
+def check_conds(label, status):
+    conds = {x.get("type"): x for x in status.get("conditions", [])}
+    ready = conds.get("Ready", {})
+    if ready.get("status") != "True":
+        sys.exit(f"STOP: {label} is not Ready (status={ready.get('status')}, reason={ready.get('reason')}){HINT}")
+    if conds.get("Reconciling", {}).get("status") == "True":
+        sys.exit(f"STOP: {label} has an in-flight reconciliation{HINT}")
+    return ready
+
+def parse_rev(label, raw_rev):
+    m = REV_RE.fullmatch(raw_rev or "")
+    if not m:
+        sys.exit(f"STOP: {label} has invalid/unexpected revision: {raw_rev!r}")
+    return m.group(1)
+
+git_obj = run_json(
+    ["kubectl", "--context", ctx, "-n", "flux-system", "get", "gitrepository", "flux-system", "-o", "json"],
+    "kubectl get gitrepository/flux-system",
+)
+if git_obj.get("spec", {}).get("suspend"):
+    sys.exit("STOP: GitRepository/flux-system is suspended")
+check_gen("GitRepository/flux-system", git_obj)
+git_st = git_obj.get("status", {})
+git_ready = check_conds("GitRepository/flux-system", git_st)
+git_raw_rev = git_st.get("artifact", {}).get("revision", "")
+git_sha = parse_rev("GitRepository/flux-system", git_raw_rev)
+try:
+    known = subprocess.run(["git", "cat-file", "-e", f"{git_sha}^{{commit}}"], capture_output=True).returncode == 0
+    fresh = known and subprocess.run(["git", "merge-base", "--is-ancestor", head_sha, git_sha], capture_output=True).returncode == 0
+except OSError as e:
+    sys.exit(f"STOP: git check failed ({e.strerror})")
+if not known:
+    sys.exit(f"STOP: GitRepository/flux-system revision {git_sha} is not in local git history")
+if not fresh:
+    sys.exit(f"STOP: GitRepository/flux-system is STALE — at {git_sha}, behind FETCH_HEAD ({head_sha}){HINT}")
+print(f"OK: GitRepository/flux-system Ready=True gen={git_obj['metadata']['generation']} at {git_sha} (since {git_ready.get('lastTransitionTime')})")
+
+ks_list_obj = run_json(
+    ["kubectl", "--context", ctx, "-n", "flux-system", "get", "kustomizations", "-o", "json"],
+    "kubectl get kustomizations",
+)
+items = [
+    it for it in ks_list_obj.get("items", [])
+    if it.get("spec", {}).get("sourceRef", {}).get("kind") == "GitRepository"
+    and it.get("spec", {}).get("sourceRef", {}).get("name") == "flux-system"
+    and it.get("spec", {}).get("sourceRef", {}).get("namespace") in (None, "", "flux-system")
+]
+if not items:
+    sys.exit("STOP: no Kustomization in flux-system references GitRepository/flux-system")
+
+root = next((it for it in items if it.get("metadata", {}).get("name") == "flux-system"), None)
+if root is None:
+    sys.exit("STOP: root Kustomization/flux-system not found in context (cannot verify target cluster)")
+root_path = root.get("spec", {}).get("path", "").rstrip("/")
+expected_paths = {f"./clusters/{cluster}", f"clusters/{cluster}"}
+if root_path not in expected_paths:
+    sys.exit(f"STOP: context {ctx} root Kustomization/flux-system path {root_path!r} does not match expected cluster {cluster!r}")
+
+for obj in sorted(items, key=lambda x: x.get("metadata", {}).get("name", "")):
+    name = obj.get("metadata", {}).get("name", "<unknown>")
+    label = f"Kustomization/{name}"
+    if obj.get("spec", {}).get("suspend"):
+        sys.exit(f"STOP: {label} is suspended")
+    check_gen(label, obj)
+    st = obj.get("status", {})
+    ready = check_conds(label, st)
+    applied = st.get("lastAppliedRevision", "")
+    attempted = st.get("lastAttemptedRevision", "")
+    if not applied or applied != attempted:
+        sys.exit(f"STOP: {label} applied ({applied}) != attempted ({attempted}){HINT}")
+    ks_sha = parse_rev(label, applied)
+    if applied != git_raw_rev:
+        sys.exit(f"STOP: {label} revision {ks_sha} != GitRepository/flux-system revision {git_sha}{HINT}")
+    print(f"OK: {label} Ready=True gen={obj['metadata']['generation']} at {ks_sha} (since {ready.get('lastTransitionTime')})")
+EOF
+```
+If the preflight exits non-zero for any cluster, **stop and fix that cluster's Flux sync first** (check
+`flux --context "$CTX" get all -A`, `source-controller` logs, Git credentials, and proxy connectivity on
+`k3s-rabbit`) before retrieving keys or starting Phase A.
+
 Old cluster keys are `.agekey` **files attached** to the 1Password secure note (`SOPS Keys`), not text fields.
 Item titles containing parentheses break `op read` secret references — use the item's UUID instead. Fetch the old
 attachment with `--out-file`, extract only the key line, and generate the new key:
@@ -639,6 +767,55 @@ Then clean up local key and Connect files:
    cd ../../..
    git worktree remove .claude/worktrees/sops-rekey-clusters
    ```
+
+## Post-Slack-webhook-rotation alert-path test
+
+Whenever the shared Slack incoming webhook (`vaults/k8s_secrets/items/slack-url`) is rotated — whether during or
+alongside a re-key — **verify every live alert path before deleting the old webhook URL** (never print the webhook
+URL, tokens, or Secret data):
+
+1. **Grafana Cloud contact point (`kubenuc` and `k8s-vms-daniele` alerts, including `flux-freshness-guard`):**
+   Open Grafana UI → **Alerting** → **Contact points** → `infra-slack` → **Test**, and confirm the test message
+   arrives in `#infrastructure`. (Wait for Terraform to apply the new webhook URL first if rotated outside the UI.)
+2. **Flux `notification-controller` (`kubenuc`, `k8s-vms-daniele`, and `k3s-rabbit`):**
+   First confirm the synced `flux-system/slack-url` Secret matches the rotated 1Password item **without printing
+   either value** (compares SHA-256 digests locally in memory), then check `Provider/slack`,
+   `Alert/fluxcd-notifications`, and **redacted** `notification-controller` logs (raw logs can contain webhook URLs
+   or proxy credentials):
+   ```sh
+   for CTX in YOUR_KUBENUC_CTX YOUR_K8S_VMS_CTX YOUR_K3S_RABBIT_CTX; do
+     echo "=== $CTX ==="
+     python3 - "$CTX" <<'EOF'
+   import base64, hashlib, subprocess, sys
+   ctx = sys.argv[1]
+   op_val = subprocess.run(
+       ["op", "read", "op://k8s_secrets/slack-url/address"],
+       capture_output=True, text=True, check=True,
+   ).stdout.strip()
+   sec_b64 = subprocess.run(
+       ["kubectl", "--context", ctx, "-n", "flux-system", "get", "secret", "slack-url", "-o", "jsonpath={.data.address}"],
+       capture_output=True, text=True, check=True,
+   ).stdout.strip()
+   sec_val = base64.b64decode(sec_b64).decode().strip()
+   same = hashlib.sha256(op_val.encode()).digest() == hashlib.sha256(sec_val.encode()).digest()
+   print("slack-url digest:", "MATCH" if same else "MISMATCH")
+   if not same:
+       sys.exit(f"STOP: {ctx} flux-system/slack-url does not match 1Password yet")
+   EOF
+     kubectl --context "$CTX" -n flux-system get provider slack -o wide
+     kubectl --context "$CTX" -n flux-system get alert fluxcd-notifications -o wide
+     kubectl --context "$CTX" -n flux-system logs deploy/notification-controller --since=15m \
+       | sed -E 's#hooks\.slack\.com/[^" ]+#hooks.slack.com/REDACTED#g; s#://[^/@ ]+@#://REDACTED@#g' \
+       | grep -iE 'slack|error|403|404|invalid_token|no_service' | tail -n 20 || true
+   done
+   ```
+   Trigger a benign Flux error-path/notification check (or wait for the next real event) and confirm a message
+   actually lands in `#infrastructure` with no delivery errors in `notification-controller` logs.
+   - Note: `oc-ampere` currently has **no** Slack `Provider`/`Alert` and **no** 1Password Operator, so there is no
+     Flux-to-Slack alert path to test there yet.
+3. **Other Slack webhook consumers:** run the remaining consumer checks listed in
+   `docs/credential-rotation-checklist.md` (Graylog `MailAlertsSlack`, Falcosidekick, Bareos, and AWX) before
+   revoking the old webhook URL.
 
 ## Rollback
 
