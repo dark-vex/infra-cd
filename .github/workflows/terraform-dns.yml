@@ -13,6 +13,7 @@ on:
       - 'terraform/DNS/**'
       - 'terraform/modules/cloudflare-dns/**'
       - '.github/workflows/terraform-dns.yml'
+  workflow_dispatch:
 
 permissions:
   id-token: write
@@ -20,7 +21,7 @@ permissions:
   pull-requests: write
 
 concurrency:
-  group: terraform-dns
+  group: terraform-dns${{ github.event_name == 'workflow_dispatch' && '-dispatch' || '' }}
   cancel-in-progress: false
 
 jobs:
@@ -40,6 +41,7 @@ jobs:
       - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4
         with:
           terraform_version: 1.17.3
+          terraform_wrapper: false
 
       - name: Assume the state role (OIDC)
         uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
@@ -50,6 +52,7 @@ jobs:
 
       - name: Terraform fmt
         id: fmt
+        if: github.event_name != 'workflow_dispatch'
         run: terraform fmt -check
         continue-on-error: true
 
@@ -62,10 +65,24 @@ jobs:
 
       - name: Terraform Validate
         id: validate
-        run: terraform validate -no-color
+        if: github.event_name != 'workflow_dispatch'
+        run: |
+          set +e
+          val_out=$(terraform validate -no-color 2>&1)
+          val_rc=$?
+          set -e
+          printf '%s\n' "$val_out"
+          delim="VALIDATE_EOF_$(openssl rand -hex 16)"
+          {
+            echo "stdout<<${delim}"
+            printf '%s\n' "$val_out"
+            echo "${delim}"
+          } >> "$GITHUB_OUTPUT"
+          exit "$val_rc"
 
       - name: Terraform Plan
         id: plan
+        if: github.event_name != 'workflow_dispatch'
         # stdout is also saved to a file for the PR comment (too large for an env var).
         # pipefail keeps terraform's exit code; stderr is not saved.
         run: |
@@ -76,8 +93,60 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY_DNS }}
 
+      - name: Terraform Plan (plan-only proof)
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          trap 'rm -f plan.tfplan plan.log' EXIT
+          set +e
+          terraform plan -detailed-exitcode -input=false -no-color -lock-timeout=5m \
+            -out=plan.tfplan > plan.log 2>&1
+          plan_exit=$?
+          set -e
+
+          summary=$(grep -E '^(No changes\. Your infrastructure matches the configuration\.|Plan: [0-9]+ to (import|add|change|destroy|forget)(, [0-9]+ to (import|add|change|destroy|forget))*\.)[[:space:]]*$' plan.log | tail -1 || true)
+          if [ "$plan_exit" -eq 0 ] && grep -qxE 'No changes\. Your infrastructure matches the configuration\.[[:space:]]*' <<< "$summary"; then
+            echo "$summary"
+            exit 0
+          elif [ "$plan_exit" -eq 2 ]; then
+            if [ -n "$summary" ]; then
+              echo "$summary"
+            else
+              echo "Plan exited with code 2 (changes present)."
+            fi
+            changes=""
+            if [ -f plan.tfplan ] && command -v jq > /dev/null; then
+              changes=$(terraform show -json plan.tfplan 2> /dev/null | jq -r '
+                (.resource_changes[]?
+                 | select(.change.actions != ["no-op"] and .change.actions != ["read"])
+                 | (.change.before | if type == "object" then . else {} end) as $b
+                 | (.change.after | if type == "object" then . else {} end) as $a
+                 | (.change.after_unknown | if type == "object" then . else {} end) as $u
+                 | "\(.address) \(.change.actions | join("+")): " +
+                   ([ ([($b | keys[]), ($a | keys[]), ($u | keys[])] | unique[]) as $k
+                      | select(($b[$k] != $a[$k]) or ([ $u[$k] | .. | select(. == true) ] | length > 0))
+                      | $k ] | join(", "))),
+                (.output_changes // {} | to_entries[]?
+                 | select(.value.actions != ["no-op"])
+                 | "output.\(.key) \(.value.actions | join("+"))")' 2> /dev/null || true)
+            fi
+            if [ -z "$changes" ]; then
+              changes="(the plan reports changes; attribute names are unavailable)"
+            fi
+            echo "Unexpected changes detected (addresses and changed attribute names only, no values):"
+            echo "$changes"
+            exit 1
+          else
+            echo "Plan failed (exit $plan_exit) or did not produce a summary line. Full output is intentionally not shown here - run terraform plan locally with your own credentials to see it. Likely cause: $("$GITHUB_WORKSPACE/.github/scripts/tf-error-hint.sh" plan.log)"
+            exit 1
+          fi
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY_DNS }}
+
       - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         if: github.event_name == 'pull_request'
+        env:
+          VALIDATE_STDOUT: ${{ steps.validate.outputs.stdout }}
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
@@ -108,7 +177,7 @@ jobs:
             <details><summary>Validation Output</summary>
 
             \`\`\`\n
-            ${{ steps.validate.outputs.stdout }}
+            ${process.env.VALIDATE_STDOUT || ''}
             \`\`\`
 
             </details>
@@ -143,7 +212,7 @@ jobs:
             }
 
       - name: Terraform Plan Status
-        if: steps.plan.outcome == 'failure'
+        if: github.event_name != 'workflow_dispatch' && steps.plan.outcome == 'failure'
         run: exit 1
 
       - name: Terraform Apply

@@ -58,42 +58,51 @@ jobs:
       - name: Terraform Plan (drift)
         id: drift
         shell: bash
+        env:
+          TF_VAR_onepassword_token: '${{ secrets.OP_TOKEN }}'
+          TF_VAR_onepassword_endpoint: '${{ secrets.OP_ENDPOINT }}'
         # Always exits 0 so the issue step runs; the last step fails the job.
         # Only resource addresses, actions and changed attribute NAMES are
         # printed or written to the issue, never values (public repo, and the
         # plan can contain sensitive-adjacent fields).
         run: |
+          trap 'rm -f drift.tfplan drift.log' EXIT
           set +e
           terraform plan -detailed-exitcode -input=false -no-color -lock-timeout=5m \
-            -var 'onepassword_token=${{ secrets.OP_TOKEN }}' \
-            -var 'onepassword_endpoint=${{ secrets.OP_ENDPOINT }}' \
             -out=drift.tfplan > drift.log 2>&1
           plan_exit=$?
           set -e
 
-          grep -E '^(Plan:|No changes)' drift.log | tail -1 || true
+          summary=$(grep -E '^(No changes\. Your infrastructure matches the configuration\.|Plan: [0-9]+ to (import|add|change|destroy|forget)(, [0-9]+ to (import|add|change|destroy|forget))*\.)[[:space:]]*$' drift.log | tail -1 || true)
+          if [ -n "$summary" ]; then
+            echo "$summary"
+          fi
           echo "Plan exit code: $plan_exit"
 
           changes=""
           if [ "$plan_exit" -eq 2 ]; then
-            changes=$(terraform show -json drift.tfplan 2> /dev/null | jq -r '
-              .resource_changes[]?
-              | select(.change.actions != ["no-op"])
-              | (.change.before // {}) as $b
-              | (.change.after // {}) as $a
-              | (.change.after_unknown // {}) as $u
-              | "\(.address) \(.change.actions | join("+")): " +
-                ([ ($a | keys[]) as $k
-                   | select(($b[$k] != $a[$k]) or ($u[$k] == true))
-                   | $k ] | join(", "))' 2> /dev/null || true)
+            if [ -f drift.tfplan ] && command -v jq > /dev/null; then
+              changes=$(terraform show -json drift.tfplan 2> /dev/null | jq -r '
+                (.resource_changes[]?
+                 | select(.change.actions != ["no-op"] and .change.actions != ["read"])
+                 | (.change.before | if type == "object" then . else {} end) as $b
+                 | (.change.after | if type == "object" then . else {} end) as $a
+                 | (.change.after_unknown | if type == "object" then . else {} end) as $u
+                 | "\(.address) \(.change.actions | join("+")): " +
+                   ([ ([($b | keys[]), ($a | keys[]), ($u | keys[])] | unique[]) as $k
+                      | select(($b[$k] != $a[$k]) or ([ $u[$k] | .. | select(. == true) ] | length > 0))
+                      | $k ] | join(", "))),
+                (.output_changes // {} | to_entries[]?
+                 | select(.value.actions != ["no-op"])
+                 | "output.\(.key) \(.value.actions | join("+"))")' 2> /dev/null || true)
+            fi
             if [ -z "$changes" ]; then
               changes="(the plan reports changes; attribute names are unavailable)"
             fi
           fi
-          rm -f drift.tfplan drift.log
 
           printf '%s\n' "$changes" > drift_summary.txt
-          if [ "$plan_exit" -eq 0 ]; then
+          if [ "$plan_exit" -eq 0 ] && grep -qxE 'No changes\. Your infrastructure matches the configuration\.[[:space:]]*' <<< "$summary"; then
             echo "result=clean" >> "$GITHUB_OUTPUT"
           elif [ "$plan_exit" -eq 2 ]; then
             echo "result=drift" >> "$GITHUB_OUTPUT"
@@ -101,7 +110,7 @@ jobs:
             echo "$changes"
           else
             echo "result=error" >> "$GITHUB_OUTPUT"
-            echo "Plan failed (exit $plan_exit). Run terraform plan locally with your own credentials."
+            echo "Plan failed (exit $plan_exit) or did not produce a summary line. Likely cause: $("$GITHUB_WORKSPACE/.github/scripts/tf-error-hint.sh" drift.log) Run terraform plan locally with your own credentials."
           fi
 
       - name: Update drift issue
