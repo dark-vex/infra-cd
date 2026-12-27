@@ -372,9 +372,9 @@ not revoke them), so the accepted risk has an owner and a date.
 
 ## What this does not do
 
-- It does not make old git history safe: the old ciphertext stays decryptable with `O` and `W`. The Zabbix API
-  token and the PSK master are exposed to anyone holding them until rotated at the source (the owner accepted
-  that for now; see D3 and the Zabbix runbook notes in `ansible/CLAUDE.md`). Hostnames and addresses in the
-  connection files are accepted as exposed topology.
+- It does not make old git history safe: the old ciphertext stays decryptable with `O` and `W`. Any secret
+  held in old ciphertext stays exposed to anyone holding `O`/`W` until rotated at the source (the Zabbix API
+  token and TLS-PSK master were rotated at the source on 2026-12-27 under `CODE-158` via PRs #2885 and #2886).
+  Hostnames and addresses in the connection files are accepted as exposed topology.
 - No CI proves a decrypt; the owner's local checks and the AWX check runs are the proof.
 - It does not rotate the Connect tokens or the other AWX credentials' values (CODE-136, CODE-138).
