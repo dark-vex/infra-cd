@@ -6,12 +6,18 @@ on:
     paths:
       - 'clusters/*/apps/**'
       - '.github/scripts/check_apps_kustomization.py'
+      - '.github/scripts/check-onepassword-restart-coverage.py'
+      - '.github/scripts/onepassword-restart-allowlist.yaml'
+      - '.github/scripts/test_check_onepassword_restart_coverage.py'
       - '.github/workflows/validate-apps-kustomization.yml'
   push:
     branches: [main]
     paths:
       - 'clusters/*/apps/**'
       - '.github/scripts/check_apps_kustomization.py'
+      - '.github/scripts/check-onepassword-restart-coverage.py'
+      - '.github/scripts/onepassword-restart-allowlist.yaml'
+      - '.github/scripts/test_check_onepassword_restart_coverage.py'
       - '.github/workflows/validate-apps-kustomization.yml'
   workflow_dispatch:
 
@@ -40,3 +46,8 @@ jobs:
         # with a kustomization.yaml/.yml) - kubenuc-test and k3s-prod-test
         # are structurally excluded since they're legacy classic-bootstrap
         # clusters with no such file at all.
+
+      - name: Check 1Password Secret restart coverage
+        run: |
+          python3 -m unittest discover -s .github/scripts -p 'test_check_onepassword_restart_coverage.py'
+          python3 .github/scripts/check-onepassword-restart-coverage.py
