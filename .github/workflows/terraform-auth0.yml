@@ -13,6 +13,7 @@ on:
       - 'terraform/auth0/**'
       - '.github/scripts/tf-error-hint.sh'
       - '.github/workflows/terraform-auth0.yml'
+  workflow_dispatch:
 
 permissions:
   id-token: write
@@ -20,7 +21,7 @@ permissions:
   pull-requests: write
 
 concurrency:
-  group: terraform-auth0
+  group: terraform-auth0${{ github.event_name == 'workflow_dispatch' && '-dispatch' || '' }}
   cancel-in-progress: false
 
 jobs:
@@ -40,6 +41,7 @@ jobs:
       - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4
         with:
           terraform_version: 1.17.3
+          terraform_wrapper: false
 
       - name: Assume the state role (OIDC)
         uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
@@ -50,6 +52,7 @@ jobs:
 
       - name: Terraform fmt
         id: fmt
+        if: github.event_name != 'workflow_dispatch'
         run: terraform fmt -check
         continue-on-error: true
 
@@ -62,7 +65,20 @@ jobs:
 
       - name: Terraform Validate
         id: validate
-        run: terraform validate -no-color
+        if: github.event_name != 'workflow_dispatch'
+        run: |
+          set +e
+          val_out=$(terraform validate -no-color 2>&1)
+          val_rc=$?
+          set -e
+          printf '%s\n' "$val_out"
+          delim="VALIDATE_EOF_$(openssl rand -hex 16)"
+          {
+            echo "stdout<<${delim}"
+            printf '%s\n' "$val_out"
+            echo "${delim}"
+          } >> "$GITHUB_OUTPUT"
+          exit "$val_rc"
 
       # This stack manages auth0_client/auth0_connection/auth0_tenant
       # resources whose callback/logout/origin/redirect URL attributes carry
@@ -79,36 +95,128 @@ jobs:
       # your own credentials.
       - name: Terraform Plan
         id: plan
+        if: github.event_name != 'workflow_dispatch'
         run: |
+          trap 'rm -f plan.tfplan plan.log' EXIT
           set +e
           terraform plan -no-color -input=false -lock-timeout=5m \
-            -var 'onepassword_token=${{ secrets.OP_TOKEN }}' \
-            -var 'onepassword_endpoint=${{ secrets.OP_ENDPOINT }}' \
-            > plan.log 2>&1
+            -out=plan.tfplan > plan.log 2>&1
           plan_exit=$?
           set -e
 
-          summary=$(grep -E '^(Plan:|No changes)' plan.log | tail -1)
-          if [ -z "$summary" ]; then
-            # No backticks here - this string is later substituted into a JS
-            # template literal in the github-script step below, and a raw
-            # backtick would terminate that literal early.
-            summary="Plan did not reach a resource-count summary line (it likely failed). Full output is intentionally not shown here or in this job's log - run terraform plan locally with your own credentials to see it. Likely cause: $("$GITHUB_WORKSPACE/.github/scripts/tf-error-hint.sh" plan.log)"
+          summary=$(grep -E '^(No changes\. Your infrastructure matches the configuration\.|Plan: [0-9]+ to (import|add|change|destroy|forget)(, [0-9]+ to (import|add|change|destroy|forget))*\.)[[:space:]]*$' plan.log | tail -1 || true)
+          changes=""
+          if [ -f plan.tfplan ] && command -v jq > /dev/null; then
+            changes=$(terraform show -json plan.tfplan 2> /dev/null | jq -r '
+              (.resource_changes[]?
+               | select(.change.actions != ["no-op"] and .change.actions != ["read"])
+               | (.change.before | if type == "object" then . else {} end) as $b
+               | (.change.after | if type == "object" then . else {} end) as $a
+               | (.change.after_unknown | if type == "object" then . else {} end) as $u
+               | "\(.address) \(.change.actions | join("+")): " +
+                 ([ ([($b | keys[]), ($a | keys[]), ($u | keys[])] | unique[]) as $k
+                    | select(($b[$k] != $a[$k]) or ([ $u[$k] | .. | select(. == true) ] | length > 0))
+                    | $k ] | join(", "))),
+              (.output_changes // {} | to_entries[]?
+               | select(.value.actions != ["no-op"])
+               | "output.\(.key) \(.value.actions | join("+"))")' 2> /dev/null || true)
           fi
 
+          if [ "$plan_exit" -ne 0 ]; then
+            summary="Plan failed (exit $plan_exit). Full output is intentionally not shown here or in this job's log - run terraform plan locally with your own credentials to see it. Likely cause: $("$GITHUB_WORKSPACE/.github/scripts/tf-error-hint.sh" plan.log)"
+            changes=""
+          elif [ -z "$summary" ]; then
+            if [ -n "$changes" ]; then
+              summary="Plan succeeded with output changes only (see names below)."
+            else
+              summary="Plan did not reach a resource-count summary line (it likely failed). Full output is intentionally not shown here or in this job's log - run terraform plan locally with your own credentials to see it. Likely cause: $("$GITHUB_WORKSPACE/.github/scripts/tf-error-hint.sh" plan.log)"
+            fi
+          fi
+
+          echo "$summary"
+          if [ -n "$changes" ]; then
+            echo "Changed addresses and attribute names only (no values):"
+            echo "$changes"
+          elif [ "$plan_exit" -eq 0 ] && grep -q '^Plan:' <<< "$summary"; then
+            changes="(the plan reports changes; attribute names are unavailable)"
+            echo "$changes"
+          fi
+
+          sum_delim="PLAN_SUMMARY_EOF_$(openssl rand -hex 16)"
+          chg_delim="PLAN_CHANGES_EOF_$(openssl rand -hex 16)"
           {
-            echo "summary<<PLAN_SUMMARY_EOF"
+            echo "summary<<${sum_delim}"
             echo "$summary"
-            echo "PLAN_SUMMARY_EOF"
+            echo "${sum_delim}"
+            echo "changes<<${chg_delim}"
+            echo "$changes"
+            echo "${chg_delim}"
           } >> "$GITHUB_OUTPUT"
 
           exit "$plan_exit"
         continue-on-error: true
         env:
+          TF_VAR_onepassword_token: '${{ secrets.OP_TOKEN }}'
+          TF_VAR_onepassword_endpoint: '${{ secrets.OP_ENDPOINT }}'
+          SOPS_AGE_KEY: '${{ secrets.SOPS_AGE_KEY_AUTH0 }}'
+
+      - name: Terraform Plan (plan-only proof)
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          trap 'rm -f plan.tfplan plan.log' EXIT
+          set +e
+          terraform plan -detailed-exitcode -input=false -no-color -lock-timeout=5m \
+            -out=plan.tfplan > plan.log 2>&1
+          plan_exit=$?
+          set -e
+
+          summary=$(grep -E '^(No changes\. Your infrastructure matches the configuration\.|Plan: [0-9]+ to (import|add|change|destroy|forget)(, [0-9]+ to (import|add|change|destroy|forget))*\.)[[:space:]]*$' plan.log | tail -1 || true)
+          if [ "$plan_exit" -eq 0 ] && grep -qxE 'No changes\. Your infrastructure matches the configuration\.[[:space:]]*' <<< "$summary"; then
+            echo "$summary"
+            exit 0
+          elif [ "$plan_exit" -eq 2 ]; then
+            if [ -n "$summary" ]; then
+              echo "$summary"
+            else
+              echo "Plan exited with code 2 (changes present)."
+            fi
+            changes=""
+            if [ -f plan.tfplan ] && command -v jq > /dev/null; then
+              changes=$(terraform show -json plan.tfplan 2> /dev/null | jq -r '
+                (.resource_changes[]?
+                 | select(.change.actions != ["no-op"] and .change.actions != ["read"])
+                 | (.change.before | if type == "object" then . else {} end) as $b
+                 | (.change.after | if type == "object" then . else {} end) as $a
+                 | (.change.after_unknown | if type == "object" then . else {} end) as $u
+                 | "\(.address) \(.change.actions | join("+")): " +
+                   ([ ([($b | keys[]), ($a | keys[]), ($u | keys[])] | unique[]) as $k
+                      | select(($b[$k] != $a[$k]) or ([ $u[$k] | .. | select(. == true) ] | length > 0))
+                      | $k ] | join(", "))),
+                (.output_changes // {} | to_entries[]?
+                 | select(.value.actions != ["no-op"])
+                 | "output.\(.key) \(.value.actions | join("+"))")' 2> /dev/null || true)
+            fi
+            if [ -z "$changes" ]; then
+              changes="(the plan reports changes; attribute names are unavailable)"
+            fi
+            echo "Unexpected changes detected (addresses and changed attribute names only, no values):"
+            echo "$changes"
+            exit 1
+          else
+            echo "Plan failed (exit $plan_exit) or did not produce a summary line. Full output is intentionally not shown here - run terraform plan locally with your own credentials to see it. Likely cause: $("$GITHUB_WORKSPACE/.github/scripts/tf-error-hint.sh" plan.log)"
+            exit 1
+          fi
+        env:
+          TF_VAR_onepassword_token: '${{ secrets.OP_TOKEN }}'
+          TF_VAR_onepassword_endpoint: '${{ secrets.OP_ENDPOINT }}'
           SOPS_AGE_KEY: '${{ secrets.SOPS_AGE_KEY_AUTH0 }}'
 
       - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         if: github.event_name == 'pull_request'
+        env:
+          PLAN_SUMMARY: ${{ steps.plan.outputs.summary }}
+          PLAN_CHANGES: ${{ steps.plan.outputs.changes }}
+          VALIDATE_STDOUT: ${{ steps.validate.outputs.stdout }}
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
@@ -120,6 +228,11 @@ jobs:
             const botComment = comments.find(comment => {
               return comment.user.type === 'Bot' && comment.body.includes('Terraform Format and Style') && comment.body.includes('auth0')
             })
+            const planSummary = process.env.PLAN_SUMMARY || ''
+            const planChanges = (process.env.PLAN_CHANGES || '').trim()
+            const changesSection = planChanges
+              ? `\n\n<details><summary>Changed addresses and attribute names (no values)</summary>\n\n\`\`\`\n${planChanges}\n\`\`\`\n\n</details>`
+              : ''
 
             const output = `#### [auth0] Terraform Format and Style 🖌\`${{ steps.fmt.outcome }}\`
             #### Terraform Initialization ⚙️\`${{ steps.init.outcome }}\`
@@ -127,16 +240,16 @@ jobs:
             <details><summary>Validation Output</summary>
 
             \`\`\`\n
-            ${{ steps.validate.outputs.stdout }}
+            ${process.env.VALIDATE_STDOUT || ''}
             \`\`\`
 
             </details>
 
             #### Terraform Plan 📖\`${{ steps.plan.outcome }}\`
 
-            ${{ steps.plan.outputs.summary }}
+            ${planSummary}${changesSection}
 
-            _Full plan output isn't posted here or printed in this job's log - this stack manages Auth0 resources whose URL attributes must not appear in public output. A reviewer who needs to see the actual diff pulls it from this job's captured local log or runs \`terraform plan\` themselves._
+            _Full plan output isn't posted here or printed in this job's log - this stack manages Auth0 resources whose URL attributes must not appear in public output. Review the full diff by running \`terraform plan\` locally with your own credentials._
 
             *Pusher: @${{ github.actor }}, Action: \`${{ github.event_name }}\`, Workflow: \`${{ github.workflow }}\`*`;
 
@@ -157,7 +270,7 @@ jobs:
             }
 
       - name: Terraform Plan Status
-        if: steps.plan.outcome == 'failure'
+        if: github.event_name != 'workflow_dispatch' && steps.plan.outcome == 'failure'
         run: exit 1
 
       # Apply-on-main is deliberately present here to match every other
@@ -170,21 +283,22 @@ jobs:
       # FQDN-in-public-log reason as the Plan step above.
       - name: Terraform Apply
         run: |
+          trap 'rm -f apply.log' EXIT
           set +e
           terraform apply -no-color -auto-approve -lock-timeout=5m \
-            -var 'onepassword_token=${{ secrets.OP_TOKEN }}' \
-            -var 'onepassword_endpoint=${{ secrets.OP_ENDPOINT }}' \
             > apply.log 2>&1
           apply_exit=$?
           set -e
 
-          summary=$(grep -E '^Apply complete!' apply.log | tail -1)
-          if [ -n "$summary" ]; then
+          summary=$(grep -E '^Apply complete! Resources: [0-9]+ (imported|added|changed|destroyed|forgotten)(, [0-9]+ (imported|added|changed|destroyed|forgotten))*\.[[:space:]]*$' apply.log | tail -1 || true)
+          if [ "$apply_exit" -eq 0 ] && [ -n "$summary" ]; then
             echo "$summary"
           else
-            echo "Apply did not reach a completion summary line (it likely failed). Full output is intentionally not shown here - run terraform locally with your own credentials to see it. Likely cause: $("$GITHUB_WORKSPACE/.github/scripts/tf-error-hint.sh" apply.log)"
+            echo "Apply failed (exit $apply_exit) or did not reach a completion summary line. Full output is intentionally not shown here - run terraform locally with your own credentials to see it. Likely cause: $("$GITHUB_WORKSPACE/.github/scripts/tf-error-hint.sh" apply.log)"
           fi
           exit "$apply_exit"
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
         env:
+          TF_VAR_onepassword_token: '${{ secrets.OP_TOKEN }}'
+          TF_VAR_onepassword_endpoint: '${{ secrets.OP_ENDPOINT }}'
           SOPS_AGE_KEY: '${{ secrets.SOPS_AGE_KEY_AUTH0 }}'

@@ -1,0 +1,43 @@
+name: terraform-workflows-check
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/terraform*.yml'
+      - '.github/scripts/tf-error-hint.sh'
+      - '.github/scripts/test_terraform_workflows.py'
+      - '.github/workflows/validate-terraform-workflows.yml'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/terraform*.yml'
+      - '.github/scripts/tf-error-hint.sh'
+      - '.github/scripts/test_terraform_workflows.py'
+      - '.github/workflows/validate-terraform-workflows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Validate Terraform workflow safety and dispatch contracts
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.13'
+
+      - name: Install PyYAML
+        run: pip install pyyaml==6.0.2
+
+      - name: Run Terraform workflow policy tests
+        run: python3 -m unittest discover -s .github/scripts -p 'test_terraform_workflows.py'
