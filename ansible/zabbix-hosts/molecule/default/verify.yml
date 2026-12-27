@@ -473,6 +473,10 @@
       ansible.builtin.include_vars:
         file: ../../../zabbix-agent/vars/tls_derivation.yml
 
+    - name: Pin test vector generation (set_fact outranks include_vars)
+      ansible.builtin.set_fact:
+        zabbix_agent_tls_generation: "{{ tls_vector_generation }}"
+
     - name: Both sides compute the vector's key and identity
       ansible.builtin.assert:
         that:

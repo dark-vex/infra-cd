@@ -684,6 +684,7 @@
       ansible.builtin.set_fact:
         zabbix_agent_templates_dir: "{{ playbook_dir }}/../../templates"
         zabbix_agent_repo_version: ""
+        zabbix_agent_tls_generation: "{{ tls_vector_generation }}"
 
   tasks:
     - name: Load the shared derivation
@@ -847,6 +848,7 @@
         zabbix_agent_templates_dir: "{{ playbook_dir }}/../../templates"
         zabbix_agent_repo_version: ""
         zabbix_agent_server_active: ["127.0.0.1"]
+        zabbix_agent_tls_generation: "{{ tls_vector_generation }}"
 
     # The known-answer vector is for agent-debian12; this host derives its own key from its
     # own name, so the poller must use that one (the vector stays pinned by the Debian 12
@@ -1214,6 +1216,7 @@
         zabbix_agent_repo_version: ""
         # vars_files outranks play vars, so the mode is set as a fact.
         zabbix_agent_tls_mode: psk
+        zabbix_agent_tls_generation: "{{ tls_vector_generation }}"
 
   tasks:
     - name: Run the tasks, which must refuse
@@ -1268,6 +1271,7 @@
         zabbix_agent_templates_dir: "{{ playbook_dir }}/../../templates"
         zabbix_agent_repo_version: ""
         zabbix_agent_server_active: []
+        zabbix_agent_tls_generation: "{{ tls_vector_generation }}"
 
   tasks:
     - name: Move to psk (the default mode, no -e), one host in the batch
@@ -1304,6 +1308,7 @@
       ansible.builtin.set_fact:
         zabbix_agent_templates_dir: "{{ playbook_dir }}/../../templates"
         zabbix_agent_repo_version: ""
+        zabbix_agent_tls_generation: "{{ tls_vector_generation }}"
 
   tasks:
     - name: The default mode is psk
@@ -1397,6 +1402,7 @@
         zabbix_agent_repo_version: ""
         zabbix_agent_server_active: ["127.0.0.1"]
         zabbix_agent_tls_connect: psk
+        zabbix_agent_tls_generation: "{{ tls_vector_generation }}"
 
   tasks:
     - name: Run the tasks, which must refuse a non-serial TLSConnect flip
