@@ -3,57 +3,157 @@
   hosts: all
   become: true
   gather_facts: false
-
+  vars:
+    falco_role_dir: "{{ playbook_dir | dirname | dirname }}"
+  vars_files:
+    - ../../group_vars/falco.yml
+  handlers:
+    - name: Import Falco handlers
+      ansible.builtin.import_tasks: ../../handlers/main.yml
   tasks:
-    - name: Stat the Falco APT source files
-      ansible.builtin.stat:
-        path: "{{ item }}"
+    - name: Stat APT keyring, repo files, config, and rules
+      ansible.builtin.stat: { path: "{{ item }}" }
       loop:
+        - "{{ falco_apt_key_path }}"
         - /etc/apt/sources.list.d/falcosecurity.sources
         - /etc/apt/sources.list.d/falcosecurity.list
-      register: falco_sources
-
-    - name: Assert the Falco repo is defined once, in deb822 format
+        - "{{ falco_config_path }}"
+        - "{{ falco_local_rules_path }}"
+      register: falco_stats
+    - name: Assert keyring, deb822 repo, config, and rules state
       ansible.builtin.assert:
         that:
-          - falco_sources.results[0].stat.exists
-          - not falco_sources.results[1].stat.exists
-
-    - name: Check Falco GPG keyring exists
-      ansible.builtin.stat:
-        path: /usr/share/keyrings/falco-archive-keyring.gpg
-      register: gpg_key
-
-    - name: Assert GPG keyring is present
+          - falco_stats.results[0].stat.exists and falco_stats.results[0].stat.mode == '0644'
+          - falco_stats.results[0].stat.pw_name == 'root' and falco_stats.results[0].stat.gr_name == 'root'
+          - falco_stats.results[1].stat.exists and not falco_stats.results[2].stat.exists
+          - falco_stats.results[3].stat.exists and falco_stats.results[4].stat.exists
+        fail_msg: "Expected Falco keyring/repo/config/rules state did not match."
+    - name: Query installed Falco version via dpkg-query
+      ansible.builtin.command: { argv: [dpkg-query, -W, "-f=${Version}", falco] }
+      environment: { LC_ALL: C }
+      register: falco_pkg_ver
+      changed_when: false
+    - name: Assert Falco package meets minimum version
       ansible.builtin.assert:
-        that: gpg_key.stat.exists
-        fail_msg: "Falco GPG keyring not found at /usr/share/keyrings/falco-archive-keyring.gpg"
-
-    - name: Check Falco package is installed
-      ansible.builtin.package_facts:
-        manager: apt
-
-    - name: Assert falco package is installed
+        that: [falco_pkg_ver.rc == 0, "(falco_pkg_ver.stdout | trim) is version(falco_min_version, '>=')"]
+        fail_msg: "Falco version '{{ falco_pkg_ver.stdout | trim }}' is below {{ falco_min_version }}."
+    - name: Read rendered falco.yaml
+      ansible.builtin.slurp: { src: "{{ falco_config_path }}" }
+      register: falco_cfg_raw
+    - name: Parse and assert falco.yaml contents
       ansible.builtin.assert:
-        that: "'falco' in ansible_facts.packages"
-        fail_msg: "falco package is not installed"
-
-    - name: Check /etc/falco/falco.yaml exists
-      ansible.builtin.stat:
-        path: /etc/falco/falco.yaml
-      register: falco_config
-
-    - name: Assert falco.yaml is present
+        that:
+          - "'outputs' not in falco_cfg"
+          - falco_cfg.watch_config_files is sameas false
+          - falco_cfg.engine.kind == 'modern_ebpf'
+          - falco_cfg.webserver.enabled is sameas false
+          - falco_cfg.webserver.listen_address != '0.0.0.0'
+        fail_msg: "falco.yaml failed hardening/schema assertions."
+      vars: { falco_cfg: "{{ falco_cfg_raw.content | b64decode | from_yaml }}" }
+    - name: Validate live falco.yaml using falco_validate_cmd
+      ansible.builtin.command: "{{ falco_validate_cmd | replace('%s', falco_config_path) }}"
+      changed_when: false
+    - name: Check falcoctl-artifact-follow unit state
+      ansible.builtin.command:
+        argv: [systemctl, show, -p, LoadState, -p, ActiveState, "{{ falco_falcoctl_service_name }}"]
+      register: falcoctl_state
+      changed_when: false
+    - name: Assert falcoctl-artifact-follow is masked (or absent) and inactive
       ansible.builtin.assert:
-        that: falco_config.stat.exists
-        fail_msg: "/etc/falco/falco.yaml not found"
-
-    - name: Check /etc/falco/falco_rules.local.yaml exists
-      ansible.builtin.stat:
-        path: /etc/falco/falco_rules.local.yaml
-      register: falco_rules
-
-    - name: Assert custom rules file is present
+        that:
+          - "'LoadState=masked' in falcoctl_state.stdout_lines or 'LoadState=not-found' in falcoctl_state.stdout_lines"
+          - "'ActiveState=inactive' in falcoctl_state.stdout_lines"
+        fail_msg: "Unexpected falcoctl state: {{ falcoctl_state.stdout }}"
+    - name: Check falco-modern-bpf unit state
+      ansible.builtin.command:
+        argv: [systemctl, show, -p, UnitFileState, -p, ActiveState, -p, InvocationID, "{{ falco_service_name }}"]
+      register: falco_unit_state
+      changed_when: false
+    - name: Assert falco-modern-bpf is enabled and active
       ansible.builtin.assert:
-        that: falco_rules.stat.exists
-        fail_msg: "/etc/falco/falco_rules.local.yaml not found"
+        that:
+          - "'UnitFileState=enabled' in falco_unit_state.stdout_lines"
+          - "'ActiveState=active' in falco_unit_state.stdout_lines"
+        fail_msg: "Unexpected {{ falco_service_name }} state: {{ falco_unit_state.stdout }}"
+    - name: Check listening TCP sockets for wildcard port 8765
+      ansible.builtin.command: { argv: [awk, 'NR>1 {print $2}', /proc/net/tcp, /proc/net/tcp6] }
+      register: falco_tcp_listeners
+      changed_when: false
+    - name: Assert Falco webserver is not bound to wildcard port 8765
+      ansible.builtin.assert:
+        that:
+          - "'00000000:223D' not in falco_tcp_listeners.stdout_lines"
+          - "'00000000000000000000000000000000:223D' not in falco_tcp_listeners.stdout_lines"
+        fail_msg: "Unexpected listener bound to wildcard port 8765."
+    - name: Record live falco.yaml checksum before invalid-config test
+      ansible.builtin.stat: { path: "{{ falco_config_path }}" }
+      register: falco_cfg_before
+    - name: Attempt to write rendered falco.yaml with invalid log_level
+      ansible.builtin.copy:
+        content: "{{ (falco_cfg_raw.content | b64decode) | regex_replace('^log_level:.*$', 'log_level: bogus', multiline=True) }}"
+        dest: "{{ falco_config_path }}"
+        owner: root
+        group: root
+        mode: "0644"
+        validate: "{{ falco_validate_cmd }}"
+      register: falco_invalid_copy
+      ignore_errors: true
+    - name: Record live falco.yaml checksum after invalid-config test
+      ansible.builtin.stat: { path: "{{ falco_config_path }}" }
+      register: falco_cfg_after
+    - name: Assert invalid log_level failed with rc 1 and left live file untouched
+      ansible.builtin.assert:
+        that:
+          - falco_invalid_copy is failed and falco_invalid_copy.exit_status == 1
+          - falco_cfg_after.stat.checksum == falco_cfg_before.stat.checksum
+        fail_msg: "Invalid config write did not fail with rc 1 or modified live falco.yaml."
+    - name: Test that a rules edit with a broken rule fails before restart
+      block:
+        - name: Create temporary controller dir for broken rule
+          ansible.builtin.tempfile: { state: directory, prefix: falco-bad-rules- }
+          delegate_to: localhost
+          become: false
+          register: falco_bad_rules_dir
+        - name: Write broken rule fixture on controller
+          ansible.builtin.copy:
+            content: "- rule: bad\n  desc: broken\n  condition: bogus_field = 1\n  output: bad\n  priority: INFO\n"
+            dest: "{{ falco_bad_rules_dir.path }}/falco_rules.local.yaml"
+            mode: "0600"
+          delegate_to: localhost
+          become: false
+        - name: Run role tasks with broken rules edit
+          ansible.builtin.include_tasks: ../../tasks/main.yml
+          vars: { falco_files_dir: "{{ falco_bad_rules_dir.path }}", falco_templates_dir: "{{ falco_role_dir }}/templates" }
+      rescue:
+        - name: Assert broken rules failure came from validator with rc 1
+          ansible.builtin.assert:
+            that:
+              - ansible_failed_task.name == 'Validate Falco configuration after rules change'
+              - (ansible_failed_result.rc | default(-1) | int) == 1
+              - "'LOAD_ERR_COMPILE_CONDITION' in ((ansible_failed_result.stderr | default('')) ~ (ansible_failed_result.stdout | default('')))"
+            fail_msg: "Unexpected failure in broken rules test: {{ ansible_failed_task.name | default('') }}"
+        - name: Record broken rules failure
+          ansible.builtin.set_fact: { falco_bad_rules_failed: true }
+      always:
+        - name: Restore valid local rules file
+          ansible.builtin.copy:
+            src: "{{ falco_role_dir }}/files/falco_rules.local.yaml"
+            dest: "{{ falco_local_rules_path }}"
+            owner: root
+            group: root
+            mode: "0644"
+        - name: Remove temporary broken rules dir on controller
+          ansible.builtin.file: { path: "{{ falco_bad_rules_dir.path }}", state: absent }
+          delegate_to: localhost
+          become: false
+          when: falco_bad_rules_dir is defined and falco_bad_rules_dir.path is defined
+    - name: Check falco-modern-bpf InvocationID after broken rules test
+      ansible.builtin.command: { argv: [systemctl, show, -p, InvocationID, "{{ falco_service_name }}"] }
+      register: falco_inv_after
+      changed_when: false
+    - name: Assert broken rules edit failed and did not restart Falco
+      ansible.builtin.assert:
+        that:
+          - falco_bad_rules_failed | default(false) | bool
+          - falco_inv_after.stdout_lines[0] in falco_unit_state.stdout_lines
+        fail_msg: "Broken rules edit did not fail before restarting Falco."

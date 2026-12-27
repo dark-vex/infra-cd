@@ -1,0 +1,61 @@
+---
+# Host identity, OS, kernel, BTF, and variable checks before any changes.
+- name: Evaluate expected hostname check without logging values
+  ansible.builtin.set_fact:
+    falco_expected_host_valid: >-
+      {{ (falco_expected_hostname is defined) and (falco_expected_hostname is string)
+         and ((falco_expected_hostname | length) > 0)
+         and ((falco_expected_hostname | trim) == falco_expected_hostname)
+         and ((falco_expected_hostname.split() | length) == 1) }}
+    falco_hostname_matches: >-
+      {{ (falco_expected_hostname is defined) and (falco_expected_hostname is string)
+         and (ansible_facts['hostname'] is defined)
+         and (ansible_facts['hostname'] == falco_expected_hostname) }}
+  no_log: true
+  diff: false
+
+- name: Assert target OS, systemd, hostname, and role variables
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['distribution'] == 'Debian'
+      - ansible_facts['distribution_major_version'] in falco_supported_debian_versions
+      - ansible_facts['system'] == 'Linux'
+      - ansible_facts['service_mgr'] == 'systemd'
+      - falco_expected_host_valid | bool
+      - falco_hostname_matches | bool
+      - falco_upgrade is boolean
+      - falco_falcoctl_enabled is boolean
+      - falco_log_level in ['emergency', 'alert', 'critical', 'error', 'warning', 'notice', 'info', 'debug']
+      - falco_priority in ['emergency', 'alert', 'critical', 'error', 'warning', 'notice', 'info', 'debug']
+      - (falco_webserver_listen_port | int) >= 1
+      - (falco_webserver_listen_port | int) <= 65535
+    fail_msg: >-
+      Falco host preflight failed: requires Debian {{ falco_supported_debian_versions | join('/') }},
+      Linux/systemd, matching falco_expected_hostname, valid booleans, levels, and port 1..65535.
+    quiet: true
+
+- name: Detect container runtime via systemd-detect-virt
+  ansible.builtin.command: { argv: [systemd-detect-virt, --container] }
+  register: falco_detect_virt
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: not (falco_allow_container_for_molecule_only | default(false) | bool)
+
+- name: Stat kernel BTF file for modern_ebpf
+  ansible.builtin.stat:
+    path: /sys/kernel/btf/vmlinux
+  register: falco_btf_stat
+  check_mode: false
+  when: not (falco_allow_container_for_molecule_only | default(false) | bool)
+
+- name: Assert non-container host, kernel >= 5.8, and BTF availability
+  ansible.builtin.assert:
+    that:
+      - falco_detect_virt.rc == 1
+      - (ansible_facts['virtualization_type'] | default('')) not in ['docker', 'podman', 'lxc', 'lxd', 'openvz', 'container', 'systemd-nspawn']
+      - ansible_facts['kernel'] is version(falco_min_kernel_version, '>=')
+      - falco_btf_stat.stat.exists
+    fail_msg: "Requires non-container host, kernel >= {{ falco_min_kernel_version }}, and /sys/kernel/btf/vmlinux."
+    quiet: true
+  when: not (falco_allow_container_for_molecule_only | default(false) | bool)

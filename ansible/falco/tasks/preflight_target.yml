@@ -1,0 +1,45 @@
+---
+# Controller-only guard (mirrors ansible/iredmail/iredapd/tasks/preflight_target.yml).
+- name: Assert falco_max_nodes_per_run and production pins
+  ansible.builtin.assert:
+    that:
+      - (falco_max_nodes_per_run | default(1)) is integer
+      - (falco_max_nodes_per_run | default(1)) is not boolean
+      - (falco_max_nodes_per_run | default(1) | int) > 0
+      - not (falco_allow_container_for_molecule_only | default(false) | bool)
+      - falco_manage_service | default(true) | bool
+      - (ansible_play_hosts_all | length) <= (falco_max_nodes_per_run | default(1) | int)
+    fail_msg: "Invalid run limit (use --limit <alias>) or overridden production pin."
+    quiet: true
+
+- name: Evaluate encrypted target connection variables without logging values
+  ansible.builtin.set_fact:
+    falco_ansible_host_ok: >-
+      {{ (ansible_host is defined) and (ansible_host is string)
+         and ((ansible_host | length) > 0) and ((ansible_host | trim) == ansible_host)
+         and ((ansible_host.split() | length) == 1)
+         and ((ansible_host | lower | regex_replace('\.$', ''))
+              != (inventory_hostname | lower | regex_replace('\.$', ''))) }}
+    falco_expected_host_set_ok: >-
+      {{ (falco_expected_hostname is defined) and (falco_expected_hostname is string)
+         and ((falco_expected_hostname | length) > 0)
+         and ((falco_expected_hostname | trim) == falco_expected_hostname)
+         and ((falco_expected_hostname.split() | length) == 1) }}
+  no_log: true
+  diff: false
+
+- name: Assert encrypted ansible_host and falco_expected_hostname are set
+  ansible.builtin.assert:
+    that:
+      - falco_ansible_host_ok | bool
+      - falco_expected_host_set_ok | bool
+    fail_msg: >-
+      Encrypted ansible_host or falco_expected_hostname is missing, empty, has whitespace,
+      or matches the alias. Define both in host_vars/{{ inventory_hostname }}.sops.yaml.
+    quiet: true
+
+- name: Record controller target guard completion
+  ansible.builtin.set_fact:
+    falco_target_guard_ok: true
+  no_log: true
+  diff: false
