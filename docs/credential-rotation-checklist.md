@@ -25,7 +25,8 @@ HCP Terraform was breached (HCSEC-2026-64). Every Terraform state held in HCP Te
    Coordinate restarts with the CODE-136 Connect replacement so restarts do not collide.
 6. **Whole-item exposure rule.** `data "onepassword_item"` writes **every field, section, note, and attachment** of the item into Terraform state — not just the fields referenced in HCL. For every 1Password item below, inspect *all* fields on that item and rotate or remove any extra secret stored alongside the primary credential (for example, the Portainer service user's login password if stored on `"Portainer-Terraform"`).
 7. **Never modify item `url`/`hostname` fields** unless explicitly instructed — Terraform reads those as API endpoints.
-8. **How to run a CI plan proof.** Only `terraform-grafana-drift.yml` has `workflow_dispatch`. Every other Terraform workflow triggers on `pull_request` touching its stack path. To prove a rotated credential in CI, open a draft PR with a trivial comment-only change under `terraform/<stack>/` (or an empty-diff PR touching that stack path), approve the `terraform-prod` deployment, confirm the plan summary is **`No changes`**, then close the proof PR without merging. Where Terraform writes credentials *into* a remote system (Portainer registries, Portainer GitOps source, Portainer stack `env_item`s, Grafana Slack contact point), an **`apply`** (local or merged PR) is required to push the new value.
+8. **How to run a CI plan proof.** All Terraform stack workflows (`terraform*.yml`) support `workflow_dispatch` for plan-only proofs (CODE-159; see also the CI Capacity Note below). Dispatch the stack's workflow for a plan-only run, approve the `terraform-prod` deployment, and confirm the plan summary is **`No changes`**. If a workflow ever lacks dispatch support for a specific proof, fall back to a draft PR with a trivial comment-only change under `terraform/<stack>/` and close it without merging. Where Terraform writes credentials *into* a remote system (Portainer registries, Portainer GitOps source, Portainer stack `env_item`s, Grafana Slack contact point), an **`apply`** (local or merged PR) is required to push the new value.
+9. **Break-glass recovery.** If GitHub Actions or 1Password Connect is unavailable during a rotation, or an SSO/console cutover locks you out, follow [`docs/break-glass-runbook.md`](break-glass-runbook.md).
 
 ## Handling a Credential Safely
 
@@ -492,6 +493,48 @@ These credentials were **not** stored in HCP Terraform state, but surfaced durin
 - **K8s Cloudflare tokens (`Cloudflare_kubenuc`, `Cloudflare_k8s-vms-daniele`, `cloudflare-tunnel-kubenuc`, `cloudflare-tunnel-prod-k3s`, out-of-band `cert-manager` `cloudflare-api-token-secret`):** Rotate under CODE-136/137 if Connect exposure requires it (note `external-dns` / `cloudflared` pod restart / Reloader requirements).
 - **Non-Terraform Proxmox tokens:** `monitoring@pve!exporter` (`ansible/pve-monitoring`, dedicated 1Password items `PVE_Monitoring_API_Token` (LUG cluster) and `PVE_Monitoring_API_Token_BGY` (BGY node, `mon-bgy`), field `password`; rotation requires running AWX template `pve-monitoring-check` followed by `pve-monitoring-apply --check-job <id> --confirm-apply`), `netbox-discover` (`scripts/netbox-proxmox-ip-discover.py`), Proxmox MCP tokens (`$PROXMOX_MCP_CONFIG_DIR`), and the Auth0 "Proxmox" OIDC realm secret.
 - **Non-Terraform Grafana tokens:** `.mcp.json` `GRAFANA_API_KEY`, `Grafana_Cloud_{kubenuc,k8s-vms-daniele}` Alloy tokens, `Grafana_Cloud_pve_netmon` (`ansible/pve-host-netmon`, metrics-write-only; rotation requires running AWX template `pve-host-netmon-apply`), and `Grafana_Cloud_pve_monitoring` (`ansible/pve-monitoring`, metrics-write-only; rotation requires running AWX template `pve-monitoring-check` followed by `pve-monitoring-apply --check-job <id> --confirm-apply`).
+
+---
+
+## Rotation Readiness & Operations (CODE-166)
+
+### Jira Cutover Ledger Template
+
+Record one row per rotated credential in the Jira ticket (no secret values, FQDNs, or UUIDs). Splitting `approval_requested` → `approved` from `approved` → `proof_complete` separates reviewer/queue wait time from actual execution time:
+
+| Field | Value |
+|---|---|
+| Credential / Ticket | `<name> (CODE-XXX)` |
+| `ready` | `<YYYY-MM-DDTHH:MMZ>` (new credential staged & pre-checks passed) |
+| `approval_requested` | `<YYYY-MM-DDTHH:MMZ>` (PR opened or `terraform-prod` approval waiting) |
+| `approved` | `<YYYY-MM-DDTHH:MMZ>` (reviewer approval clicked) |
+| `proof_complete` | `<YYYY-MM-DDTHH:MMZ>` (all consumers verified on new credential) |
+| `revoked` | `<YYYY-MM-DDTHH:MMZ>` (old credential deactivated/deleted) |
+| Evidence links | `<PR URL(s)>, <CI run URL(s)>, <console audit log ref>` |
+
+### Agent Handoff Standard
+
+When delegating or coordinating a rotation step across agents:
+
+- Every handoff message includes: **revision SHA**, **expected result**, **next owner action**, and **report path**.
+- Use event-driven wakeup or bounded polls — never unbounded polling loops.
+- Run a quick message-delivery test between coordinating agents **before** starting a live cutover window.
+
+### Annual Tabletop Drill
+
+Once per year (**not** quarterly), run a **30-minute** tabletop drill walking one low-impact credential rotation end-to-end from this checklist (including break-glass assumptions from [`docs/break-glass-runbook.md`](break-glass-runbook.md)). Capture any stale steps or missing proofs in a small PR updating the checklist/runbooks.
+
+### CI Capacity Note
+
+Only the `PSP` runner pool (`[self-hosted, PSP, terraform]`) supports x86-64-v3 provider builds, so nearly all Terraform stacks queue on that single pool (only `terraform-bio.yml` uses `LGU`). Batching plan-only proofs via `workflow_dispatch` helps more than adding a second runner; revisit adding capacity only if queues stay persistently long.
+
+### Explicit Non-Goals (CODE-166)
+
+- **No universal rotation service**
+- **No auto-revocation on a green job**
+- **No blanket restarts**
+- **No rewriting git history**
+- **No second permanent state backend**
 
 ---
 

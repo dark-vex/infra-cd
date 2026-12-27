@@ -116,106 +116,7 @@ c=kubenuc
 CTX=YOUR_CONTEXT
 git fetch origin main \
   && HEAD_SHA="$(git rev-parse --verify 'FETCH_HEAD^{commit}')" \
-  && python3 - "$CTX" "$c" "$HEAD_SHA" <<'EOF'
-import json, re, subprocess, sys
-ctx, cluster, head_sha = sys.argv[1:4]
-if not re.fullmatch(r"[0-9a-f]{40}", head_sha):
-    sys.exit(f"STOP: invalid HEAD_SHA: {head_sha!r}")
-
-REV_RE = re.compile(r"^(?:refs/heads/)?main@sha1:([0-9a-f]{40})$")
-HINT = f' (if STOP right after a merge, run: flux --context "{ctx}" reconcile ks apps --with-source -n flux-system and re-run)'
-
-def run_json(args, label):
-    try:
-        r = subprocess.run(args, capture_output=True, text=True, check=True)
-    except subprocess.CalledProcessError as e:
-        sys.exit(f"STOP: {label} failed (exit {e.returncode})")
-    try:
-        return json.loads(r.stdout)
-    except json.JSONDecodeError as e:
-        sys.exit(f"STOP: {label} returned invalid JSON: {e.msg}")
-
-def check_gen(label, obj):
-    gen = obj.get("metadata", {}).get("generation")
-    obs = obj.get("status", {}).get("observedGeneration")
-    if not isinstance(gen, int) or gen < 1 or obs != gen:
-        sys.exit(f"STOP: {label} observedGeneration ({obs}) != metadata.generation ({gen}){HINT}")
-
-def check_conds(label, status):
-    conds = {x.get("type"): x for x in status.get("conditions", [])}
-    ready = conds.get("Ready", {})
-    if ready.get("status") != "True":
-        sys.exit(f"STOP: {label} is not Ready (status={ready.get('status')}, reason={ready.get('reason')}){HINT}")
-    if conds.get("Reconciling", {}).get("status") == "True":
-        sys.exit(f"STOP: {label} has an in-flight reconciliation{HINT}")
-    return ready
-
-def parse_rev(label, raw_rev):
-    m = REV_RE.fullmatch(raw_rev or "")
-    if not m:
-        sys.exit(f"STOP: {label} has invalid/unexpected revision: {raw_rev!r}")
-    return m.group(1)
-
-git_obj = run_json(
-    ["kubectl", "--context", ctx, "-n", "flux-system", "get", "gitrepository", "flux-system", "-o", "json"],
-    "kubectl get gitrepository/flux-system",
-)
-if git_obj.get("spec", {}).get("suspend"):
-    sys.exit("STOP: GitRepository/flux-system is suspended")
-check_gen("GitRepository/flux-system", git_obj)
-git_st = git_obj.get("status", {})
-git_ready = check_conds("GitRepository/flux-system", git_st)
-git_raw_rev = git_st.get("artifact", {}).get("revision", "")
-git_sha = parse_rev("GitRepository/flux-system", git_raw_rev)
-try:
-    known = subprocess.run(["git", "cat-file", "-e", f"{git_sha}^{{commit}}"], capture_output=True).returncode == 0
-    fresh = known and subprocess.run(["git", "merge-base", "--is-ancestor", head_sha, git_sha], capture_output=True).returncode == 0
-except OSError as e:
-    sys.exit(f"STOP: git check failed ({e.strerror})")
-if not known:
-    sys.exit(f"STOP: GitRepository/flux-system revision {git_sha} is not in local git history")
-if not fresh:
-    sys.exit(f"STOP: GitRepository/flux-system is STALE — at {git_sha}, behind FETCH_HEAD ({head_sha}){HINT}")
-print(f"OK: GitRepository/flux-system Ready=True gen={git_obj['metadata']['generation']} at {git_sha} (since {git_ready.get('lastTransitionTime')})")
-
-ks_list_obj = run_json(
-    ["kubectl", "--context", ctx, "-n", "flux-system", "get", "kustomizations", "-o", "json"],
-    "kubectl get kustomizations",
-)
-items = [
-    it for it in ks_list_obj.get("items", [])
-    if it.get("spec", {}).get("sourceRef", {}).get("kind") == "GitRepository"
-    and it.get("spec", {}).get("sourceRef", {}).get("name") == "flux-system"
-    and it.get("spec", {}).get("sourceRef", {}).get("namespace") in (None, "", "flux-system")
-]
-if not items:
-    sys.exit("STOP: no Kustomization in flux-system references GitRepository/flux-system")
-
-root = next((it for it in items if it.get("metadata", {}).get("name") == "flux-system"), None)
-if root is None:
-    sys.exit("STOP: root Kustomization/flux-system not found in context (cannot verify target cluster)")
-root_path = root.get("spec", {}).get("path", "").rstrip("/")
-expected_paths = {f"./clusters/{cluster}", f"clusters/{cluster}"}
-if root_path not in expected_paths:
-    sys.exit(f"STOP: context {ctx} root Kustomization/flux-system path {root_path!r} does not match expected cluster {cluster!r}")
-
-for obj in sorted(items, key=lambda x: x.get("metadata", {}).get("name", "")):
-    name = obj.get("metadata", {}).get("name", "<unknown>")
-    label = f"Kustomization/{name}"
-    if obj.get("spec", {}).get("suspend"):
-        sys.exit(f"STOP: {label} is suspended")
-    check_gen(label, obj)
-    st = obj.get("status", {})
-    ready = check_conds(label, st)
-    applied = st.get("lastAppliedRevision", "")
-    attempted = st.get("lastAttemptedRevision", "")
-    if not applied or applied != attempted:
-        sys.exit(f"STOP: {label} applied ({applied}) != attempted ({attempted}){HINT}")
-    ks_sha = parse_rev(label, applied)
-    if applied != git_raw_rev:
-        sys.exit(f"STOP: {label} revision {ks_sha} != GitRepository/flux-system revision {git_sha}{HINT}")
-    print(f"OK: {label} Ready=True gen={obj['metadata']['generation']} at {ks_sha} (since {ready.get('lastTransitionTime')})")
-EOF
+  && python3 scripts/sops-rekey-gates.py flux-freshness --context "$CTX" --cluster "$c" --head-sha "$HEAD_SHA"
 ```
 If the preflight exits non-zero for any cluster, **stop and fix that cluster's Flux sync first** (check
 `flux --context "$CTX" get all -A`, `source-controller` logs, Git credentials, and proxy connectivity on
@@ -232,7 +133,7 @@ c=kubenuc
 CTX=YOUR_CONTEXT
 
 op item get "ITEM_ID" --vault "VAULT" --format json \
-  | python3 -c 'import json,sys; [print(f.get("name")) for f in json.load(sys.stdin).get("files", [])]'
+  | python3 scripts/sops-rekey-gates.py op-attachments
 op read --out-file "$K/$c-old.agekey" "op://VAULT/ITEM_ID/ATTACHMENT.agekey"
 grep '^AGE-SECRET-KEY-' "$K/$c-old.agekey" > "$K/$c-old.txt"
 rm -f "$K/$c-old.agekey"
@@ -266,50 +167,7 @@ Skip for `oc-ampere`.
    by step 7 before any server deletion), and prints a summary to paste on CODE-136. Cross-check against the
    1Password console:
    ```sh
-   python3 - "$K" <<'EOF'
-   import collections, datetime, hashlib, os, shutil, subprocess, sys, tempfile
-   K = sys.argv[1]
-   targets = [
-       ("k3s-rabbit", "clusters/k3s-rabbit/apps/1password/secrets/op-credentials.sops.yaml", "1password-credentials.json"),
-       ("k8s-vms-daniele", "clusters/k8s-vms-daniele/apps/1password/secrets/1password-connect-credentials.sops.yaml", "credentials"),
-       ("kubenuc", "clusters/kubenuc/apps/1password/secrets/1password-connect-credentials.sops.yaml", "credentials"),
-   ]
-   missing = [c for c, _p, _k in targets if not os.path.isfile(os.path.join(K, f"{c}-old.txt"))]
-   if missing:
-       sys.exit(f"STOP: fetch all three old keys before deciding server topology (missing: {', '.join(missing)})")
-   hashes = {}
-   for c, path, key in targets:
-       kf = os.path.join(K, f"{c}-old.txt")
-       home = tempfile.mkdtemp()
-       try:
-           env = {k: v for k, v in os.environ.items() if not k.startswith("SOPS_")}
-           env.update(HOME=home, XDG_CONFIG_HOME=home, SOPS_AGE_KEY_FILE=kf)
-           r = subprocess.run(["sops", "-d", "--extract", f'["stringData"]["{key}"]', path], capture_output=True, text=True, env=env, check=True)
-       finally:
-           shutil.rmtree(home, ignore_errors=True)
-       hashes[c] = hashlib.sha256(r.stdout.strip().encode()).hexdigest()[:16]
-   by_hash = collections.defaultdict(list)
-   for c, _p, _k in targets:
-       by_hash[hashes[c]].append(c)
-   groups_str = ";".join(",".join(cs) for cs in by_hash.values())
-   mode = "DISTINCT" if len(by_hash) == len(targets) else ("ALL_SHARED" if len(by_hash) == 1 else "PARTIAL_SHARED")
-   out_lines = [f"date={datetime.date.today().isoformat()}", f"mode={mode}", f"groups={groups_str}"]
-   for c, h in hashes.items():
-       out_lines.append(f"{c}={h}")
-   body = "\n".join(out_lines) + "\n"
-   dest = os.path.join(K, "connect-server-topology.txt")
-   tmp = tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=K, prefix=".topology-", delete=False)
-   try:
-       tmp.write(body)
-       tmp.close()
-       os.chmod(tmp.name, 0o600)
-       os.replace(tmp.name, dest)
-   finally:
-       if os.path.exists(tmp.name):
-           os.remove(tmp.name)
-   print(body, end="")
-   print(f"recorded: {dest} (paste the lines above on CODE-136)")
-   EOF
+   python3 scripts/sops-rekey-gates.py connect-topology --dir "$K"
    ```
    Step 7 reads the persisted hash groups from `$K/connect-server-topology.txt` and **exits non-zero** whenever
    deleting the old server is forbidden (any cluster that is not the last cluster in its shared hash group).
@@ -362,12 +220,12 @@ First, inspect the Secret's data keys and metadata key names **only** (never pri
 if `sops-age` was ever created with `kubectl apply`, `last-applied-configuration` holds the base64 private key):
 ```sh
 kubectl --context "$CTX" -n flux-system get secret sops-age -o json \
-  | python3 -c 'import json,sys; s=json.load(sys.stdin); m=s["metadata"]; print("data:", sorted(s.get("data") or {})); print("labels:", sorted(m.get("labels") or {})); print("annotations:", sorted(m.get("annotations") or {}))'
+  | python3 scripts/sops-rekey-gates.py k8s-entry-names
 ```
 The data list must be `['age.agekey']`. Note any non-default labels or annotations you want to preserve, because
 `kubectl replace` replaces metadata cleanly (avoiding `kubectl apply` and its `last-applied-configuration` copy of
 the key). First validate locally that both key files hold one distinct key each, then pipe both keys directly via
-stdin (no temporary two-key file on disk) and verify the live Secret via `python3 -c` (consuming the pipe directly —
+stdin (no temporary two-key file on disk) and verify the live Secret via `scripts/sops-rekey-gates.py verify-age-stdin` (consuming the pipe directly —
 never combine a pipe with a heredoc) that both public keys match `old` and `new` (prints nothing private):
 ```sh
 test "$(grep -c '^AGE-SECRET-KEY-' "$K/$c-old.txt")" -eq 1 \
@@ -379,7 +237,7 @@ test "$(grep -c '^AGE-SECRET-KEY-' "$K/$c-old.txt")" -eq 1 \
     | kubectl --context "$CTX" replace -f - \
   && kubectl --context "$CTX" -n flux-system get secret sops-age -o jsonpath='{.data.age\.agekey}' \
     | base64 --decode \
-    | python3 -c 'import subprocess,sys; lines=[l.strip() for l in sys.stdin if l.startswith("AGE-SECRET-KEY-")]; got=sorted(subprocess.run(["age-keygen","-y"],input=l+"\n",capture_output=True,text=True,check=True).stdout.strip() for l in lines); want=sorted(subprocess.run(["age-keygen","-y",p],capture_output=True,text=True,check=True).stdout.strip() for p in sys.argv[1:]); sys.exit(f"mismatch: expected 2 matching keys, got {len(lines)}") if (len(lines)!=2 or got!=want) else print("sops-age verified: 2 keys matching old and new")' "$K/$c-old.txt" "$K/$c-new.txt"
+    | python3 scripts/sops-rekey-gates.py verify-age-stdin "$K/$c-old.txt" "$K/$c-new.txt"
 ```
 Then make Flux reconcile and confirm it still decrypts cleanly (skip `1password-secrets` on `oc-ampere`):
 ```sh
@@ -572,66 +430,11 @@ Set `MERGE` to the merge commit SHA of the phase B PR and run the gate **first**
 ```sh
 git fetch origin main
 MERGE=PHASE_B_MERGE_SHA
-python3 - "$CTX" "$c" "$MERGE" "$K/$c-new.txt" <<'EOF'
-import json, subprocess, sys, yaml
-ctx, cluster, merge, new_key_file = sys.argv[1:5]
-rows = subprocess.run(["bash", "scripts/sops-rekey-cluster.sh", "show", cluster], capture_output=True, text=True, check=True).stdout.splitlines()
-cluster_files = {line.split("\t")[2] for line in rows if line}
-watched = cluster_files | {".sops.yaml"}
-
-LIMIT = 100
-prs = json.loads(subprocess.run(
-    ["gh", "pr", "list", "--state", "open", "--repo", "dark-vex/infra-cd", "--limit", str(LIMIT), "--json", "number,headRefName,files"],
-    capture_output=True, text=True, check=True,
-).stdout)
-if len(prs) >= LIMIT:
-    sys.exit(f"STOP: gh pr list returned {len(prs)} open PRs (hit limit {LIMIT}); list may be truncated — paginate or raise limit before proceeding")
-conflicts = []
-for pr in prs:
-    hit = sorted({f["path"] for f in pr.get("files", [])} & watched)
-    if hit:
-        conflicts.append(f"#{pr['number']} ({pr['headRefName']}): {', '.join(hit)}")
-if conflicts:
-    sys.exit("STOP: conflicting open PR(s) touch this cluster's SOPS files:\n  " + "\n  ".join(conflicts))
-print("OK: no conflicting open PRs")
-
-with open(new_key_file, encoding="utf-8") as fh:
-    key_lines = [l.strip() for l in fh if l.startswith("AGE-SECRET-KEY-")]
-if len(key_lines) != 1:
-    sys.exit(f"STOP: {new_key_file} must hold exactly 1 private key, found {len(key_lines)}")
-new_pub = subprocess.run(["age-keygen", "-y", new_key_file], capture_output=True, text=True, check=True).stdout.strip()
-for f in sorted(cluster_files):
-    doc = yaml.safe_load(subprocess.run(["git", "show", f"origin/main:{f}"], capture_output=True, text=True, check=True).stdout)
-    recs = [e["recipient"] for e in doc["sops"]["age"]]
-    if recs != [new_pub]:
-        sys.exit(f"STOP: origin/main:{f} does not have exactly the new key as sole recipient")
-print("OK: local new key matches every file of", cluster, "on origin/main")
-
-ks_list = ["cluster-vars"] if cluster == "oc-ampere" else ["cluster-vars", "1password-secrets"]
-for k in ks_list:
-    raw = subprocess.run(["kubectl", "--context", ctx, "-n", "flux-system", "get", "kustomization", k, "-o", "json"], capture_output=True, text=True, check=True).stdout
-    obj = json.loads(raw)
-    if obj.get("spec", {}).get("suspend"):
-        sys.exit(f"STOP: {k} is suspended")
-    st = obj.get("status", {})
-    conds = {c["type"]: c["status"] for c in st.get("conditions", [])}
-    if conds.get("Ready") != "True":
-        sys.exit(f"STOP: {k} is not Ready (Ready={conds.get('Ready')})")
-    if conds.get("Reconciling") == "True":
-        sys.exit(f"STOP: {k} has an in-flight reconciliation")
-    applied = st.get("lastAppliedRevision", "")
-    attempted = st.get("lastAttemptedRevision", "")
-    if not applied or applied != attempted:
-        sys.exit(f"STOP: {k} applied ({applied}) != attempted ({attempted})")
-    rev = applied.split("@sha1:")[-1]
-    if subprocess.run(["git", "merge-base", "--is-ancestor", merge, rev]).returncode != 0:
-        sys.exit(f"STOP: {k} is BEHIND phase B ({rev})")
-    print(f"OK: {k} is Ready, idle, and at or after phase B")
-EOF
+python3 scripts/sops-rekey-gates.py finalize-gate --context "$CTX" --cluster "$c" --merge-sha "$MERGE" --identity-file "$K/$c-new.txt"
 ```
 
 Only after the gate prints `OK` for every check, switch `sops-age` to the new key only (via stdin, no temp file on
-disk) and verify live via `python3 -c` (chained with `&&`, consuming piped stdin directly — never a heredoc). If the
+disk) and verify live via `scripts/sops-rekey-gates.py verify-age-stdin` (chained with `&&`, consuming piped stdin directly — never a heredoc). If the
 verification fails, **stop** (do not run Flux reconcile) and restore the two-key Secret with the step 2 command:
 ```sh
 grep -h '^AGE-SECRET-KEY-' "$K/$c-new.txt" \
@@ -640,7 +443,7 @@ grep -h '^AGE-SECRET-KEY-' "$K/$c-new.txt" \
   | kubectl --context "$CTX" replace -f - \
   && kubectl --context "$CTX" -n flux-system get secret sops-age -o jsonpath='{.data.age\.agekey}' \
     | base64 --decode \
-    | python3 -c 'import subprocess,sys; lines=[l.strip() for l in sys.stdin if l.startswith("AGE-SECRET-KEY-")]; got=[subprocess.run(["age-keygen","-y"],input=l+"\n",capture_output=True,text=True,check=True).stdout.strip() for l in lines]; want=subprocess.run(["age-keygen","-y",sys.argv[1]],capture_output=True,text=True,check=True).stdout.strip(); sys.exit(f"mismatch: expected 1 matching new key, got {len(lines)}") if (len(lines)!=1 or got!=[want]) else print("sops-age verified: 1 key matching new")' "$K/$c-new.txt" \
+    | python3 scripts/sops-rekey-gates.py verify-age-stdin "$K/$c-new.txt" \
   && flux --context "$CTX" reconcile kustomization cluster-vars -n flux-system
 ```
 If `c` is not `oc-ampere`, also reconcile `1password-secrets` and check both Kustomizations (`Ready=True`, no
@@ -663,29 +466,7 @@ step 1.1 (`$K/connect-server-topology.txt`). This script **exits non-zero** when
 forbidden (missing/incomplete record, or another cluster later in the runbook order shares the same old server
 hash):
 ```sh
-python3 - "$K" "$c" <<'EOF'
-import os, sys
-K, cluster = sys.argv[1], sys.argv[2]
-order = ("k3s-rabbit", "k8s-vms-daniele", "kubenuc")
-if cluster not in order:
-    sys.exit(f"STOP: {cluster} is not a Connect cluster")
-path = os.path.join(K, "connect-server-topology.txt")
-if not os.path.isfile(path):
-    sys.exit(f"STOP: {path} missing — run step 1.1 with all three old cluster keys before revoking any server")
-kv = dict(line.split("=", 1) for line in open(path, encoding="utf-8").read().splitlines() if "=" in line)
-for req in ("mode", "groups", *order):
-    if not kv.get(req):
-        sys.exit(f"STOP: {path} is incomplete (missing {req}) — re-run step 1.1")
-h = kv[cluster]
-peers = [x for x in order if kv[x] == h]
-if len(peers) == 1:
-    print(f"GATE ALLOWED: {cluster} has a distinct old Connect server (hash {h}) — safe to delete its old server and token items.")
-elif cluster != peers[-1]:
-    remaining = ", ".join(p for p in peers[peers.index(cluster) + 1:])
-    sys.exit(f"GATE FORBIDDEN: {cluster} shares old Connect server (hash {h}, group {','.join(peers)}) with {remaining} — revoke ONLY {cluster}'s old operator token now; delete that old server only after {peers[-1]}.")
-else:
-    print(f"GATE ALLOWED: {cluster} is the last cluster of shared old Connect server group {','.join(peers)} (hash {h}) — safe to delete that shared old server and its remaining old token items.")
-EOF
+python3 scripts/sops-rekey-gates.py connect-delete-gate --dir "$K" --cluster "$c"
 ```
 Record the decision and topology hashes on CODE-136. After an old server is deleted, rollback for it is forward-only.
 
@@ -700,54 +481,7 @@ git fetch origin main
 git switch -c "chore/sops-rekey-$c-retire" origin/main
 python3 .github/scripts/check-sops-recipients.py --base-ref origin/main
 STEMS=("$c")
-python3 - "$K" "${STEMS[@]}" <<'EOF'
-import datetime, os, re, subprocess, sys, tempfile
-K, stems = sys.argv[1], sys.argv[2:]
-with open(".sops.yaml", encoding="utf-8") as fh:
-    rules = fh.read()
-with open(".sops-retired-recipients", encoding="utf-8") as fh:
-    retired = fh.read()
-mode = os.stat(".sops-retired-recipients").st_mode & 0o7777
-def atomic_write(content):
-    tmp = tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=".", prefix=".retired-", delete=False)
-    try:
-        tmp.write(content)
-        tmp.close()
-        os.chmod(tmp.name, mode)
-        os.replace(tmp.name, ".sops-retired-recipients")
-    finally:
-        if os.path.exists(tmp.name):
-            os.remove(tmp.name)
-sops_re = re.compile(r"\.sops\.(yaml|yml|json)$")
-tracked = []
-for rec in subprocess.run(["git", "ls-files", "-s", "-z"], capture_output=True, text=True, check=True).stdout.split("\0"):
-    if not rec:
-        continue
-    meta, _, path = rec.partition("\t")
-    if meta.split()[0] in ("100644", "100755") and sops_re.search(path) and path != ".sops.yaml":
-        tracked.append(path)
-lines = []
-for stem in stems:
-    pub = subprocess.run(["age-keygen", "-y", f"{K}/{stem}-old.txt"], capture_output=True, text=True, check=True).stdout.strip()
-    if not re.fullmatch(r"age1[a-z0-9]{58}", pub):
-        sys.exit(f"{stem}: not a public key")
-    if pub in rules:
-        sys.exit(f"{stem}: the old key is still in .sops.yaml, phase B is not done")
-    if pub in retired:
-        sys.exit(f"{stem}: already retired")
-    still_in = [p for p in tracked if pub in open(p, encoding="utf-8").read()]
-    if still_in:
-        sys.exit(f"{stem}: the old key still appears in SOPS file(s): {', '.join(still_in)}")
-    lines.append(f"{pub}  # {stem}, retired {datetime.date.today().isoformat()}\n")
-prefix = "\n" if retired and not retired.endswith("\n") else ""
-atomic_write(retired + prefix + "".join(lines))
-guard = subprocess.run([sys.executable, ".github/scripts/check-sops-recipients.py", "--base-ref", "origin/main"], capture_output=True, text=True)
-if guard.returncode != 0:
-    atomic_write(retired)
-    sys.exit("post-write guardrail failed; restored .sops-retired-recipients:\n" + (guard.stdout + guard.stderr).strip())
-print(guard.stdout.strip())
-print("retired", len(lines), "keys")
-EOF
+python3 scripts/sops-rekey-gates.py retire --dir "$K" --stems "${STEMS[@]}"
 ```
 Commit with `git commit -s`, push, open the PR, and merge.
 
@@ -785,23 +519,12 @@ URL, tokens, or Secret data):
    ```sh
    for CTX in YOUR_KUBENUC_CTX YOUR_K8S_VMS_CTX YOUR_K3S_RABBIT_CTX; do
      echo "=== $CTX ==="
-     python3 - "$CTX" <<'EOF'
-   import base64, hashlib, subprocess, sys
-   ctx = sys.argv[1]
-   op_val = subprocess.run(
-       ["op", "read", "op://k8s_secrets/slack-url/address"],
-       capture_output=True, text=True, check=True,
-   ).stdout.strip()
-   sec_b64 = subprocess.run(
-       ["kubectl", "--context", ctx, "-n", "flux-system", "get", "secret", "slack-url", "-o", "jsonpath={.data.address}"],
-       capture_output=True, text=True, check=True,
-   ).stdout.strip()
-   sec_val = base64.b64decode(sec_b64).decode().strip()
-   same = hashlib.sha256(op_val.encode()).digest() == hashlib.sha256(sec_val.encode()).digest()
-   print("slack-url digest:", "MATCH" if same else "MISMATCH")
-   if not same:
-       sys.exit(f"STOP: {ctx} flux-system/slack-url does not match 1Password yet")
-   EOF
+     python3 scripts/sops-rekey-gates.py compare-op-field \
+       --context "$CTX" \
+       --namespace flux-system \
+       --entry slack-url \
+       --field address \
+       --op-ref "op://k8s_secrets/slack-url/address"
      kubectl --context "$CTX" -n flux-system get provider slack -o wide
      kubectl --context "$CTX" -n flux-system get alert fluxcd-notifications -o wide
      kubectl --context "$CTX" -n flux-system logs deploy/notification-controller --since=15m \
@@ -850,7 +573,7 @@ EXPECTED_REV=EXPECTED_COMMIT_SHA
    kubectl --context "$CTX" -n flux-system get kustomization 1password-secrets \
      -o jsonpath='ready={.status.conditions[?(@.type=="Ready")].status} applied={.status.lastAppliedRevision}{"\n"}'
    op item get "ITEM_ID" --vault "VAULT" --format json \
-     | python3 -c 'import json,sys; d=json.load(sys.stdin); print("item updated_at:", d.get("updated_at"))'
+     | python3 scripts/sops-rekey-gates.py op-updated-at
    ```
    Confirm `applied=` ends with `@sha1:$EXPECTED_REV` (or a descendant) before continuing.
 2. **Restart the Connect server first** (required whenever the server credentials changed; if it fails to roll out,

@@ -15,6 +15,7 @@ on:
       - '.github/scripts/test_check_sops_recipients.py'
       - '.github/scripts/test_sops_rekey_*.py'
       - 'scripts/sops-rekey-*'
+      - 'scripts/test_sops_rekey_gates.py'
       - '.sops.yaml'
       - '.sops-retired-recipients'
       - '**/*.sops.yaml'
@@ -33,6 +34,7 @@ on:
       - '.github/scripts/test_check_sops_recipients.py'
       - '.github/scripts/test_sops_rekey_*.py'
       - 'scripts/sops-rekey-*'
+      - 'scripts/test_sops_rekey_gates.py'
       - '.sops.yaml'
       - '.sops-retired-recipients'
       - '**/*.sops.yaml'
@@ -86,6 +88,9 @@ jobs:
 
       - name: Run the tests of the re-key tools (stack table, rule editor)
         run: python3 .github/scripts/test_sops_rekey_tools.py
+
+      - name: Run the unit tests of the re-key gates helper
+        run: python3 scripts/test_sops_rekey_gates.py
 
       - name: Run the tests of the phase script (real sops and age, disposable keys)
         run: python3 .github/scripts/test_sops_rekey_phase.py

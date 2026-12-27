@@ -108,14 +108,7 @@ NEW_PUB=$(age-keygen -y "$K/kubenuc-test-new.txt")
 #     (kubenuc-test: 2, the vars rule and the test-credentials rule; k3s-prod-test: 1). The edit stops if
 #     the count differs, or if the new key is already there, so a key shared with another area or a
 #     second run can never change more than intended.
-python3 - "$OLD_PUB" "$NEW_PUB" 2 <<'EOF'
-import sys
-old, new, n = sys.argv[1], sys.argv[2], int(sys.argv[3])
-s = open('.sops.yaml').read()
-assert new not in s, "the new key is already in .sops.yaml: this step was already done"
-assert s.count(old) == n, f"expected {n} occurrence(s) of the old key in .sops.yaml, found {s.count(old)}"
-open('.sops.yaml', 'w').write(s.replace('age: ' + old, 'age: ' + old + ',' + new))
-EOF
+python3 scripts/sops-rekey-gates.py rules-replace --mode add --old "$OLD_PUB" --new "$NEW_PUB" --count 2
 
 # 2b. Every file of the area gets the new recipient. `list` gives regular tracked files only (never a
 #     symlink); `grep -L` keeps only files that do NOT have the new key yet, so a retry after a partial
@@ -178,13 +171,7 @@ OLD_PUB=$(age-keygen -y "$K/kubenuc-test-old.txt")
 NEW_PUB=$(age-keygen -y "$K/kubenuc-test-new.txt")
 
 # 4a. Rules: old,new -> new only. (The retired list is NOT touched here, see step 6.)
-python3 - "$OLD_PUB" "$NEW_PUB" 2 <<'EOF'
-import sys
-old, new, n = sys.argv[1], sys.argv[2], int(sys.argv[3])
-s = open('.sops.yaml').read()
-assert s.count('age: ' + old + ',' + new) == n, "unexpected number of old,new rules"
-open('.sops.yaml', 'w').write(s.replace('age: ' + old + ',' + new, 'age: ' + new))
-EOF
+python3 scripts/sops-rekey-gates.py rules-replace --mode remove --old "$OLD_PUB" --new "$NEW_PUB" --count 2
 
 # 4b. Files: drop the old recipient and make a NEW DATA KEY. `grep -l` keeps only files that still have the
 #     old key, so a retry does not fail on files already done. The NEW key unwraps here.
@@ -243,22 +230,7 @@ accepts while nothing is retired.
 
 ```sh
 git switch main && git pull --ff-only && git switch -c chore/sops-rekey-test-clusters-retire
-python3 - "$K" <<'EOF'
-import datetime, re, subprocess, sys
-K = sys.argv[1]
-rules = open('.sops.yaml').read()
-retired = open('.sops-retired-recipients').read()
-lines = []
-for area in ('kubenuc-test', 'k3s-prod-test'):
-    pub = subprocess.run(['age-keygen', '-y', f'{K}/{area}-old.txt'], capture_output=True, text=True, check=True).stdout.strip()
-    assert re.fullmatch(r'age1[a-z0-9]{58}', pub), f'{area}: not a public key'
-    assert pub not in rules, f'{area}: the old key is still in .sops.yaml, phase B is not done'
-    assert pub not in retired, f'{area}: already retired'
-    lines.append(f'{pub}  # {area}, retired {datetime.date.today().isoformat()}\n')
-open('.sops-retired-recipients', 'a').write(''.join(lines))   # written only after every check passed
-print('retired', len(lines), 'keys')
-EOF
-python3 .github/scripts/check-sops-recipients.py --base-ref origin/main
+python3 scripts/sops-rekey-gates.py retire --dir "$K" --stems kubenuc-test k3s-prod-test
 ```
 
 Commit with `-s`, push, open the PR. CI runs the guardrail with `--base-ref` and sees that the list only grew.
