@@ -20,8 +20,16 @@ gates = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gates)
 
 
+def _supports_pq_flag():
+    proc = subprocess.run(["age-keygen", "--help"], capture_output=True, text=True)
+    return "-pq=false" in (proc.stdout + proc.stderr)
+
+
+_AGE_PQ_ARGS = ["-pq=false"] if _supports_pq_flag() else []
+
+
 def _gen_age_pair(path):
-    subprocess.run(["age-keygen", "-pq=false", "-o", path], check=True, capture_output=True)
+    subprocess.run(["age-keygen", *_AGE_PQ_ARGS, "-o", path], check=True, capture_output=True)
     pub = subprocess.run(["age-keygen", "-y", path], check=True, capture_output=True, text=True).stdout.strip()
     return pub
 
