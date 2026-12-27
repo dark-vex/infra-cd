@@ -1,5 +1,7 @@
 # Credential Rotation Checklist (CODE-137, CODE-138, CODE-140)
 
+> **Structured source of truth:** See [`docs/credential-map.yaml`](credential-map.yaml) (validated in CI by `.github/scripts/check-credential-map.py` via `.github/workflows/validate-credential-map.yml`) for the machine-readable credential-to-consumer map covering quota, overlap, refresh method, proof, rollback, and `same_key_as` attestation status.
+
 ## Why
 
 HCP Terraform was breached (HCSEC-2026-64). Every Terraform state held in HCP Terraform prior to the migration — including historical versions — stores plaintext values read via `data "onepassword_item"`, `data "external"`, and provider-imported/computed sensitive attributes. Re-keying SOPS (CODE-139) rotated the age keys protecting topology files; rotating these credentials at the source is what actually closes the exposure.
