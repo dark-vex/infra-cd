@@ -30,6 +30,15 @@ spec:
   # external changes).
   driftDetection:
     mode: warn
+  # CODE-162: falcosidekick-credentials is consumed solely via HelmRelease
+  # valuesFrom below, not mounted or referenced as env/envFrom on the workload.
+  # Stakater Reloader auto-discovery cannot detect valuesFrom Secrets; instead,
+  # Flux helm-controller re-resolves valuesFrom every 15m reconcile and upgrades
+  # the release when the Secret changes, and Falcosidekick's Deployment template
+  # rolls pods via its Secret checksum annotation (the subchart also exposes
+  # customAnnotations if a Deployment annotation is ever needed). Migrate to
+  # mounted Secrets (falcosidekick.secrets) if immediate Reloader restarts are
+  # ever required.
   valuesFrom:
     - kind: Secret
       name: falcosidekick-credentials
