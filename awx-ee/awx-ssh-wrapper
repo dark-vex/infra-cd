@@ -1,0 +1,109 @@
+#!/usr/bin/python3.12
+"""SSH wrapper baked into infra-cd-ee for optional AWX host-key pinning (CODE-179).
+
+When AWX_ENFORCE_HOST_KEY_CHECKING=true (injected by the AWX
+`infra-cd-known-hosts` credential type alongside AWX_KNOWN_HOSTS_FILE):
+  - Fail closed (exit 255) if AWX_KNOWN_HOSTS_FILE is unset, missing, empty, or
+    unreadable.
+  - Strip any incoming -o StrictHostKeyChecking / UserKnownHostsFile /
+    GlobalKnownHostsFile overrides (including ansible-runner defaults) before
+    the positional host or `--`.
+  - Prepend StrictHostKeyChecking=yes, UserKnownHostsFile=<file>, and
+    GlobalKnownHostsFile=/dev/null.
+
+Otherwise (transitional default before the owner populates the SOPS-encrypted
+known_hosts file), pass through transparently to /usr/bin/ssh.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+
+REAL_SSH = "/usr/bin/ssh"
+BLOCKED_OPT_KEYS = {
+    "stricthostkeychecking",
+    "userknownhostsfile",
+    "globalknownhostsfile",
+}
+# OpenSSH short flags that consume a separate argument when not attached.
+VALUE_FLAGS = set("BbcDEeFIiJLlmOoPpQRSWw")
+
+
+def _is_blocked_option(value: str) -> bool:
+    opt = value.strip()
+    if "=" in opt:
+        key = opt.split("=", 1)[0].strip().lower()
+    else:
+        parts = opt.split(None, 1)
+        key = parts[0].strip().lower() if parts else ""
+    return key in BLOCKED_OPT_KEYS
+
+
+def filter_ssh_args(args: list[str]) -> list[str]:
+    out: list[str] = []
+    i = 0
+    n = len(args)
+    while i < n:
+        arg = args[i]
+        if arg == "--":
+            out.extend(args[i:])
+            break
+        if not arg.startswith("-") or arg == "-":
+            # First positional argument (destination host): pass rest verbatim.
+            out.extend(args[i:])
+            break
+        if arg == "-o":
+            if i + 1 < n:
+                if not _is_blocked_option(args[i + 1]):
+                    out.extend([arg, args[i + 1]])
+                i += 2
+                continue
+            out.append(arg)
+            i += 1
+            continue
+        if arg.startswith("-o") and len(arg) > 2:
+            if not _is_blocked_option(arg[2:]):
+                out.append(arg)
+            i += 1
+            continue
+        if len(arg) == 2 and arg[1] in VALUE_FLAGS:
+            out.append(arg)
+            if i + 1 < n:
+                out.append(args[i + 1])
+                i += 2
+            else:
+                i += 1
+            continue
+        out.append(arg)
+        i += 1
+    return out
+
+
+def main(argv: list[str]) -> int:
+    enforce = os.environ.get("AWX_ENFORCE_HOST_KEY_CHECKING", "").strip().lower() == "true"
+    if not enforce:
+        os.execv(REAL_SSH, [REAL_SSH, *argv])
+
+    kh_path = os.environ.get("AWX_KNOWN_HOSTS_FILE", "").strip()
+    if not kh_path:
+        sys.stderr.write("awx-ssh-wrapper: AWX_ENFORCE_HOST_KEY_CHECKING=true but AWX_KNOWN_HOSTS_FILE is unset.\n")
+        return 255
+    if not os.path.isfile(kh_path) or not os.access(kh_path, os.R_OK) or os.path.getsize(kh_path) == 0:
+        sys.stderr.write("awx-ssh-wrapper: AWX_KNOWN_HOSTS_FILE is missing, empty, or unreadable.\n")
+        return 255
+
+    filtered = filter_ssh_args(argv)
+    pinned = [
+        "-o",
+        "StrictHostKeyChecking=yes",
+        "-o",
+        f"UserKnownHostsFile={kh_path}",
+        "-o",
+        "GlobalKnownHostsFile=/dev/null",
+    ]
+    os.execv(REAL_SSH, [REAL_SSH, *pinned, *filtered])
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

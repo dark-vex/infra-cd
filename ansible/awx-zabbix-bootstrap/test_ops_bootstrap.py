@@ -55,6 +55,9 @@ class _MockAwxState:
             "inventories": {},
             "inventory_sources": {},
             "job_templates": {},
+            "workflow_job_templates": {},
+            "workflow_job_template_nodes": {},
+            "workflow_approval_templates": {},
             "teams": {},
             "users": {},
         }
@@ -65,8 +68,16 @@ class _MockAwxState:
         self.role_users: dict[int, set[int]] = {}
         # template_name -> extra entries returned by /access_list/ (e.g. inherited org grants)
         self.extra_access_list: dict[str, list[dict[str, Any]]] = {}
-        # template_name -> raw JSON override returned by /access_list/ (for malformed tests)
+        # template_name -> raw JSON override returned by /access_list/ (for malformed/paginated tests)
         self.raw_access_list_override: dict[str, Any] = {}
+        # workflow_name -> extra entries returned by /workflow_job_templates/<id>/access_list/
+        self.extra_wf_access_list: dict[str, list[dict[str, Any]]] = {}
+        # role_id -> raw JSON override returned by /roles/<id>/(teams|users)/
+        self.raw_role_members_override: dict[tuple[int, str], Any] = {}
+        # team_name -> raw JSON override returned by /teams/<id>/users/ (for pagination/malformed tests)
+        self.raw_team_users_override: dict[str, Any] = {}
+        # Simulated /api/v2/settings/jobs/
+        self.job_settings: dict[str, Any] = {"ALLOW_JINJA_IN_EXTRA_VARS": "template"}
         self.seed()
 
     def _alloc(self) -> int:
@@ -106,8 +117,73 @@ class _MockAwxState:
             obj.setdefault("start_at_task", "")
             obj.setdefault("job_slice_count", 1)
             obj.setdefault("extra_vars", "")
+        elif ep == "workflow_job_templates":
+            exec_role_id = self._alloc()
+            approve_role_id = self._alloc()
+            self.roles[exec_role_id] = {
+                "id": exec_role_id,
+                "name": "Execute",
+                "resource_type": "workflow_job_templates",
+                "resource_id": oid,
+            }
+            self.roles[approve_role_id] = {
+                "id": approve_role_id,
+                "name": "Approve",
+                "resource_type": "workflow_job_templates",
+                "resource_id": oid,
+            }
+            self.role_teams[exec_role_id] = set()
+            self.role_users[exec_role_id] = set()
+            self.role_teams[approve_role_id] = set()
+            self.role_users[approve_role_id] = set()
+            obj["summary_fields"]["object_roles"] = {
+                "execute_role": {"id": exec_role_id, "name": "Execute"},
+                "approval_role": {"id": approve_role_id, "name": "Approve"},
+            }
+            obj["related"]["object_roles"] = f"/api/v2/workflow_job_templates/{oid}/object_roles/"
+            obj["related"]["notification_templates_error"] = (
+                f"/api/v2/workflow_job_templates/{oid}/notification_templates_error/"
+            )
+            obj["related"]["workflow_nodes"] = f"/api/v2/workflow_job_templates/{oid}/workflow_nodes/"
+            obj["related"]["survey_spec"] = f"/api/v2/workflow_job_templates/{oid}/survey_spec/"
+            obj["_notif_error"] = []
+            obj["_survey_spec"] = {}
+            obj.setdefault("limit", "")
+            obj.setdefault("extra_vars", "")
+            obj.setdefault("survey_enabled", False)
+            obj.setdefault("allow_simultaneous", False)
+        elif ep == "workflow_job_template_nodes":
+            obj["_success_nodes"] = []
+            obj["_always_nodes"] = []
+            obj["_failure_nodes"] = []
+            obj["related"]["success_nodes"] = f"/api/v2/workflow_job_template_nodes/{oid}/success_nodes/"
+            obj["related"]["always_nodes"] = f"/api/v2/workflow_job_template_nodes/{oid}/always_nodes/"
+            obj["related"]["failure_nodes"] = f"/api/v2/workflow_job_template_nodes/{oid}/failure_nodes/"
+            obj["related"]["unified_job_template"] = None
+            obj["related"]["create_approval_template"] = (
+                f"/api/v2/workflow_job_template_nodes/{oid}/create_approval_template/"
+            )
+            if obj.get("unified_job_template"):
+                ujt_id = obj["unified_job_template"]
+                for table in ("projects", "job_templates", "workflow_job_templates"):
+                    if ujt_id in self.resources[table]:
+                        obj["related"]["unified_job_template"] = f"/api/v2/{table}/{ujt_id}/"
+                        break
         elif ep == "teams":
+            member_role_id = self._alloc()
+            self.roles[member_role_id] = {
+                "id": member_role_id,
+                "name": "Member",
+                "resource_type": "teams",
+                "resource_id": oid,
+            }
+            self.role_teams[member_role_id] = set()
+            self.role_users[member_role_id] = set()
+            obj["summary_fields"]["object_roles"] = {
+                "member_role": {"id": member_role_id, "name": "Member"}
+            }
             obj["related"]["roles"] = f"/api/v2/teams/{oid}/roles/"
+            obj["related"]["users"] = f"/api/v2/teams/{oid}/users/"
         elif ep == "users":
             obj["related"]["roles"] = f"/api/v2/users/{oid}/roles/"
         elif ep == "organizations":
@@ -141,6 +217,21 @@ class _MockAwxState:
                 "kind": "cloud",
                 "inputs": {},
                 "injectors": {"env": {"SOPS_AGE_KEY": "{{ age_key }}"}},
+            },
+        )
+        self.create(
+            "credential_types",
+            {
+                "name": "infra-cd-known-hosts",
+                "kind": "cloud",
+                "inputs": {},
+                "injectors": {
+                    "file": {"template": "{{ known_hosts }}"},
+                    "env": {
+                        "AWX_KNOWN_HOSTS_FILE": "{{ tower.filename }}",
+                        "AWX_ENFORCE_HOST_KEY_CHECKING": "true",
+                    },
+                },
             },
         )
         self.create(
@@ -277,12 +368,40 @@ def _make_handler(state: _MockAwxState):
                 elif k == "search":
                     if val.lower() not in str(obj.get("name", "")).lower():
                         return False
+                elif k == "workflow_job_template":
+                    if str(obj.get("workflow_job_template")) != val:
+                        return False
+                elif k == "identifier":
+                    if obj.get("identifier") != val:
+                        return False
+                elif k == "username":
+                    if obj.get("username") != val:
+                        return False
             return True
 
         def _attach_list(self, ep: str, oid: int, sub: str, method: str, body: dict[str, Any]) -> bool:
             obj = state.resources.get(ep, {}).get(oid)
             if obj is None:
                 self._send(404, {"detail": "Not found"})
+                return True
+            if sub in ("success_nodes", "always_nodes", "failure_nodes") and ep == "workflow_job_template_nodes":
+                key = f"_{sub}"
+                items = obj.setdefault(key, [])
+                if method == "GET":
+                    res = [
+                        state.resources["workflow_job_template_nodes"][i]
+                        for i in items
+                        if i in state.resources["workflow_job_template_nodes"]
+                    ]
+                    self._send(200, {"count": len(res), "next": None, "previous": None, "results": res})
+                    return True
+                nid = int(body["id"])
+                if body.get("disassociate"):
+                    if nid in items:
+                        items.remove(nid)
+                elif nid not in items:
+                    items.append(nid)
+                self._send(204, None)
                 return True
             if sub == "credentials":
                 items = obj.setdefault("_credentials", [])
@@ -343,6 +462,9 @@ def _make_handler(state: _MockAwxState):
                 if path == "/api/v2/config/":
                     self._send(200, {"version": "24.6.1"})
                     return
+                if path == "/api/v2/settings/jobs/":
+                    self._send(200, dict(state.job_settings))
+                    return
 
                 # /api/v2/roles/<id>/(teams|users)/
                 m_role_sub = re.fullmatch(r"/api/v2/roles/(\d+)/(teams|users)/", path)
@@ -352,9 +474,44 @@ def _make_handler(state: _MockAwxState):
                     if rid not in state.roles:
                         self._send(404, {"detail": "Role not found"})
                         return
+                    if (rid, kind) in state.raw_role_members_override:
+                        self._send(200, state.raw_role_members_override[(rid, kind)])
+                        return
                     ids = state.role_teams[rid] if kind == "teams" else state.role_users[rid]
                     table = state.resources[kind]
                     res = [table[i] for i in sorted(ids) if i in table]
+                    self._send(200, {"count": len(res), "next": None, "previous": None, "results": res})
+                    return
+
+                # /api/v2/teams/<id>/users/
+                m_team_users = re.fullmatch(r"/api/v2/teams/(\d+)/users/", path)
+                if m_team_users:
+                    tid = int(m_team_users.group(1))
+                    team = state.resources["teams"].get(tid)
+                    if team is None:
+                        self._send(404, {"detail": "Not found"})
+                        return
+                    if team["name"] in state.raw_team_users_override:
+                        self._send(200, state.raw_team_users_override[team["name"]])
+                        return
+                    mrid = team["summary_fields"]["object_roles"]["member_role"]["id"]
+                    res = [
+                        state.resources["users"][uid]
+                        for uid in sorted(state.role_users.get(mrid, set()))
+                        if uid in state.resources["users"]
+                    ]
+                    self._send(200, {"count": len(res), "next": None, "previous": None, "results": res})
+                    return
+
+                # /api/v2/users/<id>/roles/
+                m_user_roles = re.fullmatch(r"/api/v2/users/(\d+)/roles/", path)
+                if m_user_roles:
+                    uid = int(m_user_roles.group(1))
+                    res = [
+                        state.roles[rid]
+                        for rid, uids in state.role_users.items()
+                        if uid in uids
+                    ]
                     self._send(200, {"count": len(res), "next": None, "previous": None, "results": res})
                     return
 
@@ -368,6 +525,68 @@ def _make_handler(state: _MockAwxState):
                         if tid in tids
                     ]
                     self._send(200, {"count": len(res), "next": None, "previous": None, "results": res})
+                    return
+
+                # /api/v2/unified_job_templates/
+                if path == "/api/v2/unified_job_templates/":
+                    items = []
+                    for table in ("projects", "job_templates", "workflow_job_templates"):
+                        for obj in state.resources[table].values():
+                            if self._match_filter(obj, qs):
+                                items.append(obj)
+                    self._send(
+                        200,
+                        {"count": len(items), "next": None, "previous": None, "results": items},
+                    )
+                    return
+
+                # /api/v2/workflow_job_templates/<id>/survey_spec/
+                m_wf_survey = re.fullmatch(r"/api/v2/workflow_job_templates/(\d+)/survey_spec/", path)
+                if m_wf_survey:
+                    wid = int(m_wf_survey.group(1))
+                    wf = state.resources["workflow_job_templates"].get(wid)
+                    if wf is None:
+                        self._send(404, {"detail": "Not found"})
+                        return
+                    self._send(200, wf.get("_survey_spec", {}))
+                    return
+
+                # /api/v2/workflow_job_templates/<id>/access_list/
+                m_wf_access = re.fullmatch(r"/api/v2/workflow_job_templates/(\d+)/access_list/", path)
+                if m_wf_access:
+                    wid = int(m_wf_access.group(1))
+                    wf = state.resources["workflow_job_templates"].get(wid)
+                    if wf is None:
+                        self._send(404, {"detail": "Not found"})
+                        return
+                    entries: list[dict[str, Any]] = [
+                        {
+                            "id": 1,
+                            "username": "admin",
+                            "is_superuser": True,
+                            "summary_fields": {
+                                "direct_access": [{"role": {"name": "Admin"}}],
+                                "indirect_access": [],
+                            },
+                        }
+                    ]
+                    entries.extend(state.extra_wf_access_list.get(wf["name"], []))
+                    self._send(
+                        200,
+                        {"count": len(entries), "next": None, "previous": None, "results": entries},
+                    )
+                    return
+
+                # /api/v2/workflow_job_templates/<id>/workflow_nodes/
+                m_wf_nodes = re.fullmatch(r"/api/v2/workflow_job_templates/(\d+)/workflow_nodes/", path)
+                if m_wf_nodes:
+                    wid = int(m_wf_nodes.group(1))
+                    items = [
+                        n
+                        for n in state.resources["workflow_job_template_nodes"].values()
+                        if n.get("workflow_job_template") == wid
+                    ]
+                    self._send(200, {"count": len(items), "next": None, "previous": None, "results": items})
                     return
 
                 # /api/v2/job_templates/<id>/access_list/
@@ -399,22 +618,27 @@ def _make_handler(state: _MockAwxState):
                     )
                     return
 
-                # /api/v2/job_templates/<id>/object_roles/
-                m_obj_roles = re.fullmatch(r"/api/v2/job_templates/(\d+)/object_roles/", path)
+                # /api/v2/(job_templates|workflow_job_templates)/<id>/object_roles/
+                m_obj_roles = re.fullmatch(
+                    r"/api/v2/(job_templates|workflow_job_templates)/(\d+)/object_roles/", path
+                )
                 if m_obj_roles:
-                    tid = int(m_obj_roles.group(1))
-                    tpl = state.resources["job_templates"].get(tid)
+                    ep_name = m_obj_roles.group(1)
+                    tid = int(m_obj_roles.group(2))
+                    tpl = state.resources[ep_name].get(tid)
                     if tpl is None:
                         self._send(404, {"detail": "Not found"})
                         return
-                    rid = tpl["summary_fields"]["object_roles"]["execute_role"]["id"]
-                    res = [state.roles[rid]]
+                    res = [
+                        state.roles[r["id"]]
+                        for r in tpl["summary_fields"]["object_roles"].values()
+                    ]
                     self._send(200, {"count": len(res), "next": None, "previous": None, "results": res})
                     return
 
-                # /api/v2/job_templates/<id>/(credentials|notification_templates_error)/
+                # /api/v2/<ep>/<id>/<sub>/
                 m_sub = re.fullmatch(
-                    r"/api/v2/(job_templates)/(\d+)/(credentials|notification_templates_error)/",
+                    r"/api/v2/(job_templates|workflow_job_templates|workflow_job_template_nodes)/(\d+)/(credentials|notification_templates_error|success_nodes|always_nodes|failure_nodes)/",
                     path,
                 )
                 if m_sub:
@@ -486,8 +710,65 @@ def _make_handler(state: _MockAwxState):
                     self._send(204, None)
                     return
 
+                # /api/v2/users/<id>/roles/
+                m_user_roles = re.fullmatch(r"/api/v2/users/(\d+)/roles/", path)
+                if m_user_roles:
+                    uid = int(m_user_roles.group(1))
+                    rid = int(body["id"])
+                    if rid not in state.roles:
+                        self._send(404, {"detail": "Role not found"})
+                        return
+                    if body.get("disassociate"):
+                        state.role_users[rid].discard(uid)
+                    else:
+                        state.role_users[rid].add(uid)
+                    self._send(204, None)
+                    return
+
+                # /api/v2/roles/<id>/users/
+                m_role_users = re.fullmatch(r"/api/v2/roles/(\d+)/users/", path)
+                if m_role_users:
+                    rid = int(m_role_users.group(1))
+                    uid = int(body["id"])
+                    if body.get("disassociate"):
+                        state.role_users[rid].discard(uid)
+                    else:
+                        state.role_users[rid].add(uid)
+                    self._send(204, None)
+                    return
+
+                # /api/v2/workflow_job_templates/<id>/survey_spec/
+                m_wf_survey = re.fullmatch(r"/api/v2/workflow_job_templates/(\d+)/survey_spec/", path)
+                if m_wf_survey:
+                    wid = int(m_wf_survey.group(1))
+                    wf = state.resources["workflow_job_templates"].get(wid)
+                    if wf is None:
+                        self._send(404, {"detail": "Not found"})
+                        return
+                    wf["_survey_spec"] = body
+                    self._send(200, body)
+                    return
+
+                # /api/v2/workflow_job_template_nodes/<id>/create_approval_template/
+                m_approval = re.fullmatch(
+                    r"/api/v2/workflow_job_template_nodes/(\d+)/create_approval_template/", path
+                )
+                if m_approval:
+                    nid = int(m_approval.group(1))
+                    node = state.resources["workflow_job_template_nodes"].get(nid)
+                    if node is None:
+                        self._send(404, {"detail": "Not found"})
+                        return
+                    appr = state.create("workflow_approval_templates", body)
+                    node["unified_job_template"] = appr["id"]
+                    node["related"]["unified_job_template"] = (
+                        f"/api/v2/workflow_approval_templates/{appr['id']}/"
+                    )
+                    self._send(201, appr)
+                    return
+
                 m_sub = re.fullmatch(
-                    r"/api/v2/(job_templates)/(\d+)/(credentials|notification_templates_error)/",
+                    r"/api/v2/(job_templates|workflow_job_templates|workflow_job_template_nodes)/(\d+)/(credentials|notification_templates_error|success_nodes|always_nodes|failure_nodes)/",
                     path,
                 )
                 if m_sub:
@@ -508,6 +789,11 @@ def _make_handler(state: _MockAwxState):
             body = self._read_json()
 
             with state.lock:
+                if path == "/api/v2/settings/jobs/":
+                    for k, v in body.items():
+                        state.job_settings[k] = v
+                    self._send(200, dict(state.job_settings))
+                    return
                 m_item = re.fullmatch(r"/api/v2/([a-z_]+)/(\d+)/", path)
                 if m_item and m_item.group(1) in state.resources:
                     ep = m_item.group(1)
@@ -556,7 +842,13 @@ class OpsBootstrapTests(unittest.TestCase):
         self.server.shutdown()
         self.server.server_close()
 
-    def _run_tasks(self, extra_vars: dict[str, Any]) -> subprocess.CompletedProcess[str]:
+    def _run_tasks(
+        self,
+        extra_vars: dict[str, Any],
+        *,
+        operator_users: list[str] | None = None,
+        playbooks_override: list[dict[str, Any]] | None = None,
+    ) -> subprocess.CompletedProcess[str]:
         with tempfile.TemporaryDirectory() as tmp:
             wrapper = Path(tmp) / "run.yml"
             vars_file = Path(tmp) / "vars.json"
@@ -592,10 +884,10 @@ class OpsBootstrapTests(unittest.TestCase):
                         "awx_ops_error_notification": self.ops_vars["awx_ops_error_notification"],
                         "awx_ops_sops_credential": self.ops_vars["awx_ops_sops_credential"],
                         "awx_ops_op_connect_credential": self.ops_vars["awx_ops_op_connect_credential"],
-                        "awx_ops_operator_users": [],
+                        "awx_ops_operator_users": operator_users if operator_users is not None else [],
                         "awx_ops_auditor_users": [],
                         "awx_ops_allowed_admin_users": self.ops_vars["awx_ops_allowed_admin_users"],
-                        "awx_ops_playbooks": self.playbooks,
+                        "awx_ops_playbooks": playbooks_override if playbooks_override is not None else self.playbooks,
                     },
                     "tasks": [
                         {
@@ -670,7 +962,12 @@ class OpsBootstrapTests(unittest.TestCase):
             self.assertTrue(sogo_tpl["become_enabled"])
             self.assertEqual(set(sogo_tpl["_credentials"]), sogo_expected_creds)
             rid = sogo_tpl["summary_fields"]["object_roles"]["execute_role"]["id"]
-            self.assertIn(ops_team["id"], self.state.role_teams[rid])
+            if suffix == "check":
+                self.assertIn(ops_team["id"], self.state.role_teams[rid])
+            else:
+                # CODE-171: direct Execute on ALL *-apply templates is revoked.
+                self.assertEqual(self.state.role_teams[rid], set())
+                self.assertEqual(self.state.role_users[rid], set())
 
         for suffix in ("check", "apply"):
             netmon_tpl = self.state.find_by_name("job_templates", f"pve-host-netmon-{suffix}")
@@ -702,7 +999,11 @@ class OpsBootstrapTests(unittest.TestCase):
             self.assertTrue(nb_tpl["become_enabled"])
             self.assertEqual(set(nb_tpl["_credentials"]), sogo_expected_creds)
             rid = nb_tpl["summary_fields"]["object_roles"]["execute_role"]["id"]
-            self.assertIn(ops_team["id"], self.state.role_teams[rid])
+            if suffix == "check":
+                self.assertIn(ops_team["id"], self.state.role_teams[rid])
+            else:
+                self.assertEqual(self.state.role_teams[rid], set())
+                self.assertEqual(self.state.role_users[rid], set())
         zabbix_proxy_expected_creds = {
             self.state.find_by_name("credentials", name)["id"]
             for name in ("infra-cd-sops-ops", "awx-guest-ssh", "infra-cd-op-connect")
@@ -715,7 +1016,11 @@ class OpsBootstrapTests(unittest.TestCase):
             self.assertTrue(zp_tpl["become_enabled"])
             self.assertEqual(set(zp_tpl["_credentials"]), zabbix_proxy_expected_creds)
             rid = zp_tpl["summary_fields"]["object_roles"]["execute_role"]["id"]
-            self.assertIn(ops_team["id"], self.state.role_teams[rid])
+            if suffix == "check":
+                self.assertIn(ops_team["id"], self.state.role_teams[rid])
+            else:
+                self.assertEqual(self.state.role_teams[rid], set())
+                self.assertEqual(self.state.role_users[rid], set())
 
         for suffix, expected_job_type in (("check", "check"), ("apply", "run")):
             iredapd_tpl = self.state.find_by_name("job_templates", f"iredapd-{suffix}")
@@ -803,15 +1108,56 @@ class OpsBootstrapTests(unittest.TestCase):
                     self.assertEqual(tpl["limit"], "", tpl_name)
 
                 rid = tpl["summary_fields"]["object_roles"]["execute_role"]["id"]
-                if pb["operators_execute"]:
+                if pb["operators_execute"] and suffix == "check":
                     self.assertIn(ops_team["id"], self.state.role_teams[rid], tpl_name)
                     operator_exec_count += 1
                 else:
-                    # Admin-only: zero team and zero user Execute grants.
+                    # Admin-only templates and ALL *-apply templates: zero team/user Execute.
                     self.assertEqual(self.state.role_teams[rid], set(), tpl_name)
                     self.assertEqual(self.state.role_users[rid], set(), tpl_name)
 
-        self.assertEqual(operator_exec_count, 20)
+        self.assertEqual(operator_exec_count, 10)
+
+        # 10 workflow job templates (non-admin-only roles only), each with 4 nodes
+        # linked via success_nodes: sync -> check -> approval(timeout=1800) -> apply.
+        self.assertEqual(len(self.state.resources["workflow_job_templates"]), 10)
+        for pb in self.playbooks:
+            wf_name = f"{pb['name']}-workflow"
+            wf = self.state.find_by_name("workflow_job_templates", wf_name)
+            if not pb["operators_execute"]:
+                self.assertIsNone(wf, f"admin-only role {pb['name']} must not get a workflow")
+                continue
+            self.assertIsNotNone(wf, f"missing workflow {wf_name}")
+            self.assertFalse(wf["allow_simultaneous"], wf_name)
+            if pb["ask_limit"]:
+                self.assertTrue(wf["ask_limit_on_launch"], wf_name)
+                self.assertEqual(wf["limit"], "__limit_required__", wf_name)
+            else:
+                self.assertFalse(wf["ask_limit_on_launch"], wf_name)
+                self.assertEqual(wf["limit"], "", wf_name)
+            wf_exec_rid = wf["summary_fields"]["object_roles"]["execute_role"]["id"]
+            wf_appr_rid = wf["summary_fields"]["object_roles"]["approval_role"]["id"]
+            self.assertIn(ops_team["id"], self.state.role_teams[wf_exec_rid], wf_name)
+            self.assertEqual(self.state.role_teams[wf_appr_rid], set(), wf_name)
+
+            nodes = {
+                n["identifier"]: n
+                for n in self.state.resources["workflow_job_template_nodes"].values()
+                if n["workflow_job_template"] == wf["id"]
+            }
+            self.assertEqual(
+                set(nodes.keys()),
+                {f"{pb['name']}-sync", f"{pb['name']}-check", f"{pb['name']}-approval", f"{pb['name']}-apply"},
+            )
+            self.assertEqual(nodes[f"{pb['name']}-sync"]["_success_nodes"], [nodes[f"{pb['name']}-check"]["id"]])
+            self.assertEqual(nodes[f"{pb['name']}-check"]["_success_nodes"], [nodes[f"{pb['name']}-approval"]["id"]])
+            self.assertEqual(nodes[f"{pb['name']}-approval"]["_success_nodes"], [nodes[f"{pb['name']}-apply"]["id"]])
+            self.assertEqual(nodes[f"{pb['name']}-apply"]["_success_nodes"], [])
+            appr = self.state.resources["workflow_approval_templates"][nodes[f"{pb['name']}-approval"]["unified_job_template"]]
+            self.assertEqual(appr["timeout"], 1800)
+
+        # Job settings enforced to ALLOW_JINJA_IN_EXTRA_VARS="never" (CODE-179).
+        self.assertEqual(self.state.job_settings["ALLOW_JINJA_IN_EXTRA_VARS"], "never")
 
         # Second run must be idempotent (changed=0, failed=0).
         run2 = self._run_tasks(base_vars)
@@ -823,12 +1169,14 @@ class OpsBootstrapTests(unittest.TestCase):
         rotated_age_key = "AGE-SECRET-KEY-" + "1" + ("Z" * 58)
         rotated_op_token = "mock-op-connect-token-rotated"
 
+        single_pb = [pb for pb in self.playbooks if pb["name"] == "sogo"]
         run1 = self._run_tasks(
             {
                 "awx_ops_sops_age_key": TEST_AGE_KEY,
                 "awx_ops_op_connect_host": TEST_OP_HOST,
                 "awx_ops_op_connect_token": TEST_OP_TOKEN,
-            }
+            },
+            playbooks_override=single_pb,
         )
         self.assertEqual(run1.returncode, 0, run1.stdout + "\n" + run1.stderr)
 
@@ -843,7 +1191,8 @@ class OpsBootstrapTests(unittest.TestCase):
                 "awx_ops_sops_age_key": rotated_age_key,
                 "awx_ops_op_connect_host": TEST_OP_HOST,
                 "awx_ops_op_connect_token": rotated_op_token,
-            }
+            },
+            playbooks_override=single_pb,
         )
         self.assertEqual(run2.returncode, 0, run2.stdout + "\n" + run2.stderr)
         self.assertIn("changed=0", run2.stdout)
@@ -863,7 +1212,8 @@ class OpsBootstrapTests(unittest.TestCase):
                 "awx_ops_sops_age_key": rotated_age_key,
                 "awx_ops_op_connect_host": TEST_OP_HOST,
                 "awx_ops_op_connect_token": rotated_op_token,
-            }
+            },
+            playbooks_override=single_pb,
         )
         self.assertEqual(run3.returncode, 0, run3.stdout + "\n" + run3.stderr)
         self.assertEqual(
@@ -881,7 +1231,12 @@ class OpsBootstrapTests(unittest.TestCase):
             "awx_ops_op_connect_host": TEST_OP_HOST,
             "awx_ops_op_connect_token": TEST_OP_TOKEN,
         }
-        setup = self._run_tasks(base_vars)
+        subset_pbs = [
+            pb
+            for pb in self.playbooks
+            if pb["name"] in ("k3s-embedded-registry", "teleport-server", "sogo")
+        ]
+        setup = self._run_tasks(base_vars, playbooks_override=subset_pbs)
         self.assertEqual(setup.returncode, 0, setup.stdout + "\n" + setup.stderr)
 
         # Subtest A: stray team outside awx_ops_revoked_teams keeps Execute -> FAIL.
@@ -892,7 +1247,7 @@ class OpsBootstrapTests(unittest.TestCase):
         rid = k3s_tpl["summary_fields"]["object_roles"]["execute_role"]["id"]
         self.state.role_teams[rid].add(ext_team["id"])
 
-        fail_team = self._run_tasks(base_vars)
+        fail_team = self._run_tasks(base_vars, playbooks_override=subset_pbs)
         self.assertNotEqual(fail_team.returncode, 0)
         self.assertIn("team Execute grant(s)", fail_team.stdout + fail_team.stderr)
 
@@ -911,14 +1266,14 @@ class OpsBootstrapTests(unittest.TestCase):
                 },
             }
         ]
-        fail_inherited = self._run_tasks(base_vars)
+        fail_inherited = self._run_tasks(base_vars, playbooks_override=subset_pbs)
         self.assertNotEqual(fail_inherited.returncode, 0)
         self.assertIn("effective", fail_inherited.stdout + fail_inherited.stderr)
 
         # Subtest C: malformed access_list missing results -> FAIL closed.
         self.state.extra_access_list.clear()
         self.state.raw_access_list_override["teleport-server-apply"] = {}
-        fail_missing_results = self._run_tasks(base_vars)
+        fail_missing_results = self._run_tasks(base_vars, playbooks_override=subset_pbs)
         self.assertNotEqual(fail_missing_results.returncode, 0)
         self.assertIn("malformed", fail_missing_results.stdout + fail_missing_results.stderr)
 
@@ -929,9 +1284,151 @@ class OpsBootstrapTests(unittest.TestCase):
             "previous": None,
             "results": [{"id": 7, "username": "broken-user", "is_superuser": False, "summary_fields": {}}],
         }
-        fail_missing_arrays = self._run_tasks(base_vars)
+        fail_missing_arrays = self._run_tasks(base_vars, playbooks_override=subset_pbs)
         self.assertNotEqual(fail_missing_arrays.returncode, 0)
         self.assertIn("malformed", fail_missing_arrays.stdout + fail_missing_arrays.stderr)
+
+        # Subtest E: inherited Execute on a non-admin-only *-apply template (sogo-apply) -> FAIL.
+        self.state.raw_access_list_override.clear()
+        self.state.extra_access_list["sogo-apply"] = [
+            {
+                "id": 99,
+                "username": "sogo-inherited",
+                "is_superuser": False,
+                "summary_fields": {
+                    "direct_access": [],
+                    "indirect_access": [{"role": {"name": "Execute"}}],
+                },
+            }
+        ]
+        fail_apply_inherited = self._run_tasks(base_vars, playbooks_override=subset_pbs)
+        self.assertNotEqual(fail_apply_inherited.returncode, 0)
+        self.assertIn("effective", fail_apply_inherited.stdout + fail_apply_inherited.stderr)
+
+        # Subtest F: paginated access_list (next != None) -> FAIL closed.
+        self.state.extra_access_list.clear()
+        self.state.raw_access_list_override["sogo-apply"] = {
+            "count": 201,
+            "next": "/api/v2/job_templates/1/access_list/?page=2",
+            "previous": None,
+            "results": [],
+        }
+        fail_paginated_access = self._run_tasks(base_vars, playbooks_override=subset_pbs)
+        self.assertNotEqual(fail_paginated_access.returncode, 0)
+        self.assertIn("paginated", fail_paginated_access.stdout + fail_paginated_access.stderr)
+
+        # Subtest G: paginated team-users endpoint -> FAIL closed.
+        self.state.raw_access_list_override.clear()
+        self.state.raw_team_users_override["Infrastructure operators"] = {
+            "count": 201,
+            "next": "/api/v2/teams/1/users/?page=2",
+            "previous": None,
+            "results": [],
+        }
+        fail_paginated_team = self._run_tasks(base_vars, playbooks_override=subset_pbs)
+        self.assertNotEqual(fail_paginated_team.returncode, 0)
+        self.assertIn("paginated", fail_paginated_team.stdout + fail_paginated_team.stderr)
+
+        # Subtest H: malformed non-integer grant count ("abc") must NOT coerce to 0.
+        self.state.raw_team_users_override.clear()
+        sogo_tpl = self.state.find_by_name("job_templates", "sogo-apply")
+        sogo_exec_rid = sogo_tpl["summary_fields"]["object_roles"]["execute_role"]["id"]
+        self.state.raw_role_members_override[(sogo_exec_rid, "teams")] = {
+            "count": "abc",
+            "next": None,
+            "results": [],
+        }
+        fail_bad_count = self._run_tasks(base_vars, playbooks_override=subset_pbs)
+        self.assertNotEqual(fail_bad_count.returncode, 0)
+        self.state.raw_role_members_override.clear()
+
+        # Subtest I: inherited Job Template Admin / descendant_roles on *-apply -> FAIL.
+        self.state.extra_access_list["sogo-apply"] = [
+            {
+                "id": 77,
+                "username": "jt-admin-user",
+                "is_superuser": False,
+                "summary_fields": {
+                    "direct_access": [],
+                    "indirect_access": [
+                        {"role": {"name": "Custom Role"}, "descendant_roles": ["execute_role"]}
+                    ],
+                },
+            }
+        ]
+        fail_descendant = self._run_tasks(base_vars, playbooks_override=subset_pbs)
+        self.assertNotEqual(fail_descendant.returncode, 0)
+        self.state.extra_access_list.clear()
+
+        # Subtest J: operator self-approval via workflow access_list -> FAIL.
+        self.state.extra_wf_access_list["sogo-workflow"] = [
+            {
+                "id": 88,
+                "username": "self-approver",
+                "is_superuser": False,
+                "summary_fields": {
+                    "direct_access": [{"role": {"name": "Approve"}}],
+                    "indirect_access": [],
+                },
+            }
+        ]
+        fail_wf_approve = self._run_tasks(base_vars, playbooks_override=subset_pbs)
+        self.assertNotEqual(fail_wf_approve.returncode, 0)
+        self.assertIn("Approve", fail_wf_approve.stdout + fail_wf_approve.stderr)
+        self.state.extra_wf_access_list.clear()
+
+        # Subtest K: stray 5th workflow node (bypass risk) -> FAIL closed.
+        sogo_wf = self.state.find_by_name("workflow_job_templates", "sogo-workflow")
+        stray_node = self.state.create(
+            "workflow_job_template_nodes",
+            {"workflow_job_template": sogo_wf["id"], "identifier": "stray-bypass-apply"},
+        )
+        fail_stray_node = self._run_tasks(base_vars, playbooks_override=subset_pbs)
+        self.assertNotEqual(fail_stray_node.returncode, 0)
+        self.assertIn("unexpected", fail_stray_node.stdout + fail_stray_node.stderr)
+        del self.state.resources["workflow_job_template_nodes"][stray_node["id"]]
+
+    def test_team_membership_reconciliation(self) -> None:
+        base_vars = {
+            "awx_ops_sops_age_key": TEST_AGE_KEY,
+            "awx_ops_op_connect_host": TEST_OP_HOST,
+            "awx_ops_op_connect_token": TEST_OP_TOKEN,
+        }
+        single_pb = [pb for pb in self.playbooks if pb["name"] == "sogo"]
+        alice = self.state.create("users", {"username": "alice", "is_superuser": False})
+        bob = self.state.create("users", {"username": "bob", "is_superuser": False})
+
+        # Initial run creates Infrastructure operators team.
+        run1 = self._run_tasks(base_vars, operator_users=["alice"], playbooks_override=single_pb)
+        self.assertEqual(run1.returncode, 0, run1.stdout + "\n" + run1.stderr)
+        ops_team = self.state.find_by_name("teams", "Infrastructure operators")
+        mrid = ops_team["summary_fields"]["object_roles"]["member_role"]["id"]
+        self.assertEqual(self.state.role_users[mrid], {alice["id"]})
+
+        # Inject unauthorized member bob; reconcile back to [alice].
+        self.state.role_users[mrid].add(bob["id"])
+        run2 = self._run_tasks(base_vars, operator_users=["alice"], playbooks_override=single_pb)
+        self.assertEqual(run2.returncode, 0, run2.stdout + "\n" + run2.stderr)
+        self.assertEqual(self.state.role_users[mrid], {alice["id"]})
+
+        # Re-run with identical membership is idempotent (changed=0).
+        run3 = self._run_tasks(base_vars, operator_users=["alice"], playbooks_override=single_pb)
+        self.assertEqual(run3.returncode, 0, run3.stdout + "\n" + run3.stderr)
+        self.assertIn("changed=0", run3.stdout)
+
+    def test_main_yml_scm_update_on_launch_disabled(self) -> None:
+        class _AnsibleLoader(yaml.SafeLoader):
+            pass
+
+        _AnsibleLoader.add_constructor("!unsafe", lambda loader, node: loader.construct_scalar(node))
+        main_tasks = yaml.load(
+            (BOOTSTRAP_DIR / "tasks" / "main.yml").read_text(encoding="utf-8"),
+            Loader=_AnsibleLoader,
+        )
+        proj_task = next(
+            t for t in main_tasks if t.get("name") == "Ensure the project exists and tracks main"
+        )
+        self.assertFalse(proj_task["awx.awx.project"]["scm_update_on_launch"])
 
     def test_controller_host_scheme_normalization(self) -> None:
         tasks = yaml.safe_load(OPS_TASKS.read_text(encoding="utf-8"))
@@ -988,7 +1485,7 @@ class OpsBootstrapTests(unittest.TestCase):
             }
         )
         self.assertNotEqual(missing_key.returncode, 0)
-        self.assertEqual(len(self.state.resources["credential_types"]), 1)  # seeded only
+        self.assertEqual(len(self.state.resources["credential_types"]), 2)  # seeded only
 
         bad_flag = self._run_tasks(
             {
@@ -999,7 +1496,58 @@ class OpsBootstrapTests(unittest.TestCase):
             }
         )
         self.assertNotEqual(bad_flag.returncode, 0)
-        self.assertEqual(len(self.state.resources["credential_types"]), 1)
+        self.assertEqual(len(self.state.resources["credential_types"]), 2)
+
+    def test_known_hosts_pinning_opt_in(self) -> None:
+        base_vars = {
+            "awx_ops_sops_age_key": TEST_AGE_KEY,
+            "awx_ops_op_connect_host": TEST_OP_HOST,
+            "awx_ops_op_connect_token": TEST_OP_TOKEN,
+        }
+        single_pb = [pb for pb in self.playbooks if pb["name"] == "sogo"]
+
+        # Reject private key or missing payload when enforcement is enabled.
+        bad_empty = self._run_tasks(
+            {**base_vars, "awx_enforce_host_key_checking": True, "awx_known_hosts_content": ""},
+            playbooks_override=single_pb,
+        )
+        self.assertNotEqual(bad_empty.returncode, 0)
+
+        bad_priv = self._run_tasks(
+            {
+                **base_vars,
+                "awx_enforce_host_key_checking": True,
+                "awx_known_hosts_content": "-----BEGIN OPENSSH PRIVATE KEY-----",
+            },
+            playbooks_override=single_pb,
+        )
+        self.assertNotEqual(bad_priv.returncode, 0)
+
+        bad_line = self._run_tasks(
+            {
+                **base_vars,
+                "awx_enforce_host_key_checking": True,
+                "awx_known_hosts_content": "not-a-valid-known-hosts-line",
+            },
+            playbooks_override=single_pb,
+        )
+        self.assertNotEqual(bad_line.returncode, 0)
+
+        # Valid payload creates infra-cd-known-hosts and attaches it to job templates.
+        valid_kh = "host.example.invalid ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleTestKeyMaterial00000000000000000\n"
+        ok = self._run_tasks(
+            {
+                **base_vars,
+                "awx_enforce_host_key_checking": True,
+                "awx_known_hosts_content": valid_kh,
+            },
+            playbooks_override=single_pb,
+        )
+        self.assertEqual(ok.returncode, 0, ok.stdout + "\n" + ok.stderr)
+        kh_cred = self.state.find_by_name("credentials", "infra-cd-known-hosts")
+        self.assertIsNotNone(kh_cred)
+        sogo_tpl = self.state.find_by_name("job_templates", "sogo-check")
+        self.assertIn(kh_cred["id"], sogo_tpl["_credentials"])
 
 
 if __name__ == "__main__":

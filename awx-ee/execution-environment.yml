@@ -45,12 +45,31 @@ dependencies:
   python: requirements.txt
   system: bindep.txt
 
+additional_build_files:
+  - src: constraints.txt
+    dest: constraints
+  - src: awx-ssh-wrapper
+    dest: ssh-wrapper
+
 additional_build_steps:
+  prepend_base:
+    # Pin the full transitive Python dependency tree for both base and builder
+    # stages (CODE-179). See awx-ee/README.md for regeneration steps.
+    - COPY _build/constraints/constraints.txt /tmp/constraints.txt
+    - ENV PIP_CONSTRAINT=/tmp/constraints.txt
   # git-core is needed only in the throwaway galaxy build stage to clone
   # type: git collections from GitHub; it is not installed in the final image.
   prepend_galaxy:
     - RUN dnf install -y git-core && dnf clean all
   append_final:
+    - ENV PIP_CONSTRAINT=
+    - RUN rm -f /tmp/constraints.txt
+    - COPY _build/ssh-wrapper/awx-ssh-wrapper /usr/local/bin/awx-ssh-wrapper
+    - RUN chmod 0755 /usr/local/bin/awx-ssh-wrapper
+    - ENV ANSIBLE_SSH_EXECUTABLE=/usr/local/bin/awx-ssh-wrapper
+    # Force file transfers through ANSIBLE_SSH_EXECUTABLE so SFTP/SCP cannot
+    # open separate connections that bypass awx-ssh-wrapper host-key pinning.
+    - ENV ANSIBLE_SSH_TRANSFER_METHOD=piped
     - ENV ANSIBLE_VARS_ENABLED=host_group_vars,community.sops.sops
     # The real setting name is ANSIBLE_INVENTORY_UNPARSED_FAILED (ini key
     # unparsed_is_failed); ..._IS_FAILED is silently ignored.

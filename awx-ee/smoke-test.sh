@@ -53,4 +53,25 @@ done
 # an unparseable inventory source must be a hard failure, not a warning
 printf "plugin: netbox.netbox.nb_inventory\napi_endpoint: http://127.0.0.1:1\n" > "$D/dead.yml"
 if ansible-inventory -i "$D/dead.yml" --list >/dev/null 2>&1; then echo "dead inventory source did not fail" >&2; exit 1; fi
+
+# Verify optional SSH host-key pinning wrapper (CODE-179).
+test "$ANSIBLE_SSH_EXECUTABLE" = "/usr/local/bin/awx-ssh-wrapper"
+test "$ANSIBLE_SSH_TRANSFER_METHOD" = "piped"
+test -x /usr/local/bin/awx-ssh-wrapper
+# Fail closed when enforcement is enabled without a readable, non-empty file.
+if AWX_ENFORCE_HOST_KEY_CHECKING=true /usr/local/bin/awx-ssh-wrapper -G example.invalid >/dev/null 2>&1; then
+  echo "awx-ssh-wrapper did not fail closed when AWX_KNOWN_HOSTS_FILE was unset" >&2; exit 1
+fi
+: > "$D/empty_kh"
+if AWX_ENFORCE_HOST_KEY_CHECKING=true AWX_KNOWN_HOSTS_FILE="$D/empty_kh" /usr/local/bin/awx-ssh-wrapper -G example.invalid >/dev/null 2>&1; then
+  echo "awx-ssh-wrapper did not fail closed when AWX_KNOWN_HOSTS_FILE was empty" >&2; exit 1
+fi
+# Override incoming StrictHostKeyChecking=no and UserKnownHostsFile=/dev/null.
+printf "example.invalid ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleNotARealKey00000000000000000000000\n" > "$D/kh"
+ssh_cfg=$(AWX_ENFORCE_HOST_KEY_CHECKING=true AWX_KNOWN_HOSTS_FILE="$D/kh" \
+  /usr/local/bin/awx-ssh-wrapper -o StrictHostKeyChecking=no -oUserKnownHostsFile=/dev/null -G example.invalid)
+# OpenSSH 8.7+ prints "true" for StrictHostKeyChecking=yes in `ssh -G`.
+printf '%s\n' "$ssh_cfg" | grep -qxE "stricthostkeychecking (yes|true)" || { echo "stricthostkeychecking not enforced" >&2; exit 1; }
+printf '%s\n' "$ssh_cfg" | grep -qxF "userknownhostsfile $D/kh" || { echo "userknownhostsfile not pinned" >&2; exit 1; }
+printf '%s\n' "$ssh_cfg" | grep -qxF "globalknownhostsfile /dev/null" || { echo "globalknownhostsfile not cleared" >&2; exit 1; }
 echo "smoke test OK"
