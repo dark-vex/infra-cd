@@ -16,5 +16,5 @@ module "test_vpn" {
   boot_volume_size_in_gbs = 47
   subnet_id               = "ocid1.subnet.oc1.eu-zurich-1.aaaaaaaahr2pbvptcqofsx6gq3qyq5mdmtmn74lt67ymkis73xxhuopg7kqa"
   assign_public_ip        = true
-  ssh_authorized_keys     = data.onepassword_item.oci_credentials.note_value
+  ssh_authorized_keys     = data.onepassword_item.ssh_public_key.note_value
 }
