@@ -303,3 +303,592 @@
         - name: Assert the failure is the OS guard specifically
           ansible.builtin.assert:
             that: "'Debian/Ubuntu hosts only' in ansible_failed_result.msg"
+
+- name: Verify SSH hardening drop-in and effective sshd settings
+  hosts: all
+  become: true
+  gather_facts: false
+
+  vars_files:
+    - ../../group_vars/seaweedfs.yml
+
+  tasks:
+    - name: Stat the SSH hardening drop-in
+      ansible.builtin.stat:
+        path: /etc/ssh/sshd_config.d/00-seaweedfs-hardening.conf
+      register: sshd_dropin_stat
+
+    - name: Read the SSH hardening drop-in
+      ansible.builtin.slurp:
+        src: /etc/ssh/sshd_config.d/00-seaweedfs-hardening.conf
+      register: sshd_dropin_raw
+
+    - name: Assert SSH hardening drop-in ownership, mode, and directives
+      ansible.builtin.assert:
+        that:
+          - sshd_dropin_stat.stat.exists
+          - sshd_dropin_stat.stat.isreg
+          - sshd_dropin_stat.stat.pw_name == "root"
+          - sshd_dropin_stat.stat.gr_name == "root"
+          - sshd_dropin_stat.stat.mode == "0644"
+          - "'PermitRootLogin no' in sshd_dropin_lines"
+          - "'PasswordAuthentication no' in sshd_dropin_lines"
+          - "'KbdInteractiveAuthentication no' in sshd_dropin_lines"
+      vars:
+        sshd_dropin_lines: "{{ (sshd_dropin_raw.content | b64decode).splitlines() }}"
+
+    - name: Validate merged SSH configuration with sshd -t
+      ansible.builtin.command:
+        argv:
+          - /usr/sbin/sshd
+          - -t
+      changed_when: false
+
+    - name: Read effective root SSH configuration with sshd -T -C
+      ansible.builtin.command:
+        argv:
+          - /usr/sbin/sshd
+          - -T
+          - -C
+          - user=root
+      changed_when: false
+      register: sshd_effective_root
+
+    - name: Assert effective root SSH settings disable root and password login
+      ansible.builtin.assert:
+        that:
+          - "'permitrootlogin no' in sshd_root_lines"
+          - "'passwordauthentication no' in sshd_root_lines"
+          - "'kbdinteractiveauthentication no' in sshd_root_lines"
+      vars:
+        sshd_root_lines: "{{ sshd_effective_root.stdout_lines | map('lower') | list }}"
+
+    - name: Read effective ansible-user SSH configuration with sshd -T -C
+      ansible.builtin.command:
+        argv:
+          - /usr/sbin/sshd
+          - -T
+          - -C
+          - "user={{ seaweedfs_ansible_user }}"
+      changed_when: false
+      register: sshd_effective_user
+
+    - name: Assert effective non-root SSH settings allow pubkey and disable password login
+      ansible.builtin.assert:
+        that:
+          - "'pubkeyauthentication yes' in sshd_user_lines"
+          - "'passwordauthentication no' in sshd_user_lines"
+          - "'kbdinteractiveauthentication no' in sshd_user_lines"
+      vars:
+        sshd_user_lines: "{{ sshd_effective_user.stdout_lines | map('lower') | list }}"
+
+    - name: Check ssh service is running
+      ansible.builtin.systemd:
+        name: ssh
+      register: ssh_service_status
+
+    - name: Assert ssh service remained active after hardening reload
+      ansible.builtin.assert:
+        that:
+          - ssh_service_status.status.ActiveState == "active"
+
+    - name: Verify live localhost SSH daemon enforces root refusal, password refusal, and ansible key login
+      block:
+        - name: Stat existing root authorized_keys before live SSH test
+          ansible.builtin.stat:
+            path: /root/.ssh/authorized_keys
+          register: root_auth_keys_stat
+
+        - name: Read existing root authorized_keys if present
+          ansible.builtin.slurp:
+            src: /root/.ssh/authorized_keys
+          register: root_auth_keys_orig
+          no_log: true
+          when: root_auth_keys_stat.stat.exists
+
+        - name: Read existing ansible authorized_keys before live SSH test
+          ansible.builtin.slurp:
+            src: "/home/{{ seaweedfs_ansible_user }}/.ssh/authorized_keys"
+          register: ansible_auth_keys_orig
+          no_log: true
+
+        - name: Remove any stale temporary live-SSH keypair
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop:
+            - /tmp/molecule-live-ssh
+            - /tmp/molecule-live-ssh.pub
+
+        - name: Generate temporary ed25519 keypair for live localhost SSH test
+          ansible.builtin.command:
+            argv:
+              - /usr/bin/ssh-keygen
+              - -q
+              - -t
+              - ed25519
+              - -N
+              - ""
+              - -C
+              - molecule-live-ssh-test
+              - -f
+              - /tmp/molecule-live-ssh
+          changed_when: false
+
+        - name: Read temporary public key for live localhost SSH test
+          ansible.builtin.slurp:
+            src: /tmp/molecule-live-ssh.pub
+          register: live_ssh_pubkey
+          no_log: true
+
+        - name: Ensure /root/.ssh exists for live SSH refusal test
+          ansible.builtin.file:
+            path: /root/.ssh
+            state: directory
+            owner: root
+            group: root
+            mode: "0700"
+
+        - name: Authorize temporary key for root (must still be refused by sshd)
+          ansible.builtin.copy:
+            dest: /root/.ssh/authorized_keys
+            content: "{{ live_ssh_pubkey.content | b64decode }}"
+            owner: root
+            group: root
+            mode: "0600"
+          no_log: true
+
+        - name: Authorize temporary key for ansible user temporarily
+          ansible.builtin.copy:
+            dest: "/home/{{ seaweedfs_ansible_user }}/.ssh/authorized_keys"
+            content: "{{ (ansible_auth_keys_orig.content | b64decode) ~ '\n' ~ (live_ssh_pubkey.content | b64decode) }}"
+            owner: "{{ seaweedfs_ansible_user }}"
+            group: "{{ seaweedfs_ansible_user }}"
+            mode: "0600"
+          no_log: true
+
+        - name: Attempt root SSH key login on localhost (must be refused)
+          ansible.builtin.command:
+            argv:
+              - /usr/bin/ssh
+              - -o
+              - BatchMode=yes
+              - -o
+              - IdentitiesOnly=yes
+              - -o
+              - StrictHostKeyChecking=no
+              - -o
+              - UserKnownHostsFile=/dev/null
+              - -i
+              - /tmp/molecule-live-ssh
+              - root@127.0.0.1
+              - "true"
+          changed_when: false
+          failed_when: false
+          register: live_root_ssh
+
+        - name: Attempt password-only SSH login as ansible on localhost (must be refused)
+          ansible.builtin.command:
+            argv:
+              - /usr/bin/ssh
+              - -o
+              - BatchMode=yes
+              - -o
+              - PubkeyAuthentication=no
+              - -o
+              - PreferredAuthentications=password,keyboard-interactive
+              - -o
+              - StrictHostKeyChecking=no
+              - -o
+              - UserKnownHostsFile=/dev/null
+              - "{{ seaweedfs_ansible_user }}@127.0.0.1"
+              - "true"
+          changed_when: false
+          failed_when: false
+          register: live_password_ssh
+
+        - name: Attempt ansible SSH key login on localhost (must succeed)
+          ansible.builtin.command:
+            argv:
+              - /usr/bin/ssh
+              - -o
+              - BatchMode=yes
+              - -o
+              - IdentitiesOnly=yes
+              - -o
+              - StrictHostKeyChecking=no
+              - -o
+              - UserKnownHostsFile=/dev/null
+              - -i
+              - /tmp/molecule-live-ssh
+              - "{{ seaweedfs_ansible_user }}@127.0.0.1"
+              - "true"
+          changed_when: false
+          register: live_ansible_ssh
+
+        - name: Assert live sshd enforced all hardening directives
+          ansible.builtin.assert:
+            that:
+              - live_root_ssh.rc != 0
+              - live_password_ssh.rc != 0
+              - live_ansible_ssh.rc == 0
+      always:
+        - name: Restore original root authorized_keys
+          ansible.builtin.copy:
+            dest: /root/.ssh/authorized_keys
+            content: "{{ root_auth_keys_orig.content | b64decode }}"
+            owner: root
+            group: root
+            mode: "0600"
+          no_log: true
+          when:
+            - root_auth_keys_stat is defined
+            - root_auth_keys_stat.stat.exists
+            - root_auth_keys_orig.content is defined
+
+        - name: Remove temporary root authorized_keys when none existed before
+          ansible.builtin.file:
+            path: /root/.ssh/authorized_keys
+            state: absent
+          when:
+            - root_auth_keys_stat is defined
+            - not root_auth_keys_stat.stat.exists
+
+        - name: Restore original ansible authorized_keys
+          ansible.builtin.copy:
+            dest: "/home/{{ seaweedfs_ansible_user }}/.ssh/authorized_keys"
+            content: "{{ ansible_auth_keys_orig.content | b64decode }}"
+            owner: "{{ seaweedfs_ansible_user }}"
+            group: "{{ seaweedfs_ansible_user }}"
+            mode: "0600"
+          no_log: true
+          when:
+            - ansible_auth_keys_orig is defined
+            - ansible_auth_keys_orig.content is defined
+
+        - name: Remove temporary live-SSH keypair
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop:
+            - /tmp/molecule-live-ssh
+            - /tmp/molecule-live-ssh.pub
+
+    - name: Run ssh-hardening tasks with task-level check_mode enabled
+      ansible.builtin.include_tasks:
+        file: ../../tasks/ssh-hardening.yml
+        apply:
+          check_mode: true
+
+- name: Verify SSH hardening anti-lockout guards and validation rollback
+  hosts: all
+  become: true
+  gather_facts: false
+
+  vars_files:
+    - ../../group_vars/seaweedfs.yml
+
+  tasks:
+    - name: Reject SSH hardening when ansible_user is root
+      block:
+        - name: Include ssh-hardening tasks with ansible_user=root (expected to fail)
+          ansible.builtin.include_tasks: ../../tasks/ssh-hardening.yml
+          vars:
+            ansible_user: root
+
+        - name: Fail if root ansible_user was accepted
+          ansible.builtin.fail:
+            msg: "ssh-hardening.yml accepted ansible_user=root"
+      rescue:
+        - name: Assert the failure is the root connection user guard
+          ansible.builtin.assert:
+            that: "'Refusing to disable root SSH' in ansible_failed_result.msg"
+
+    - name: Reject SSH hardening when seaweedfs_ansible_user is root
+      block:
+        - name: Include ssh-hardening tasks with seaweedfs_ansible_user=root (expected to fail)
+          ansible.builtin.include_tasks: ../../tasks/ssh-hardening.yml
+          vars:
+            seaweedfs_ansible_user: root
+
+        - name: Fail if root seaweedfs_ansible_user was accepted
+          ansible.builtin.fail:
+            msg: "ssh-hardening.yml accepted seaweedfs_ansible_user=root"
+      rescue:
+        - name: Assert the failure is the root connection user guard
+          ansible.builtin.assert:
+            that: "'Refusing to disable root SSH' in ansible_failed_result.msg"
+
+    - name: Reject SSH hardening for an unexpected SSH connection account
+      block:
+        - name: Include ssh-hardening tasks with unexpected ssh ansible_user (expected to fail)
+          ansible.builtin.include_tasks: ../../tasks/ssh-hardening.yml
+          vars:
+            ansible_connection: ssh
+            ansible_user: unexpected-user
+
+        - name: Fail if unexpected ssh ansible_user was accepted
+          ansible.builtin.fail:
+            msg: "ssh-hardening.yml accepted an unexpected SSH connection user"
+      rescue:
+        - name: Assert the failure is the connection user guard
+          ansible.builtin.assert:
+            that: "'allowed non-root automation accounts' in ansible_failed_result.msg"
+
+    - name: Reject SSH hardening when the non-root user does not exist
+      block:
+        - name: Include ssh-hardening tasks with missing user (expected to fail)
+          ansible.builtin.include_tasks: ../../tasks/ssh-hardening.yml
+          vars:
+            seaweedfs_ansible_user: no-such-ansible-user
+
+        - name: Fail if missing user was accepted
+          ansible.builtin.fail:
+            msg: "ssh-hardening.yml accepted a missing non-root user"
+      rescue:
+        - name: Assert the failure is the missing-user guard
+          ansible.builtin.assert:
+            that: "'does not exist' in ansible_failed_result.msg"
+
+    - name: Reject SSH hardening for empty, comment-only, malformed, unsafe-mode keys, or missing sudo
+      block:
+        - name: Create temporary non-root test user without sudo
+          ansible.builtin.user:
+            name: ssh-guard-test
+            shell: /bin/bash
+            create_home: true
+            password_lock: true
+
+        - name: Create .ssh directory for temporary test user
+          ansible.builtin.file:
+            path: /home/ssh-guard-test/.ssh
+            state: directory
+            owner: ssh-guard-test
+            group: ssh-guard-test
+            mode: "0700"
+
+        - name: Create empty authorized_keys file
+          ansible.builtin.copy:
+            dest: /home/ssh-guard-test/.ssh/authorized_keys
+            content: ""
+            owner: ssh-guard-test
+            group: ssh-guard-test
+            mode: "0600"
+
+        - name: Verify empty authorized_keys is rejected
+          block:
+            - name: Include ssh-hardening tasks with empty authorized_keys (expected to fail)
+              ansible.builtin.include_tasks: ../../tasks/ssh-hardening.yml
+              vars:
+                seaweedfs_ansible_user: ssh-guard-test
+
+            - name: Fail if empty authorized_keys was accepted
+              ansible.builtin.fail:
+                msg: "ssh-hardening.yml accepted an empty authorized_keys file"
+          rescue:
+            - name: Assert the failure is the StrictModes empty-file guard
+              ansible.builtin.assert:
+                that: "'StrictModes check failed' in ansible_failed_result.msg"
+
+        - name: Write comment-only authorized_keys file
+          ansible.builtin.copy:
+            dest: /home/ssh-guard-test/.ssh/authorized_keys
+            content: "# only a comment {{ seaweedfs_ansible_authorized_keys[0] }}\n"
+            owner: ssh-guard-test
+            group: ssh-guard-test
+            mode: "0600"
+
+        - name: Verify comment-only authorized_keys is rejected
+          block:
+            - name: Include ssh-hardening tasks with comment-only authorized_keys (expected to fail)
+              ansible.builtin.include_tasks: ../../tasks/ssh-hardening.yml
+              vars:
+                seaweedfs_ansible_user: ssh-guard-test
+
+            - name: Fail if comment-only authorized_keys was accepted
+              ansible.builtin.fail:
+                msg: "ssh-hardening.yml accepted a comment-only authorized_keys file"
+          rescue:
+            - name: Assert the failure is the ssh-keygen validation guard
+              ansible.builtin.assert:
+                that: "'ssh-keygen -lf' in ansible_failed_result.msg"
+
+        - name: Write malformed authorized_keys file with ssh-ed25519 prefix
+          ansible.builtin.copy:
+            dest: /home/ssh-guard-test/.ssh/authorized_keys
+            content: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMoleculeStubKeyOneNotARealKeyXXXXXXXXXXXX malformed\n"
+            owner: ssh-guard-test
+            group: ssh-guard-test
+            mode: "0600"
+
+        - name: Verify malformed authorized_keys is rejected by ssh-keygen
+          block:
+            - name: Include ssh-hardening tasks with malformed authorized_keys (expected to fail)
+              ansible.builtin.include_tasks: ../../tasks/ssh-hardening.yml
+              vars:
+                seaweedfs_ansible_user: ssh-guard-test
+
+            - name: Fail if malformed authorized_keys was accepted
+              ansible.builtin.fail:
+                msg: "ssh-hardening.yml accepted a malformed authorized_keys file"
+          rescue:
+            - name: Assert the failure is the ssh-keygen validation guard
+              ansible.builtin.assert:
+                that: "'ssh-keygen -lf' in ansible_failed_result.msg"
+
+        - name: Write a valid public key with unsafe world-writable mode
+          ansible.builtin.copy:
+            dest: /home/ssh-guard-test/.ssh/authorized_keys
+            content: "{{ seaweedfs_ansible_authorized_keys[0] }}\n"
+            owner: ssh-guard-test
+            group: ssh-guard-test
+            mode: "0666"
+
+        - name: Verify world-writable authorized_keys is rejected
+          block:
+            - name: Include ssh-hardening tasks with unsafe authorized_keys mode (expected to fail)
+              ansible.builtin.include_tasks: ../../tasks/ssh-hardening.yml
+              vars:
+                seaweedfs_ansible_user: ssh-guard-test
+
+            - name: Fail if world-writable authorized_keys was accepted
+              ansible.builtin.fail:
+                msg: "ssh-hardening.yml accepted world-writable authorized_keys"
+          rescue:
+            - name: Assert the failure is the StrictModes permissions guard
+              ansible.builtin.assert:
+                that: "'StrictModes check failed' in ansible_failed_result.msg"
+
+        - name: Fix authorized_keys mode while keeping no sudoers entry
+          ansible.builtin.file:
+            path: /home/ssh-guard-test/.ssh/authorized_keys
+            mode: "0600"
+
+        - name: Verify user without passwordless sudo is rejected
+          block:
+            - name: Include ssh-hardening tasks for user without sudo (expected to fail)
+              ansible.builtin.include_tasks: ../../tasks/ssh-hardening.yml
+              vars:
+                seaweedfs_ansible_user: ssh-guard-test
+
+            - name: Fail if user without passwordless sudo was accepted
+              ansible.builtin.fail:
+                msg: "ssh-hardening.yml accepted a user without passwordless sudo"
+          rescue:
+            - name: Assert the failure is the passwordless sudo guard
+              ansible.builtin.assert:
+                that: "'sudo -k -n true' in ansible_failed_result.msg"
+      always:
+        - name: Terminate lingering PAM session processes for temporary test user
+          ansible.builtin.command:
+            argv:
+              - pkill
+              - -KILL
+              - -u
+              - ssh-guard-test
+          changed_when: false
+          failed_when: false
+
+        - name: Remove temporary test user
+          ansible.builtin.user:
+            name: ssh-guard-test
+            state: absent
+            remove: true
+            force: true
+
+    - name: Verify effective sshd -T -C override restores distinct previous drop-in
+      block:
+        - name: Seed distinct previous hardening drop-in before override test
+          ansible.builtin.copy:
+            dest: /etc/ssh/sshd_config.d/00-seaweedfs-hardening.conf
+            content: "# PREVIOUS SENTINEL\nPermitRootLogin prohibit-password\n"
+            owner: root
+            group: root
+            mode: "0644"
+
+        - name: Add an earlier drop-in overriding PermitRootLogin under first-match-wins
+          ansible.builtin.copy:
+            dest: /etc/ssh/sshd_config.d/00-a-override-test.conf
+            content: "PermitRootLogin yes\n"
+            owner: root
+            group: root
+            mode: "0644"
+
+        - name: Verify ssh-hardening fails when effective sshd -T -C allows root login
+          block:
+            - name: Include ssh-hardening tasks with overriding drop-in (expected to fail)
+              ansible.builtin.include_tasks: ../../tasks/ssh-hardening.yml
+
+            - name: Fail if overriding drop-in was not caught
+              ansible.builtin.fail:
+                msg: "ssh-hardening.yml did not catch an earlier PermitRootLogin yes override"
+          rescue:
+            - name: Assert the failure mentions sshd -T -C, rollback, and post-rollback sshd -t
+              ansible.builtin.assert:
+                that:
+                  - "'Effective sshd -T -C user=root' in ansible_failed_result.msg"
+                  - "'rolled back' in ansible_failed_result.msg"
+                  - "'post-rollback sshd -t rc=0' in ansible_failed_result.msg"
+
+        - name: Read hardening drop-in after override rollback
+          ansible.builtin.slurp:
+            src: /etc/ssh/sshd_config.d/00-seaweedfs-hardening.conf
+          register: dropin_after_override
+
+        - name: Assert distinct previous hardening drop-in was restored verbatim
+          ansible.builtin.assert:
+            that:
+              - (dropin_after_override.content | b64decode) == "# PREVIOUS SENTINEL\nPermitRootLogin prohibit-password\n"
+      always:
+        - name: Remove temporary override drop-in
+          ansible.builtin.file:
+            path: /etc/ssh/sshd_config.d/00-a-override-test.conf
+            state: absent
+
+        - name: Restore production SSH hardening drop-in after override rollback test
+          ansible.builtin.include_tasks: ../../tasks/ssh-hardening.yml
+
+    - name: Verify sshd -t failure removes a newly written drop-in
+      block:
+        - name: Remove hardening drop-in to simulate a first-time install
+          ansible.builtin.file:
+            path: /etc/ssh/sshd_config.d/00-seaweedfs-hardening.conf
+            state: absent
+
+        - name: Add a broken drop-in so merged sshd -t fails
+          ansible.builtin.copy:
+            dest: /etc/ssh/sshd_config.d/00-a-broken-test.conf
+            content: "TotallyInvalidSshDirective yes\n"
+            owner: root
+            group: root
+            mode: "0644"
+
+        - name: Verify ssh-hardening fails and removes the new drop-in
+          block:
+            - name: Include ssh-hardening tasks with broken sshd config (expected to fail)
+              ansible.builtin.include_tasks: ../../tasks/ssh-hardening.yml
+
+            - name: Fail if broken sshd config was not caught
+              ansible.builtin.fail:
+                msg: "ssh-hardening.yml did not catch invalid sshd config via sshd -t"
+          rescue:
+            - name: Assert the failure reports rollback
+              ansible.builtin.assert:
+                that: "'rolled back' in ansible_failed_result.msg"
+
+        - name: Stat hardening drop-in after rollback
+          ansible.builtin.stat:
+            path: /etc/ssh/sshd_config.d/00-seaweedfs-hardening.conf
+          register: dropin_after_broken
+
+        - name: Assert newly written drop-in was removed on rollback
+          ansible.builtin.assert:
+            that: not dropin_after_broken.stat.exists
+      always:
+        - name: Remove temporary broken drop-in
+          ansible.builtin.file:
+            path: /etc/ssh/sshd_config.d/00-a-broken-test.conf
+            state: absent
+
+        - name: Restore SSH hardening drop-in after rollback test
+          ansible.builtin.include_tasks: ../../tasks/ssh-hardening.yml

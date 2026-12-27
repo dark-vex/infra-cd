@@ -207,3 +207,6 @@
   loop:
     - seaweedfs-volume
     - seaweedfs-filer
+
+- name: Harden SSH configuration after SeaweedFS deployment
+  ansible.builtin.import_tasks: ssh-hardening.yml

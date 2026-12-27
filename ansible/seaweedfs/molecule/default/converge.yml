@@ -13,11 +13,13 @@
     - ../../group_vars/seaweedfs.yml
 
   tasks:
-    - name: Run SeaweedFS tasks
-      ansible.builtin.import_tasks: ../../tasks/main.yml
-
+    # Bootstrap must precede main.yml because ssh-hardening.yml refuses to run
+    # until the non-root ansible user, authorized_keys, and sudo are in place.
     - name: Run the ansible user bootstrap tasks
       ansible.builtin.import_tasks: ../../tasks/bootstrap-user.yml
+
+    - name: Run SeaweedFS tasks
+      ansible.builtin.import_tasks: ../../tasks/main.yml
 
   handlers:
     - name: Import handlers
