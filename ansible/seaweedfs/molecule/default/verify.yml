@@ -278,6 +278,164 @@
               - "'not in the seaweedfs inventory group' in ansible_failed_result.msg"
               - "'not-in-inventory' in ansible_failed_result.msg"
 
+- name: Verify check mode skips unarchive when archive is missing or zero-byte
+  hosts: all
+  become: true
+  gather_facts: true
+
+  vars_files:
+    - ../../group_vars/seaweedfs.yml
+
+  tasks:
+    # Run real `ansible-playbook --check` via the controller so ansible_check_mode
+    # is genuinely True (play-level `check_mode: true` leaves the magic variable
+    # False in ansible-core).
+    - name: Verify real --check for missing and zero-byte archives
+      block:
+        - name: Assert MOLECULE_INVENTORY_FILE is available
+          ansible.builtin.assert:
+            that: (lookup('env', 'MOLECULE_INVENTORY_FILE') | length) > 0
+            fail_msg: "MOLECULE_INVENTORY_FILE must be set for real --check verification"
+
+        - name: Create temporary wrapper playbook for real --check tests
+          ansible.builtin.tempfile:
+            state: file
+            prefix: seaweedfs-checkmode-
+            suffix: .yml
+          delegate_to: localhost
+          become: false
+          register: seaweedfs_checkmode_wrapper
+
+        - name: Write temporary wrapper playbook for real --check tests
+          ansible.builtin.copy:
+            dest: "{{ seaweedfs_checkmode_wrapper.path }}"
+            mode: "0600"
+            content: |
+              ---
+              - name: Check mode wrapper for seaweedfs
+                hosts: all
+                become: true
+                gather_facts: true
+                vars_files:
+                  - "{{ role_dir }}/group_vars/seaweedfs.yml"
+                tasks:
+                  - name: Run SeaweedFS tasks in real --check mode
+                    ansible.builtin.include_tasks: "{{ role_dir }}/tasks/main.yml"
+                    vars:
+                      seaweedfs_templates_dir: "{{ role_dir }}/templates"
+                      seaweedfs_download_url: "file:///opt/molecule-fixtures/seaweedfs.tar.gz"
+                handlers:
+                  - name: Import handlers
+                    ansible.builtin.import_tasks: "{{ role_dir }}/handlers/main.yml"
+          vars:
+            role_dir: "{{ playbook_dir }}/../.."
+          delegate_to: localhost
+          become: false
+
+        - name: Run real --check with a missing archive and pinned checksum
+          ansible.builtin.command:
+            argv:
+              - ansible-playbook
+              - --check
+              - --limit
+              - "{{ inventory_hostname }}"
+              - -i
+              - "{{ lookup('env', 'MOLECULE_INVENTORY_FILE') }}"
+              - -e
+              - "seaweedfs_version=9.99-checkmode-test"
+              - -e
+              - "seaweedfs_download_checksum=sha256:0000000000000000000000000000000000000000000000000000000000000000"
+              - "{{ seaweedfs_checkmode_wrapper.path }}"
+          delegate_to: localhost
+          become: false
+          register: seaweedfs_check_missing
+          changed_when: false
+
+        - name: Confirm the missing archive was not written to disk in --check mode
+          ansible.builtin.stat:
+            path: /tmp/seaweedfs-9.99-checkmode-test-linux_amd64.tar.gz
+          register: seaweedfs_checkmode_missing_archive
+
+        - name: Assert real --check planned download and skipped missing archive unpack
+          ansible.builtin.assert:
+            that:
+              - seaweedfs_check_missing.rc == 0
+              - "'failed=0' in seaweedfs_check_missing.stdout"
+              - >-
+                ('changed: [' ~ inventory_hostname ~ ']')
+                in seaweedfs_check_missing.stdout
+                .split('TASK [Download SeaweedFS archive]')[1]
+                .split('TASK [Check whether SeaweedFS archive exists on disk]')[0]
+              - >-
+                ('skipping: [' ~ inventory_hostname ~ ']')
+                in seaweedfs_check_missing.stdout
+                .split('TASK [Install SeaweedFS binary]')[1]
+                .split('TASK [Note that check mode skips unpacking a pending SeaweedFS archive]')[0]
+              - >-
+                ('ok: [' ~ inventory_hostname ~ ']')
+                in seaweedfs_check_missing.stdout
+                .split('TASK [Note that check mode skips unpacking a pending SeaweedFS archive]')[1]
+                .split('TASK [Deploy SeaweedFS')[0]
+              - not seaweedfs_checkmode_missing_archive.stat.exists
+            fail_msg: "Missing-archive --check assertions failed:\n{{ seaweedfs_check_missing.stdout }}"
+
+        - name: Seed a zero-byte archive fixture on disk
+          ansible.builtin.file:
+            path: /tmp/seaweedfs-9.99-empty-test-linux_amd64.tar.gz
+            state: touch
+            mode: "0644"
+
+        - name: Run real --check with a zero-byte archive on disk
+          ansible.builtin.command:
+            argv:
+              - ansible-playbook
+              - --check
+              - --limit
+              - "{{ inventory_hostname }}"
+              - -i
+              - "{{ lookup('env', 'MOLECULE_INVENTORY_FILE') }}"
+              - -e
+              - "seaweedfs_version=9.99-empty-test"
+              - -e
+              - "seaweedfs_download_checksum="
+              - "{{ seaweedfs_checkmode_wrapper.path }}"
+          delegate_to: localhost
+          become: false
+          register: seaweedfs_check_empty
+          changed_when: false
+
+        - name: Assert real --check skipped unpacking the zero-byte archive
+          ansible.builtin.assert:
+            that:
+              - seaweedfs_check_empty.rc == 0
+              - "'failed=0' in seaweedfs_check_empty.stdout"
+              - >-
+                ('skipping: [' ~ inventory_hostname ~ ']')
+                in seaweedfs_check_empty.stdout
+                .split('TASK [Install SeaweedFS binary]')[1]
+                .split('TASK [Note that check mode skips unpacking a pending SeaweedFS archive]')[0]
+              - >-
+                ('ok: [' ~ inventory_hostname ~ ']')
+                in seaweedfs_check_empty.stdout
+                .split('TASK [Note that check mode skips unpacking a pending SeaweedFS archive]')[1]
+                .split('TASK [Deploy SeaweedFS')[0]
+            fail_msg: "Zero-byte-archive --check assertions failed:\n{{ seaweedfs_check_empty.stdout }}"
+      always:
+        - name: Remove zero-byte archive fixture
+          ansible.builtin.file:
+            path: /tmp/seaweedfs-9.99-empty-test-linux_amd64.tar.gz
+            state: absent
+
+        - name: Remove temporary wrapper playbook
+          ansible.builtin.file:
+            path: "{{ seaweedfs_checkmode_wrapper.path }}"
+            state: absent
+          delegate_to: localhost
+          become: false
+          when:
+            - seaweedfs_checkmode_wrapper is defined
+            - seaweedfs_checkmode_wrapper.path is defined
+
 - name: Verify the role rejects an unsupported operating system
   hosts: all
   become: true

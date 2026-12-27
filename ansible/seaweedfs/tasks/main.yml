@@ -78,6 +78,25 @@
     dest: "/tmp/seaweedfs-{{ seaweedfs_version }}-{{ seaweedfs_arch }}.tar.gz"
     checksum: "{{ seaweedfs_download_checksum }}"
     mode: "0644"
+  register: seaweedfs_archive_download
+
+- name: Check whether SeaweedFS archive exists on disk
+  ansible.builtin.stat:
+    path: "/tmp/seaweedfs-{{ seaweedfs_version }}-{{ seaweedfs_arch }}.tar.gz"
+  register: seaweedfs_archive_stat
+  check_mode: false
+  when: ansible_check_mode
+
+- name: Record whether SeaweedFS archive unpack must wait for apply
+  ansible.builtin.set_fact:
+    seaweedfs_archive_pending: >-
+      {{
+        (seaweedfs_archive_download.changed | default(false))
+        or not (seaweedfs_archive_stat.stat.exists | default(false))
+        or not (seaweedfs_archive_stat.stat.isreg | default(false))
+        or (seaweedfs_archive_stat.stat.size | default(0) | int) == 0
+      }}
+  when: ansible_check_mode
 
 - name: Install SeaweedFS binary
   ansible.builtin.unarchive:
@@ -89,11 +108,23 @@
     mode: "0755"
     include:
       - weed
+  when: not (ansible_check_mode and (seaweedfs_archive_pending | default(false) | bool))
   notify:
     - Restart seaweedfs-master
     - Restart seaweedfs-volume
     - Restart seaweedfs-filer
     - Restart seaweedfs-admin
+
+- name: Note that check mode skips unpacking a pending SeaweedFS archive
+  ansible.builtin.debug:
+    msg: >-
+      Archive /tmp/seaweedfs-{{ seaweedfs_version }}-{{ seaweedfs_arch }}.tar.gz
+      is missing, empty, or pending update on {{ inventory_hostname }}; check
+      mode skips unpacking the weed binary (apply will download, install, and
+      restart the SeaweedFS services).
+  when:
+    - ansible_check_mode
+    - seaweedfs_archive_pending | default(false) | bool
 
 - name: Deploy SeaweedFS master unit
   ansible.builtin.template:
