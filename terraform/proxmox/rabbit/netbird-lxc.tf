@@ -70,12 +70,11 @@ module "rabbit_netbird_bgy_lxc" {
     local.ssh_public_key,
     local.ssh_public_key_new
   ]
-  # No root password set for new creates (CODE-175): bootstrap.yml (companion Ansible PR)
-  # runs once via SSH key to create the dedicated ansible sudo user and lock root's
-  # password. Because terraform-proxmox-lxc v2.0.0 ignores initialization[0].user_account
-  # after create, this produces zero plan diff on existing CT 808 (its prior password
-  # remains in historical state/on the running container until bootstrap.yml locks it;
-  # data.onepassword_item.lxc_access is still read by other LXC modules in this stack).
+  # No root password set for new creates (CODE-175 / CODE-182): bootstrap.yml (companion
+  # Ansible PR) runs once via SSH key to create the dedicated ansible sudo user and lock
+  # root's password. Because terraform-proxmox-lxc v2.0.0 ignores
+  # initialization[0].user_account after create, this produces zero plan diff on existing
+  # CT 808 (its prior password remains on the running container until locked out-of-band).
   unprivileged = true
 
   started       = true

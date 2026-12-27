@@ -18,5 +18,5 @@ module "ams_vpn" {
   assign_public_ip        = true
   freeform_tags           = {}
   hostname_label          = local.ams_vpn_secrets.instance.hostname_label
-  ssh_authorized_keys     = data.onepassword_item.oci_ams_credentials.note_value
+  ssh_authorized_keys     = data.onepassword_item.ssh_public_key.note_value
 }
