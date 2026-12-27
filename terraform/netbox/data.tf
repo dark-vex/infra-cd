@@ -3,7 +3,7 @@ locals {
   ips               = yamldecode(data.sops_file.ips.raw)
 }
 
-data "onepassword_item" "netbox" {
+ephemeral "onepassword_item" "netbox" {
   vault = local.onepassword_vault
   uuid  = "q7b4mjw54keaujuqyqezw7dv7i"
 }

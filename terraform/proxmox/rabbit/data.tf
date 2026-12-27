@@ -2,7 +2,7 @@ locals {
   onepassword_vault = "66qfxcmgwlhutunx6slav6fyve"
 }
 
-data "onepassword_item" "rabbit_01_psp" {
+ephemeral "onepassword_item" "rabbit_01_psp" {
   vault = local.onepassword_vault
   uuid  = "h7fhsftvpum7r4b3rnqznz4lym"
 }

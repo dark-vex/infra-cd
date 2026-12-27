@@ -1,6 +1,6 @@
 provider "authentik" {
   url   = local.authentik_url
-  token = data.onepassword_item.authentik.password
+  token = ephemeral.onepassword_item.authentik.password
 }
 
 provider "onepassword" {

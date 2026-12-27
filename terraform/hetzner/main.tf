@@ -3,7 +3,7 @@
 #   program = ["./setup.sh"]
 # }
 
-data "onepassword_item" "hcloud_token" {
+ephemeral "onepassword_item" "hcloud_token" {
   vault = "66qfxcmgwlhutunx6slav6fyve"
   uuid  = "fog2zbfwo4r7ag5mgu5jftz7j4"
 }

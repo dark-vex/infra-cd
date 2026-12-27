@@ -10,7 +10,7 @@ provider "sops" {}
 # Uses username/password authentication
 provider "proxmox" {
   alias    = "gozzi_pve"
-  endpoint = data.onepassword_item.gozzi_01_bio.hostname
+  endpoint = ephemeral.onepassword_item.gozzi_01_bio.hostname
   #endpoint = "https://100.69.111.69:8006"
   #username = data.onepassword_item.gozzi_01_bio.username
   #password = data.onepassword_item.gozzi_01_bio.password
@@ -20,7 +20,7 @@ provider "proxmox" {
   ssh {
     agent    = true
     username = "root"
-    password = data.onepassword_item.gozzi_01_bio.password
+    password = ephemeral.onepassword_item.gozzi_01_bio.password
   }
 }
 
@@ -34,7 +34,7 @@ provider "proxmox" {
 # Uses username/password authentication
 provider "proxmox" {
   alias    = "hpelvisor"
-  endpoint = data.onepassword_item.hpelvisor_bio.hostname
+  endpoint = ephemeral.onepassword_item.hpelvisor_bio.hostname
   #endpoint = "https://100.101.188.115:8006"
   #username = data.onepassword_item.hpelvisor_bio.username
   #password = data.onepassword_item.hpelvisor_bio.password
@@ -44,6 +44,6 @@ provider "proxmox" {
   ssh {
     agent    = true
     username = "root"
-    password = data.onepassword_item.hpelvisor_bio.password
+    password = ephemeral.onepassword_item.hpelvisor_bio.password
   }
 }

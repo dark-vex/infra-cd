@@ -36,14 +36,14 @@ terraform {
 # Then replace the vault/uuid placeholders below with the actual UUIDs from
 # your 1Password vault (visible in the item's URL or via `op item get`).
 # ---------------------------------------------------------------------------
-data "onepassword_item" "grafana" {
+ephemeral "onepassword_item" "grafana" {
   vault = "66qfxcmgwlhutunx6slav6fyve"
   uuid  = "fnpmabehc3obdrdwbdosw63z6m"
 }
 
 provider "grafana" {
-  url  = data.onepassword_item.grafana.url
-  auth = data.onepassword_item.grafana.password
+  url  = ephemeral.onepassword_item.grafana.url
+  auth = ephemeral.onepassword_item.grafana.password
 }
 
 provider "onepassword" {
