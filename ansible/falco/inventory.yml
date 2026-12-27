@@ -1,0 +1,9 @@
+---
+# Static inventory for AWX (falco-check / falco-apply, admin-only).
+# No real hostnames, FQDNs, or IPs. Create SOPS-encrypted host_vars/<alias>.sops.yaml
+# with ansible_host, falco_expected_hostname, optional ansible_port, falco_upgrade.
+all:
+  children:
+    falco:
+      hosts:
+        falco-node-01: {}

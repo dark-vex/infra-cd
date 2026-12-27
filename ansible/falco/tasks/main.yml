@@ -1,0 +1,193 @@
+---
+- name: Update apt cache
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+  check_mode: false
+
+- name: Install Falco APT prerequisites
+  ansible.builtin.apt:
+    name: [ca-certificates, python3-debian]
+    state: present
+  register: falco_apt_prereqs
+
+- name: Fetch Falco APT signing key
+  ansible.builtin.get_url:
+    url: "{{ falco_apt_key_url }}"
+    dest: "{{ falco_apt_key_path }}"
+    owner: root
+    group: root
+    mode: "0644"
+    checksum: "{{ falco_apt_key_checksum | default(omit, true) }}"
+  register: falco_apt_key
+
+- name: Remove legacy one-line Falco APT source
+  ansible.builtin.file:
+    path: /etc/apt/sources.list.d/falcosecurity.list
+    state: absent
+
+- name: Configure Falco deb822 APT repository
+  ansible.builtin.deb822_repository:
+    name: falcosecurity
+    types: deb
+    uris: "{{ falco_apt_repo_uri }}"
+    suites: "{{ falco_apt_repo_suite }}"
+    components: "{{ falco_apt_repo_component }}"
+    signed_by: "{{ falco_apt_key_path }}"
+    state: present
+  register: falco_apt_repo
+  when: not (ansible_check_mode and (falco_apt_prereqs is changed))
+
+- name: Query installed Falco package status via dpkg-query
+  ansible.builtin.command:
+    argv: [dpkg-query, -W, "-f=${db:Status-Abbrev}|${Version}", falco]
+  environment: { LC_ALL: C }
+  register: falco_dpkg_before
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Compute install status and check-mode preview flag
+  ansible.builtin.set_fact:
+    falco_is_installed: "{{ falco_dpkg_before.rc == 0 and (falco_dpkg_before.stdout | trim).startswith('ii |') }}"
+    falco_preview_only: >-
+      {{ ansible_check_mode and (
+           (falco_apt_prereqs is changed) or (falco_apt_key is changed)
+           or (falco_apt_repo is changed) or (falco_apt_repo is skipped)) }}
+
+- name: Report deferred check-mode preview when package is absent or repo pending
+  ansible.builtin.debug:
+    msg: "{{ inventory_hostname }}: package preview is deferred while repo/prereqs are pending; config/service preview requires an installed package."
+  when: falco_preview_only or (ansible_check_mode and not falco_is_installed)
+
+# FALCO_DRIVER_CHOICE=none stops/disables all falco-* units without autostarting
+# the insecure default 0.0.0.0:8765 webserver (falco 0.45.2 postinst calls
+# systemctl directly and ignores /usr/sbin/policy-rc.d).
+- name: Install Falco package without postinst autostart
+  ansible.builtin.apt:
+    name: falco
+    state: "{{ 'latest' if (falco_upgrade | bool) else 'present' }}"
+    update_cache: true
+  environment:
+    FALCO_FRONTEND: noninteractive
+    FALCO_DRIVER_CHOICE: none
+    FALCOCTL_ENABLED: "{{ 'yes' if (falco_falcoctl_enabled | bool) else 'no' }}"
+  when: not falco_preview_only
+  notify: Restart Falco
+
+- name: Query installed Falco version after package step
+  ansible.builtin.command:
+    argv: [dpkg-query, -W, "-f=${Version}", falco]
+  environment: { LC_ALL: C }
+  register: falco_dpkg_after
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Assert installed Falco meets minimum version
+  ansible.builtin.assert:
+    that:
+      - falco_dpkg_after.rc == 0
+      - (falco_dpkg_after.stdout | trim) is version(falco_min_version, '>=')
+    fail_msg: "Installed Falco '{{ falco_dpkg_after.stdout | default('') | trim }}' < {{ falco_min_version }}."
+    quiet: true
+  when: not ansible_check_mode
+
+- name: Mask and stop falcoctl follower unit by default
+  ansible.builtin.systemd_service:
+    name: "{{ falco_falcoctl_service_name }}"
+    state: stopped
+    masked: true
+    daemon_reload: true
+  when:
+    - not (falco_falcoctl_enabled | bool)
+    - not ansible_check_mode or falco_is_installed
+
+- name: Unmask falcoctl follower unit when explicitly enabled
+  ansible.builtin.systemd_service:
+    name: "{{ falco_falcoctl_service_name }}"
+    masked: false
+    daemon_reload: true
+  when:
+    - falco_falcoctl_enabled | bool
+    - not ansible_check_mode or falco_is_installed
+
+- name: Deploy custom Falco rules
+  ansible.builtin.copy:
+    src: "{{ falco_files_dir }}/falco_rules.local.yaml"
+    dest: "{{ falco_local_rules_path }}"
+    owner: root
+    group: root
+    mode: "0644"
+    backup: true
+  register: falco_rules_deploy
+  when: not ansible_check_mode or falco_is_installed
+  notify: Restart Falco
+
+- name: Deploy Falco configuration
+  ansible.builtin.template:
+    src: "{{ falco_templates_dir }}/falco.yaml.j2"
+    dest: "{{ falco_config_path }}"
+    owner: root
+    group: root
+    mode: "0644"
+    backup: true
+    validate: "{{ falco_validate_cmd }}"
+  when: not ansible_check_mode or falco_is_installed
+  notify: Restart Falco
+
+- name: Validate Falco configuration after rules change
+  ansible.builtin.command: "{{ falco_validate_cmd | replace('%s', falco_config_path) }}"
+  changed_when: false
+  when:
+    - not ansible_check_mode
+    - falco_rules_deploy is changed
+
+- name: Enable Falco service
+  ansible.builtin.systemd_service:
+    name: "{{ falco_service_name }}"
+    enabled: true
+    daemon_reload: true
+  when:
+    - falco_manage_service | bool
+    - not ansible_check_mode or falco_is_installed
+
+- name: Start Falco service
+  ansible.builtin.systemd_service:
+    name: "{{ falco_service_name }}"
+    state: started
+  register: falco_service_start
+  when:
+    - falco_manage_service | bool
+    - not ansible_check_mode or falco_is_installed
+
+- name: Flush pending Falco restart handler
+  ansible.builtin.meta: flush_handlers
+
+- name: Wait briefly for Falco to settle after start or restart
+  ansible.builtin.pause:
+    seconds: "{{ falco_health_settle_seconds | int }}"
+  when:
+    - not ansible_check_mode
+    - falco_manage_service | bool
+    - (falco_service_start is changed) or (falco_service_restart is defined and falco_service_restart is changed)
+
+- name: Assert Falco service is active
+  ansible.builtin.command:
+    argv: [systemctl, is-active, "{{ falco_service_name }}"]
+  register: falco_active_check
+  changed_when: false
+  retries: "{{ falco_health_retries | int }}"
+  delay: "{{ falco_health_delay | int }}"
+  until: falco_active_check.rc == 0 and (falco_active_check.stdout | trim) == 'active'
+  when:
+    - not ansible_check_mode
+    - falco_manage_service | bool
+
+- name: Start falcoctl follower unit when explicitly enabled
+  ansible.builtin.systemd_service:
+    name: "{{ falco_falcoctl_service_name }}"
+    state: started
+  when:
+    - falco_falcoctl_enabled | bool
+    - falco_manage_service | bool
+    - not ansible_check_mode or falco_is_installed

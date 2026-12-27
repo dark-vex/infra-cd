@@ -181,7 +181,7 @@
 
 # --- access ------------------------------------------------------------------
 # Admin-only templates (k3s-embedded-registry-*, teleport-server-*,
-# pve-host-netmon-*, pve-monitoring-*, iredapd-*) actively
+# pve-host-netmon-*, pve-monitoring-*, iredapd-*, falco-*) actively
 # revoke Execute grants from operator teams listed in awx_ops_revoked_teams
 # and verify via the AWX REST API that zero team or direct user Execute grants
 # remain. RBAC grants for other teams/users are otherwise additive.
