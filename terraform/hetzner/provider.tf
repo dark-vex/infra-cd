@@ -29,7 +29,7 @@ terraform {
 }
 
 provider "hcloud" {
-  token = data.onepassword_item.hcloud_token.password
+  token = ephemeral.onepassword_item.hcloud_token.password
 }
 
 provider "onepassword" {

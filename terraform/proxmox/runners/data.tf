@@ -2,12 +2,12 @@ locals {
   onepassword_vault = "66qfxcmgwlhutunx6slav6fyve"
 }
 
-data "onepassword_item" "rabbit_01_psp" {
+ephemeral "onepassword_item" "rabbit_01_psp" {
   vault = local.onepassword_vault
   uuid  = "h7fhsftvpum7r4b3rnqznz4lym"
 }
 
-data "onepassword_item" "hpelvisor_bio" {
+ephemeral "onepassword_item" "hpelvisor_bio" {
   vault = local.onepassword_vault
   uuid  = "cmkyqls725jew6l4ianyp5se6u"
 }

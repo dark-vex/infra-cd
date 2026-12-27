@@ -6,7 +6,7 @@
 # other Terraform-consumed 1Password item lives in):
 #   - url      = Authentik base URL (trimsuffix below guards a trailing slash)
 #   - password = API token of the dedicated service account
-data "onepassword_item" "authentik" {
+ephemeral "onepassword_item" "authentik" {
   vault = "66qfxcmgwlhutunx6slav6fyve"
   title = "Authentik Terraform"
 }
@@ -18,6 +18,6 @@ data "sops_file" "authentik" {
 }
 
 locals {
-  authentik_url  = trimsuffix(data.onepassword_item.authentik.url, "/")
+  authentik_url  = trimsuffix(ephemeral.onepassword_item.authentik.url, "/")
   authentik_urls = yamldecode(data.sops_file.authentik.raw)
 }

@@ -9,7 +9,7 @@
 #   - section field "cf_access_client_id" / "cf_access_client_secret"
 #                                = Cloudflare Access service token, sent via
 #                                  the provider's custom_headers
-data "onepassword_item" "portainer" {
+ephemeral "onepassword_item" "portainer" {
   vault = "66qfxcmgwlhutunx6slav6fyve"
   title = "Portainer-Terraform"
 }
@@ -19,11 +19,11 @@ data "sops_file" "portainer" {
 }
 
 locals {
-  portainer_url = trimsuffix(data.onepassword_item.portainer.url, "/")
+  portainer_url = trimsuffix(ephemeral.onepassword_item.portainer.url, "/")
 
   # Custom fields live in sections; flatten to label => value.
   portainer_fields = merge([
-    for s in data.onepassword_item.portainer.section : {
+    for s in ephemeral.onepassword_item.portainer.section : {
       for f in s.field : f.label => f.value
     }
   ]...)

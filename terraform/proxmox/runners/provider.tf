@@ -11,14 +11,14 @@ provider "onepassword" {
 # (and the *_api_endpoint override if the API address differs too) in the gitignored tfvars.
 provider "proxmox" {
   alias     = "rabbit"
-  endpoint  = coalesce(var.psp_api_endpoint, data.onepassword_item.rabbit_01_psp.hostname)
+  endpoint  = coalesce(var.psp_api_endpoint, ephemeral.onepassword_item.rabbit_01_psp.hostname)
   api_token = data.external.rabbit_01_psp_token.result.api_token
   insecure  = true
 
   ssh {
     agent    = true
     username = "root"
-    password = data.onepassword_item.rabbit_01_psp.password
+    password = ephemeral.onepassword_item.rabbit_01_psp.password
 
     dynamic "node" {
       for_each = var.psp_ssh_address == null ? [] : [var.psp_ssh_address]
@@ -33,14 +33,14 @@ provider "proxmox" {
 # Proxmox provider for the gen8 host.
 provider "proxmox" {
   alias     = "hpelvisor"
-  endpoint  = coalesce(var.gen8_api_endpoint, data.onepassword_item.hpelvisor_bio.hostname)
+  endpoint  = coalesce(var.gen8_api_endpoint, ephemeral.onepassword_item.hpelvisor_bio.hostname)
   api_token = data.external.hpelvisor_bio_token.result.api_token
   insecure  = true
 
   ssh {
     agent    = true
     username = "root"
-    password = data.onepassword_item.hpelvisor_bio.password
+    password = ephemeral.onepassword_item.hpelvisor_bio.password
 
     dynamic "node" {
       for_each = var.gen8_ssh_address == null ? [] : [var.gen8_ssh_address]

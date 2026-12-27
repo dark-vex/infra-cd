@@ -4,8 +4,8 @@ provider "onepassword" {
 }
 
 provider "netbox" {
-  server_url = data.onepassword_item.netbox.url
-  api_token  = data.onepassword_item.netbox.password
+  server_url = ephemeral.onepassword_item.netbox.url
+  api_token  = ephemeral.onepassword_item.netbox.password
 }
 
 provider "sops" {}

@@ -10,7 +10,7 @@ provider "sops" {}
 # Uses API token authentication
 provider "proxmox" {
   alias    = "rabbit"
-  endpoint = data.onepassword_item.rabbit_01_psp.hostname
+  endpoint = ephemeral.onepassword_item.rabbit_01_psp.hostname
   #username = data.onepassword_item.rabbit_01_psp.username
   #password = data.onepassword_item.rabbit_01_psp.password
   api_token = data.external.rabbit_01_psp_token.result.api_token
@@ -19,6 +19,6 @@ provider "proxmox" {
   ssh {
     agent    = true
     username = "root"
-    password = data.onepassword_item.rabbit_01_psp.password
+    password = ephemeral.onepassword_item.rabbit_01_psp.password
   }
 }

@@ -1,6 +1,6 @@
 provider "virtfusion" {
   endpoint  = local.hostbrr_endpoint
-  api_token = data.onepassword_item.hostbrr_api.credential
+  api_token = ephemeral.onepassword_item.hostbrr_api.credential
 }
 
 provider "onepassword" {

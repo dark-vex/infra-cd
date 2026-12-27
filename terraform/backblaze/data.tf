@@ -1,4 +1,4 @@
-data "onepassword_item" "nextcloud_backup" {
+ephemeral "onepassword_item" "nextcloud_backup" {
   vault = "66qfxcmgwlhutunx6slav6fyve"
   uuid  = "d3ry57jkk47zpmmckeykhwzhry"
 }

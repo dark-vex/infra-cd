@@ -1,6 +1,6 @@
 provider "b2" {
-  application_key    = data.onepassword_item.nextcloud_backup.credential
-  application_key_id = data.onepassword_item.nextcloud_backup.username
+  application_key    = ephemeral.onepassword_item.nextcloud_backup.credential
+  application_key_id = ephemeral.onepassword_item.nextcloud_backup.username
 }
 
 provider "onepassword" {
