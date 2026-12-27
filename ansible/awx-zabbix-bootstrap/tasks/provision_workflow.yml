@@ -1,0 +1,259 @@
+---
+# Provisions a 4-node check-before-apply AWX Workflow Job Template (CODE-171):
+#   Node 1: Project Sync (<project>)
+#     -> on_success -> Node 2: <base>-check
+#     -> on_success -> Node 3: Approval Node (timeout 1800s; org/workflow admins only)
+#     -> on_success -> Node 4: <base>-apply
+#
+# Expected inputs (passed as loop_var `awx_wf`):
+#   awx_wf.name            Base role/template name (workflow becomes <name>-workflow)
+#   awx_wf.ask_limit       Bool: prompt for limit on launch (sets __limit_required__)
+#   awx_wf.survey_enabled  Bool (optional, default false)
+#   awx_wf.survey_spec     Dict (optional, required when survey_enabled is true)
+#   awx_wf_org             AWX organization name
+#   awx_wf_project         AWX project name (Node 1)
+#   awx_wf_error_notif     AWX notification template name for errors
+#   awx_wf_approval_timeout Timeout in seconds for approval node (default 1800)
+
+- name: Ensure check-before-apply workflow job template exists
+  awx.awx.workflow_job_template:
+    name: "{{ awx_wf.name }}-workflow"
+    description: >-
+      Check-before-apply workflow for {{ awx_wf.name }} (CODE-171): syncs
+      {{ awx_wf_project }}, runs {{ awx_wf.name }}-check, waits for admin
+      approval, then runs {{ awx_wf.name }}-apply on the same SCM revision.
+    organization: "{{ awx_wf_org }}"
+    allow_simultaneous: false
+    ask_inventory_on_launch: false
+    ask_scm_branch_on_launch: false
+    ask_variables_on_launch: false
+    ask_tags_on_launch: false
+    ask_skip_tags_on_launch: false
+    ask_labels_on_launch: false
+    ask_limit_on_launch: "{{ awx_wf.ask_limit | bool }}"
+    limit: "{{ '__limit_required__' if (awx_wf.ask_limit | bool) else '' }}"
+    survey_enabled: "{{ awx_wf.survey_enabled | default(false) | bool }}"
+    survey_spec: "{{ awx_wf.survey_spec if (awx_wf.survey_enabled | default(false) | bool) else omit }}"
+    notification_templates_error:
+      - "{{ awx_wf_error_notif }}"
+    state: present
+
+- name: Ensure workflow node 1 (project sync) exists
+  awx.awx.workflow_job_template_node:
+    identifier: "{{ awx_wf.name }}-sync"
+    workflow_job_template: "{{ awx_wf.name }}-workflow"
+    organization: "{{ awx_wf_org }}"
+    unified_job_template: "{{ awx_wf_project }}"
+    lookup_organization: "{{ awx_wf_org }}"
+    state: present
+
+- name: Ensure workflow node 2 (check) exists
+  awx.awx.workflow_job_template_node:
+    identifier: "{{ awx_wf.name }}-check"
+    workflow_job_template: "{{ awx_wf.name }}-workflow"
+    organization: "{{ awx_wf_org }}"
+    unified_job_template: "{{ awx_wf.name }}-check"
+    lookup_organization: "{{ awx_wf_org }}"
+    state: present
+
+- name: Ensure workflow node 3 (approval) exists
+  awx.awx.workflow_job_template_node:
+    identifier: "{{ awx_wf.name }}-approval"
+    workflow_job_template: "{{ awx_wf.name }}-workflow"
+    organization: "{{ awx_wf_org }}"
+    approval_node:
+      name: "Approve {{ awx_wf.name }}-apply"
+      description: >-
+        Review the {{ awx_wf.name }}-check diff before approving
+        {{ awx_wf.name }}-apply. Approvers must be AWX org/workflow admins
+        (or hold an explicit approval role, never an operators team).
+      timeout: "{{ awx_wf_approval_timeout | default(1800) | int }}"
+    state: present
+
+- name: Ensure workflow node 4 (apply) exists
+  awx.awx.workflow_job_template_node:
+    identifier: "{{ awx_wf.name }}-apply"
+    workflow_job_template: "{{ awx_wf.name }}-workflow"
+    organization: "{{ awx_wf_org }}"
+    unified_job_template: "{{ awx_wf.name }}-apply"
+    lookup_organization: "{{ awx_wf_org }}"
+    state: present
+
+- name: Link workflow node 1 (sync) on_success to check
+  awx.awx.workflow_job_template_node:
+    identifier: "{{ awx_wf.name }}-sync"
+    workflow_job_template: "{{ awx_wf.name }}-workflow"
+    organization: "{{ awx_wf_org }}"
+    success_nodes:
+      - "{{ awx_wf.name }}-check"
+    always_nodes: []
+    failure_nodes: []
+    state: present
+
+- name: Link workflow node 2 (check) on_success to approval
+  awx.awx.workflow_job_template_node:
+    identifier: "{{ awx_wf.name }}-check"
+    workflow_job_template: "{{ awx_wf.name }}-workflow"
+    organization: "{{ awx_wf_org }}"
+    success_nodes:
+      - "{{ awx_wf.name }}-approval"
+    always_nodes: []
+    failure_nodes: []
+    state: present
+
+- name: Link workflow node 3 (approval) on_success to apply
+  awx.awx.workflow_job_template_node:
+    identifier: "{{ awx_wf.name }}-approval"
+    workflow_job_template: "{{ awx_wf.name }}-workflow"
+    organization: "{{ awx_wf_org }}"
+    success_nodes:
+      - "{{ awx_wf.name }}-apply"
+    always_nodes: []
+    failure_nodes: []
+    state: present
+
+- name: Clear any unexpected edges on workflow node 4 (apply)
+  awx.awx.workflow_job_template_node:
+    identifier: "{{ awx_wf.name }}-apply"
+    workflow_job_template: "{{ awx_wf.name }}-workflow"
+    organization: "{{ awx_wf_org }}"
+    success_nodes: []
+    always_nodes: []
+    failure_nodes: []
+    state: present
+
+- name: Normalize controller URL for workflow graph verification
+  ansible.builtin.set_fact:
+    awx_wf_controller_url: >-
+      {{ (awx_controller_host if (awx_controller_host is match('^https?://'))
+         else ('https://' ~ awx_controller_host)) | regex_replace('/+$', '') }}
+
+- name: Look up workflow job template for graph verification
+  ansible.builtin.uri:
+    url: >-
+      {{ awx_wf_controller_url }}/api/v2/workflow_job_templates/?name={{
+      (awx_wf.name ~ '-workflow') | urlencode }}&organization__name={{ awx_wf_org | urlencode }}
+    method: GET
+    url_username: "{{ awx_controller_username }}"
+    url_password: "{{ awx_controller_password }}"
+    force_basic_auth: true
+    validate_certs: "{{ awx_controller_validate_certs | default(true) | bool }}"
+    return_content: true
+    status_code: 200
+  register: awx_wf_lookup
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Assert workflow lookup returned exactly one template
+  ansible.builtin.assert:
+    that:
+      - awx_wf_lookup.json.results | default([]) | length == 1
+      - awx_wf_lookup.json.results[0].id is defined
+    fail_msg: "Could not uniquely resolve workflow '{{ awx_wf.name }}-workflow' in AWX."
+    quiet: true
+
+- name: Query workflow nodes to reject unexpected drift or bypass edges
+  ansible.builtin.uri:
+    url: >-
+      {{ awx_wf_controller_url }}/api/v2/workflow_job_templates/{{
+      awx_wf_lookup.json.results[0].id }}/workflow_nodes/?page_size=200
+    method: GET
+    url_username: "{{ awx_controller_username }}"
+    url_password: "{{ awx_controller_password }}"
+    force_basic_auth: true
+    validate_certs: "{{ awx_controller_validate_certs | default(true) | bool }}"
+    return_content: true
+    status_code: 200
+  register: awx_wf_nodes_check
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Assert workflow contains only the 4 expected nodes with zero unexpected edges
+  ansible.builtin.assert:
+    that:
+      - awx_wf_nodes_check.json is mapping
+      - "'next' in awx_wf_nodes_check.json"
+      - awx_wf_nodes_check.json.next is none
+      - awx_wf_nodes_check.json.results is sequence
+      - awx_wf_nodes_check.json.results is not string
+      - awx_wf_nodes_check.json.results | length == 4
+      - >-
+        (awx_wf_nodes_check.json.results | map(attribute='identifier') | sort)
+        == ([awx_wf.name ~ '-sync', awx_wf.name ~ '-check',
+             awx_wf.name ~ '-approval', awx_wf.name ~ '-apply'] | sort)
+    fail_msg: >-
+      Workflow '{{ awx_wf.name }}-workflow' has unexpected/missing nodes or is paginated;
+      remove stray nodes in AWX before re-running bootstrap.
+    quiet: true
+
+- name: Index workflow node IDs by identifier for edge verification
+  ansible.builtin.set_fact:
+    awx_wf_node_ids: >-
+      {{ dict(awx_wf_nodes_check.json.results | map(attribute='identifier')
+              | zip(awx_wf_nodes_check.json.results | map(attribute='id'))) }}
+
+- name: Query actual success, always, and failure edges for each workflow node
+  ansible.builtin.uri:
+    url: >-
+      {{ awx_wf_controller_url }}/api/v2/workflow_job_template_nodes/{{
+      awx_wf_node_ids[item.0] }}/{{ item.1 }}/?page_size=200
+    method: GET
+    url_username: "{{ awx_controller_username }}"
+    url_password: "{{ awx_controller_password }}"
+    force_basic_auth: true
+    validate_certs: "{{ awx_controller_validate_certs | default(true) | bool }}"
+    return_content: true
+    status_code: 200
+  loop: >-
+    {{ [awx_wf.name ~ '-sync', awx_wf.name ~ '-check',
+        awx_wf.name ~ '-approval', awx_wf.name ~ '-apply']
+       | product(['success_nodes', 'always_nodes', 'failure_nodes']) | list }}
+  loop_control:
+    label: "{{ item.0 }} -> {{ item.1 }}"
+  register: awx_wf_edges_check
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Assert workflow edges match sync->check->approval->apply with zero always/failure edges
+  ansible.builtin.assert:
+    that:
+      - item.json is mapping
+      - "'next' in item.json"
+      - item.json.next is none
+      - item.json.results is sequence
+      - item.json.results is not string
+      - >-
+        (item.json.results | map(attribute='identifier') | sort)
+        == (
+          ([awx_wf.name ~ '-check']
+            if (item.item.0 == (awx_wf.name ~ '-sync') and item.item.1 == 'success_nodes')
+          else [awx_wf.name ~ '-approval']
+            if (item.item.0 == (awx_wf.name ~ '-check') and item.item.1 == 'success_nodes')
+          else [awx_wf.name ~ '-apply']
+            if (item.item.0 == (awx_wf.name ~ '-approval') and item.item.1 == 'success_nodes')
+          else [])
+        )
+    fail_msg: >-
+      Workflow '{{ awx_wf.name }}-workflow' node '{{ item.item.0 }}' has unexpected
+      '{{ item.item.1 }}' edges; expected strictly sync->check->approval->apply on success.
+    quiet: true
+  loop: "{{ awx_wf_edges_check.results }}"
+  loop_control:
+    label: "{{ item.item.0 }} -> {{ item.item.1 }}"
+
+- name: Assert approval node points to a workflow_approval_template
+  ansible.builtin.assert:
+    that:
+      - >-
+        '/workflow_approval_templates/' in
+        ((awx_wf_nodes_check.json.results
+          | selectattr('identifier', 'equalto', awx_wf.name ~ '-approval')
+          | map(attribute='related.unified_job_template')
+          | first) | default('', true))
+    fail_msg: >-
+      Workflow '{{ awx_wf.name }}-workflow' approval node does not reference a
+      workflow_approval_template; inspect it in AWX before granting Execute.
+    quiet: true
