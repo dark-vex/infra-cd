@@ -3,7 +3,7 @@
 The incident is closed: CODE-134 and its children CODE-135 to CODE-140, CODE-142 to CODE-147 are Done
 (2026-12-20). This file was the map of what waited for the owner; it now records the end state and the few
 things that are still open. It holds no secret: only names, ticket numbers and decisions. **Last updated
-2026-12-20.** The per-entry rotation evidence is in `docs/credential-rotation-checklist.md` and in the Jira
+2026-12-27.** The per-entry rotation evidence is in `docs/credential-rotation-checklist.md` and in the Jira
 ticket comments, which are the log.
 
 ## 1. Done
@@ -29,7 +29,7 @@ ticket comments, which are the log.
 - [ ] **Finish the IOC hunt** that only the owner can run: Authentik events, Hetzner, OCI Audit in both tenancies,
       Backblaze key list, Teleport, VirtFusion, Zabbix, Grafana and Portainer audit or token lists, and the
       GitHub org audit log. The twelve-step list is in the CODE-141 comment. *(CODE-141)*
-- [ ] **Zabbix API token and TLS-PSK master rotation**, target 2026-12-31. *(CODE-158)*
+- [x] **Zabbix API token and TLS-PSK master rotation**, completed 2026-12-27 (PRs #2885 and #2886: dedicated Super admin API token + TLS-PSK master generation 2 across all 18 enabled hosts and global autoregistration; AWX check runs passed). *(CODE-158)*
 - [ ] **Runner follow-ups:** disk sizes (CODE-148), remove the old runner VMs around 2026-12-26 (CODE-149), how
       Proxmox applies run in CI (CODE-150), prove the gen8 runner with a real `terraform-bio` job (CODE-151).
 - [ ] **Backlog tickets from the rotation:** per-LXC passwords (CODE-155), Authentik least privilege
