@@ -244,6 +244,8 @@ jobs:
         env:
           TF_VAR_onepassword_token: '${{ secrets.OP_TOKEN }}'
           TF_VAR_onepassword_endpoint: '${{ secrets.OP_ENDPOINT }}'
+          OP_TOKEN: '${{ secrets.OP_TOKEN }}'
+          OP_ENDPOINT: '${{ secrets.OP_ENDPOINT }}'
 
       - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         if: github.event_name == 'pull_request'
@@ -320,6 +322,8 @@ jobs:
         env:
           TF_VAR_onepassword_token: '${{ secrets.OP_TOKEN }}'
           TF_VAR_onepassword_endpoint: '${{ secrets.OP_ENDPOINT }}'
+          OP_TOKEN: '${{ secrets.OP_TOKEN }}'
+          OP_ENDPOINT: '${{ secrets.OP_ENDPOINT }}'
 
   terraform-test-vpn:
     name: "Terraform Diff - OCI test-vpn"
@@ -716,6 +720,8 @@ jobs:
           STATE_KMS_KEY_ARN: '${{ secrets.TF_STATE_KMS_KEY_ARN }}'
           TF_VAR_onepassword_token: '${{ secrets.OP_TOKEN }}'
           TF_VAR_onepassword_endpoint: '${{ secrets.OP_ENDPOINT }}'
+          OP_TOKEN: '${{ secrets.OP_TOKEN }}'
+          OP_ENDPOINT: '${{ secrets.OP_ENDPOINT }}'
         run: |
           trap 'rm -f init.log plan.tfplan plan.log' EXIT
           if ! terraform init -backend-config="bucket=$STATE_BUCKET" -backend-config="kms_key_id=$STATE_KMS_KEY_ARN" > init.log 2>&1; then

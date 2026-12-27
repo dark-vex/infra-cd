@@ -249,6 +249,8 @@ jobs:
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
         run: terraform apply -auto-approve
         env:
+          TF_VAR_onepassword_token:    '${{ secrets.OP_TOKEN }}'
+          TF_VAR_onepassword_endpoint: '${{ secrets.OP_ENDPOINT }}'
           SOPS_AGE_KEY:          ${{ secrets.SOPS_AGE_KEY_NETBOX }}
           AWS_ACCESS_KEY_ID:     ${{ secrets.CF_R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.CF_R2_SECRET_ACCESS_KEY }}

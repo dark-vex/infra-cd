@@ -434,6 +434,74 @@ def validate_workflow_doc(filename: str, doc: dict) -> list[str]:
     return errors
 
 
+def _stack_required_env_keys(stack_dir: pathlib.Path) -> set[str]:
+    """Return required 1Password env var names for a Terraform stack directory."""
+    required: set[str] = set()
+    if not stack_dir.is_dir():
+        return required
+    for tf_path in sorted(stack_dir.glob("*.tf")):
+        content = _active_shell_lines(tf_path.read_text(encoding="utf-8"))
+        if re.search(r'^\s*variable\s+"onepassword_token"\s*\{', content, re.MULTILINE):
+            required.add("TF_VAR_onepassword_token")
+        if re.search(r'^\s*variable\s+"onepassword_endpoint"\s*\{', content, re.MULTILINE):
+            required.add("TF_VAR_onepassword_endpoint")
+    for sh_path in sorted(stack_dir.glob("*.sh")):
+        content = _active_shell_lines(sh_path.read_text(encoding="utf-8"))
+        if re.search(r"\bOP_TOKEN\b", content):
+            required.add("OP_TOKEN")
+        if re.search(r"\bOP_ENDPOINT\b", content):
+            required.add("OP_ENDPOINT")
+    return required
+
+
+def check_stack_op_env(
+    filename: str, doc: dict, repo_root: pathlib.Path = REPO_ROOT
+) -> list[str]:
+    """Verify every terraform plan/apply step supplies required 1Password env vars."""
+    errors: list[str] = []
+    wf_env = doc.get("env") if isinstance(doc.get("env"), dict) else {}
+    wf_wd = (
+        (doc.get("defaults") or {}).get("run", {}).get("working-directory")
+        if isinstance(doc.get("defaults"), dict)
+        else None
+    )
+    jobs = doc.get("jobs") or {}
+    for job_id, job in jobs.items():
+        if not isinstance(job, dict):
+            continue
+        job_env = job.get("env") if isinstance(job.get("env"), dict) else {}
+        job_wd = (
+            (job.get("defaults") or {}).get("run", {}).get("working-directory")
+            if isinstance(job.get("defaults"), dict)
+            else None
+        )
+        for step in job.get("steps") or []:
+            if not isinstance(step, dict):
+                continue
+            run_text = _active_shell_lines(str(step.get("run", "")))
+            if not re.search(r"\bterraform\s+(?:plan|apply)\b", run_text):
+                continue
+            raw_wd = step.get("working-directory") or job_wd or wf_wd or ""
+            if not raw_wd:
+                continue
+            stack_dir = repo_root / str(raw_wd)
+            required_env_keys = _stack_required_env_keys(stack_dir)
+            if not required_env_keys:
+                continue
+            step_env = step.get("env") if isinstance(step.get("env"), dict) else {}
+            merged_env = {**wf_env, **job_env, **step_env}
+            missing_env_keys = sorted(
+                env_name for env_name in required_env_keys if env_name not in merged_env
+            )
+            if missing_env_keys:
+                step_name = str(step.get("name", "<unnamed>"))
+                errors.append(
+                    f"{filename}: {job_id}/{step_name} ({raw_wd}) missing env vars: "
+                    f"{', '.join(missing_env_keys)}"
+                )
+    return errors
+
+
 class TestTerraformWorkflows(unittest.TestCase):
     def test_all_terraform_workflows_exist(self) -> None:
         paths = sorted(WORKFLOWS_DIR.glob("terraform*.yml"))
@@ -447,6 +515,50 @@ class TestTerraformWorkflows(unittest.TestCase):
                 doc = yaml.safe_load(fh)
             all_errors.extend(validate_workflow_doc(path.name, doc))
         self.assertEqual(all_errors, [], "\n".join(all_errors))
+
+    def test_all_terraform_plan_apply_steps_supply_required_op_env(self) -> None:
+        paths = sorted(WORKFLOWS_DIR.glob("terraform*.yml"))
+        all_errors: list[str] = []
+        for path in paths:
+            with path.open("r", encoding="utf-8") as fh:
+                doc = yaml.safe_load(fh)
+            all_errors.extend(check_stack_op_env(path.name, doc))
+        self.assertEqual(all_errors, [], "\n".join(all_errors))
+
+    def test_check_stack_op_env_catches_missing_tfvar_and_external_env(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            stack_dir = root / "terraform" / "sample"
+            stack_dir.mkdir(parents=True)
+            (stack_dir / "vars.tf").write_text(
+                'variable "onepassword_token" {}\nvariable "onepassword_endpoint" {}\n',
+                encoding="utf-8",
+            )
+            (stack_dir / "helper.sh").write_text(
+                'echo "$OP_ENDPOINT" "$OP_TOKEN"\n',
+                encoding="utf-8",
+            )
+            bad_doc = {
+                "jobs": {
+                    "tf": {
+                        "defaults": {"run": {"working-directory": "terraform/sample/"}},
+                        "steps": [
+                            {
+                                "name": "Terraform Apply",
+                                "run": "terraform apply -auto-approve",
+                                "env": {"TF_VAR_onepassword_token": "x"},
+                            }
+                        ],
+                    }
+                }
+            }
+            errs = check_stack_op_env("terraform-sample.yml", bad_doc, repo_root=root)
+            self.assertEqual(len(errs), 1)
+            self.assertIn("OP_ENDPOINT", errs[0])
+            self.assertIn("OP_TOKEN", errs[0])
+            self.assertIn("TF_VAR_onepassword_endpoint", errs[0])
 
     def test_validator_catches_unsafe_workflow(self) -> None:
         bad_doc = {
