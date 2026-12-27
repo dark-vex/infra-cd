@@ -1124,3 +1124,370 @@ resource "grafana_rule_group" "harbor_external_guard" {
     }
   }
 }
+
+# ---------------------------------------------------------------------------
+# Flux CD freshness guard (CODE-163) for kubenuc and k8s-vms-daniele.
+#
+# Neither cluster runs Prometheus Operator (no PrometheusRule CRD), and both
+# ship metrics through Grafana Alloy to Grafana Cloud Mimir. Legacy
+# gotk_reconcile_condition was deprecated/removed in Flux 2.x, and both
+# gotk_.* and flux-operator's flux_resource_info (126 kubenuc / 80
+# k8s-vms-daniele series) are dropped by Alloy write_relabel_config to protect
+# the 15,000 active-series cap (see terraform/CLAUDE.md).
+#
+# These rules therefore use controller_runtime_reconcile_total, already live
+# for both clusters in Grafana Cloud (0 new active series):
+#   - Flux*GitRepositoryStalled (critical, no_data_state = Alerting): fires
+#     when GitRepository reconciliation has zero non-error completions over
+#     the trailing 1h for 15m (or stops reporting altogether). Catches stuck,
+#     failing, or suspended source sync and dead source-controller/Alloy.
+#     Separate rules per cluster so a single silent cluster always triggers
+#     NoData instead of vanishing behind a sibling cluster's series.
+#   - Flux*ReconcileErrorsSustained (warning, no_data_state = OK): fires when
+#     any gitrepository/kustomization/helmrelease error occurs within the
+#     rolling 20m window continuously for 1h (level-based, so it stays active
+#     until resolved rather than firing once on an edge event). A 20m window
+#     avoids jitter dips on 15m-interval resources while letting brief blips
+#     clear long before the 1h `for` elapses.
+#
+# Known limits (tracked as follow-up on CODE-163):
+#   - controller_runtime_reconcile_total aggregates all GitRepository objects
+#     in the controller (result!="error" includes requeue_after), so the
+#     stalled rule detects a stalled controller or missing scrapes rather
+#     than a single stale/suspended Kustomization or a second GitRepository.
+#     Closing that gap needs flux_resource_info (scoped to core flux-system
+#     objects) after live label and series-headroom verification.
+#   - The sustained-error warning rule can miss or reset on HelmRelease
+#     Stalled conditions, dependsOn-waiting Kustomizations, or resources with
+#     reconciliation intervals >20m without a shorter retryInterval.
+#   - k3s-rabbit and oc-ampere have no in-cluster metrics/alerting stack (no
+#     Grafana Alloy / Prometheus), so neither cluster is covered here.
+#
+# Routing: per-rule notification_settings to the infra Slack contact point,
+# matching the other rule groups in this file.
+# ---------------------------------------------------------------------------
+resource "grafana_rule_group" "flux_freshness_guard" {
+  name             = "flux-freshness-guard"
+  folder_uid       = grafana_folder.alerting.uid
+  interval_seconds = 300
+
+  rule {
+    name           = "FluxKubenucGitRepositoryStalled"
+    condition      = "B"
+    for            = "15m"
+    no_data_state  = "Alerting"
+    exec_err_state = "Alerting"
+
+    data {
+      ref_id = "A"
+
+      relative_time_range {
+        from = 3600
+        to   = 0
+      }
+
+      datasource_uid = "grafanacloud-prom"
+      model = jsonencode({
+        refId         = "A"
+        expr          = "sum(increase(controller_runtime_reconcile_total{cluster=\"kubenuc\",namespace=\"flux-system\",controller=\"gitrepository\",result!=\"error\"}[1h]))"
+        instant       = true
+        range         = false
+        intervalMs    = 1000
+        maxDataPoints = 43200
+      })
+    }
+
+    data {
+      ref_id = "B"
+
+      relative_time_range {
+        from = 0
+        to   = 0
+      }
+
+      datasource_uid = "-100"
+      model = jsonencode({
+        refId = "B"
+        type  = "classic_conditions"
+        datasource = {
+          type = "__expr__"
+          uid  = "-100"
+        }
+        conditions = [
+          {
+            evaluator = {
+              type   = "lt"
+              params = [1]
+            }
+            operator = {
+              type = "and"
+            }
+            query = {
+              params = ["A"]
+            }
+            reducer = {
+              type   = "last"
+              params = []
+            }
+            type = "query"
+          }
+        ]
+      })
+    }
+
+    labels = {
+      cluster  = "kubenuc"
+      severity = "critical"
+    }
+
+    annotations = {
+      summary     = "Flux GitRepository reconciliation has stalled on kubenuc"
+      description = "Zero non-error reconciles for controller=gitrepository in flux-system on kubenuc over the last 1h (sustained for 15m), or the metric stopped reporting. This aggregates all GitRepository objects (result!=\"error\" includes requeue_after), so it detects a stalled controller or missing scrapes rather than a single stale/suspended Kustomization or a second GitRepository. Check `flux get sources git -n flux-system`, `flux get kustomizations -n flux-system`, and the source-controller and grafana-alloy pods on kubenuc."
+    }
+
+    notification_settings {
+      contact_point = grafana_contact_point.infra_slack.name
+      group_by      = ["alertname", "cluster"]
+    }
+  }
+
+  rule {
+    name           = "FluxKubenucReconcileErrorsSustained"
+    condition      = "B"
+    for            = "1h"
+    no_data_state  = "OK"
+    exec_err_state = "Alerting"
+
+    data {
+      ref_id = "A"
+
+      relative_time_range {
+        from = 1200
+        to   = 0
+      }
+
+      datasource_uid = "grafanacloud-prom"
+      model = jsonencode({
+        refId         = "A"
+        expr          = "sum(increase(controller_runtime_reconcile_total{cluster=\"kubenuc\",namespace=\"flux-system\",controller=~\"gitrepository|kustomization|helmrelease\",result=\"error\"}[20m]))"
+        instant       = true
+        range         = false
+        intervalMs    = 1000
+        maxDataPoints = 43200
+      })
+    }
+
+    data {
+      ref_id = "B"
+
+      relative_time_range {
+        from = 0
+        to   = 0
+      }
+
+      datasource_uid = "-100"
+      model = jsonencode({
+        refId = "B"
+        type  = "classic_conditions"
+        datasource = {
+          type = "__expr__"
+          uid  = "-100"
+        }
+        conditions = [
+          {
+            evaluator = {
+              type   = "gt"
+              params = [0]
+            }
+            operator = {
+              type = "and"
+            }
+            query = {
+              params = ["A"]
+            }
+            reducer = {
+              type   = "last"
+              params = []
+            }
+            type = "query"
+          }
+        ]
+      })
+    }
+
+    labels = {
+      cluster  = "kubenuc"
+      severity = "warning"
+    }
+
+    annotations = {
+      summary     = "Flux controllers on kubenuc have sustained reconciliation errors for over 1h"
+      description = "controller_runtime_reconcile_total{cluster=\"kubenuc\",namespace=\"flux-system\",controller=~\"gitrepository|kustomization|helmrelease\",result=\"error\"} has been non-zero within the trailing 20m window continuously for 1h. Unlike Flux Slack event alerts, this stays firing until resolved. Note: HelmRelease Stalled, dependsOn-waiting Kustomizations, and >20m intervals without a shorter retryInterval can miss or reset this rule. Check `flux get all -A` and `kubectl -n flux-system get gitrepositories,kustomizations` on kubenuc."
+    }
+
+    notification_settings {
+      contact_point = grafana_contact_point.infra_slack.name
+      group_by      = ["alertname", "cluster"]
+    }
+  }
+
+  rule {
+    name           = "FluxK8sVmsGitRepositoryStalled"
+    condition      = "B"
+    for            = "15m"
+    no_data_state  = "Alerting"
+    exec_err_state = "Alerting"
+
+    data {
+      ref_id = "A"
+
+      relative_time_range {
+        from = 3600
+        to   = 0
+      }
+
+      datasource_uid = "grafanacloud-prom"
+      model = jsonencode({
+        refId         = "A"
+        expr          = "sum(increase(controller_runtime_reconcile_total{cluster=\"k8s-vms-daniele\",namespace=\"flux-system\",controller=\"gitrepository\",result!=\"error\"}[1h]))"
+        instant       = true
+        range         = false
+        intervalMs    = 1000
+        maxDataPoints = 43200
+      })
+    }
+
+    data {
+      ref_id = "B"
+
+      relative_time_range {
+        from = 0
+        to   = 0
+      }
+
+      datasource_uid = "-100"
+      model = jsonencode({
+        refId = "B"
+        type  = "classic_conditions"
+        datasource = {
+          type = "__expr__"
+          uid  = "-100"
+        }
+        conditions = [
+          {
+            evaluator = {
+              type   = "lt"
+              params = [1]
+            }
+            operator = {
+              type = "and"
+            }
+            query = {
+              params = ["A"]
+            }
+            reducer = {
+              type   = "last"
+              params = []
+            }
+            type = "query"
+          }
+        ]
+      })
+    }
+
+    labels = {
+      cluster  = "k8s-vms-daniele"
+      severity = "critical"
+    }
+
+    annotations = {
+      summary     = "Flux GitRepository reconciliation has stalled on k8s-vms-daniele"
+      description = "Zero non-error reconciles for controller=gitrepository in flux-system on k8s-vms-daniele over the last 1h (sustained for 15m), or the metric stopped reporting. This aggregates all GitRepository objects (result!=\"error\" includes requeue_after), so it detects a stalled controller or missing scrapes rather than a single stale/suspended Kustomization or a second GitRepository. Check `flux get sources git -n flux-system`, `flux get kustomizations -n flux-system`, and the source-controller and grafana-alloy pods on k8s-vms-daniele."
+    }
+
+    notification_settings {
+      contact_point = grafana_contact_point.infra_slack.name
+      group_by      = ["alertname", "cluster"]
+    }
+  }
+
+  rule {
+    name           = "FluxK8sVmsReconcileErrorsSustained"
+    condition      = "B"
+    for            = "1h"
+    no_data_state  = "OK"
+    exec_err_state = "Alerting"
+
+    data {
+      ref_id = "A"
+
+      relative_time_range {
+        from = 1200
+        to   = 0
+      }
+
+      datasource_uid = "grafanacloud-prom"
+      model = jsonencode({
+        refId         = "A"
+        expr          = "sum(increase(controller_runtime_reconcile_total{cluster=\"k8s-vms-daniele\",namespace=\"flux-system\",controller=~\"gitrepository|kustomization|helmrelease\",result=\"error\"}[20m]))"
+        instant       = true
+        range         = false
+        intervalMs    = 1000
+        maxDataPoints = 43200
+      })
+    }
+
+    data {
+      ref_id = "B"
+
+      relative_time_range {
+        from = 0
+        to   = 0
+      }
+
+      datasource_uid = "-100"
+      model = jsonencode({
+        refId = "B"
+        type  = "classic_conditions"
+        datasource = {
+          type = "__expr__"
+          uid  = "-100"
+        }
+        conditions = [
+          {
+            evaluator = {
+              type   = "gt"
+              params = [0]
+            }
+            operator = {
+              type = "and"
+            }
+            query = {
+              params = ["A"]
+            }
+            reducer = {
+              type   = "last"
+              params = []
+            }
+            type = "query"
+          }
+        ]
+      })
+    }
+
+    labels = {
+      cluster  = "k8s-vms-daniele"
+      severity = "warning"
+    }
+
+    annotations = {
+      summary     = "Flux controllers on k8s-vms-daniele have sustained reconciliation errors for over 1h"
+      description = "controller_runtime_reconcile_total{cluster=\"k8s-vms-daniele\",namespace=\"flux-system\",controller=~\"gitrepository|kustomization|helmrelease\",result=\"error\"} has been non-zero within the trailing 20m window continuously for 1h. Unlike Flux Slack event alerts, this stays firing until resolved. Note: HelmRelease Stalled, dependsOn-waiting Kustomizations, and >20m intervals without a shorter retryInterval can miss or reset this rule. Check `flux get all -A` and `kubectl -n flux-system get gitrepositories,kustomizations` on k8s-vms-daniele."
+    }
+
+    notification_settings {
+      contact_point = grafana_contact_point.infra_slack.name
+      group_by      = ["alertname", "cluster"]
+    }
+  }
+}

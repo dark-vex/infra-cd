@@ -269,10 +269,15 @@ jobs:
           kubectl -n flux-system wait kustomization/charts --for=condition=ready --timeout=10m
 
       - name: Create SOPS age secret and cluster-vars
+        env:
+          SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY_KUBENUC_TEST }}
         run: |
-          kubectl create secret generic sops-age \
+          set -euo pipefail
+          : "${SOPS_AGE_KEY:?SOPS_AGE_KEY is unset or empty}"
+          printf '%s\n' "$SOPS_AGE_KEY" | kubectl create secret generic sops-age \
             --namespace=flux-system \
-            --from-literal=age.agekey='${{ secrets.SOPS_AGE_KEY_KUBENUC_TEST }}'
+            --from-file=age.agekey=/dev/stdin
+          unset SOPS_AGE_KEY
 
           flux create kustomization cluster-vars \
             --source=flux-system \
