@@ -1,0 +1,322 @@
+name: "NetBox DHCP IP Drift Detection"
+
+# Detect-only scheduled drift check for DHCP-assigned Proxmox guest IPs stored
+# in terraform/netbox/secrets.sops.yaml (CODE-126).
+#
+# Design:
+# - Schedule: weekly on Sunday at 07:23 UTC (`23 7 * * 0`) + workflow_dispatch.
+# - Zero standing write credentials to git, GitHub, AWS, Cloudflare R2, or
+#   NetBox; never commits or pushes to `main`.
+# - Runs `scripts/netbox-proxmox-ip-discover.py --check --from-1password` in
+#   strictly read-only mode (in-memory SOPS decryption, no plaintext temp files).
+# - Note: `--from-1password` currently reuses the existing Proxmox 1Password
+#   item `Terraform/api_token` fields (zero new GitHub secrets). Moving drift
+#   checks to a dedicated read-only (`PVEAuditor`) Proxmox token is tracked as
+#   an owner follow-up.
+# - Public-repo hygiene: logs, job outputs, and GitHub issues contain ONLY
+#   allowlisted `sops_key` names and status (`drift`, `missing`, `unreachable`)
+#   — never IPs, CIDRs, hostnames, node names, URLs, or tokens.
+#
+# Required secrets in environment `terraform-prod` (all pre-existing; zero new):
+# - OP_TOKEN: 1Password Connect bearer token
+# - OP_ENDPOINT: 1Password Connect server URL
+# - SOPS_AGE_KEY_NETBOX: age private key for terraform/netbox/secrets.sops.yaml
+
+on:
+  schedule:
+    - cron: '23 7 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: netbox-ip-drift
+  cancel-in-progress: false
+
+jobs:
+  check-psp:
+    name: "NetBox DHCP IP Check (PSP)"
+    runs-on: [self-hosted, PSP, terraform]
+    environment: terraform-prod
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    outputs:
+      result: ${{ steps.check.outputs.result }}
+      summary: ${{ steps.check.outputs.summary }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Ensure sops is available
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v sops >/dev/null 2>&1; then
+            exit 0
+          fi
+          case "$(uname -m)" in
+            x86_64)  arch=amd64; pattern='x86_64\)' ;;
+            aarch64) arch=arm64; pattern='aarch64\)' ;;
+            *) echo "::error::unsupported architecture: $(uname -m)"; exit 1 ;;
+          esac
+          v="$(sed -n -E 's/.*ARG SOPS_VERSION=([0-9][0-9.]*).*/\1/p' awx-ee/execution-environment.yml | head -n1)"
+          sum="$(sed -n -E "s/.*${pattern}.*SOPS_SHA256=([0-9a-f]{64}).*/\1/p" awx-ee/execution-environment.yml | head -n1)"
+          [[ "$v" =~ ^[0-9]+(\.[0-9]+)+$ ]] || { echo "::error::cannot read SOPS_VERSION"; exit 1; }
+          [[ "$sum" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::cannot read SOPS_SHA256 for ${arch}"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/bin/sops" "https://github.com/getsops/sops/releases/download/v${v}/sops-v${v}.linux.${arch}"
+          echo "${sum}  $RUNNER_TEMP/bin/sops" | sha256sum -c -
+          chmod 0755 "$RUNNER_TEMP/bin/sops"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Check PSP DHCP guest IPs
+        id: check
+        shell: bash
+        env:
+          OP_TOKEN: ${{ secrets.OP_TOKEN }}
+          OP_ENDPOINT: ${{ secrets.OP_ENDPOINT }}
+          SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY_NETBOX }}
+        run: |
+          set +e
+          summary_file="$RUNNER_TEMP/psp-summary.txt"
+          rm -f "$summary_file"
+          python3 scripts/netbox-proxmox-ip-discover.py --check --from-1password --summary-file "$summary_file"
+          rc=$?
+          set -e
+          if [ "$rc" -eq 0 ]; then
+            result="clean"
+          elif [ "$rc" -eq 2 ]; then
+            result="drift"
+          else
+            result="error"
+          fi
+          echo "result=${result}" >> "$GITHUB_OUTPUT"
+          delim="SUMMARY_EOF_$(openssl rand -hex 16)"
+          {
+            echo "summary<<${delim}"
+            if [ -f "$summary_file" ]; then
+              grep -E '^(drift|missing|unreachable): (vms\.rtmp1_vm|vms\.debian_desktop|vms\.sophosxg_vm|vms\.docker_vm|vms\.mon_bgy_lxc|vms\.seaweedfs_rabbit_lxc)$' "$summary_file" || true
+            fi
+            echo "${delim}"
+          } >> "$GITHUB_OUTPUT"
+
+  check-bio:
+    name: "NetBox DHCP IP Check (BIO)"
+    runs-on: [self-hosted, LGU, terraform]
+    environment: terraform-prod
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    outputs:
+      result: ${{ steps.check.outputs.result }}
+      summary: ${{ steps.check.outputs.summary }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Ensure sops is available
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v sops >/dev/null 2>&1; then
+            exit 0
+          fi
+          case "$(uname -m)" in
+            x86_64)  arch=amd64; pattern='x86_64\)' ;;
+            aarch64) arch=arm64; pattern='aarch64\)' ;;
+            *) echo "::error::unsupported architecture: $(uname -m)"; exit 1 ;;
+          esac
+          v="$(sed -n -E 's/.*ARG SOPS_VERSION=([0-9][0-9.]*).*/\1/p' awx-ee/execution-environment.yml | head -n1)"
+          sum="$(sed -n -E "s/.*${pattern}.*SOPS_SHA256=([0-9a-f]{64}).*/\1/p" awx-ee/execution-environment.yml | head -n1)"
+          [[ "$v" =~ ^[0-9]+(\.[0-9]+)+$ ]] || { echo "::error::cannot read SOPS_VERSION"; exit 1; }
+          [[ "$sum" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::cannot read SOPS_SHA256 for ${arch}"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/bin/sops" "https://github.com/getsops/sops/releases/download/v${v}/sops-v${v}.linux.${arch}"
+          echo "${sum}  $RUNNER_TEMP/bin/sops" | sha256sum -c -
+          chmod 0755 "$RUNNER_TEMP/bin/sops"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Check BIO DHCP guest IPs
+        id: check
+        shell: bash
+        env:
+          OP_TOKEN: ${{ secrets.OP_TOKEN }}
+          OP_ENDPOINT: ${{ secrets.OP_ENDPOINT }}
+          SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY_NETBOX }}
+        run: |
+          set +e
+          summary_file="$RUNNER_TEMP/bio-summary.txt"
+          rm -f "$summary_file"
+          python3 scripts/netbox-proxmox-ip-discover.py --bio --check --from-1password --summary-file "$summary_file"
+          rc=$?
+          set -e
+          if [ "$rc" -eq 0 ]; then
+            result="clean"
+          elif [ "$rc" -eq 2 ]; then
+            result="drift"
+          else
+            result="error"
+          fi
+          echo "result=${result}" >> "$GITHUB_OUTPUT"
+          delim="SUMMARY_EOF_$(openssl rand -hex 16)"
+          {
+            echo "summary<<${delim}"
+            if [ -f "$summary_file" ]; then
+              grep -E '^(drift|missing|unreachable): (vms\.sensor_debian12|vms\.pelican_game|vms\.sensor_ubuntu24|vms\.amp_game|vms\.seaweedfs_hpelvisor)$' "$summary_file" || true
+            fi
+            echo "${delim}"
+          } >> "$GITHUB_OUTPUT"
+
+  report:
+    name: "Report NetBox IP Drift"
+    needs: [check-psp, check-bio]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    timeout-minutes: 5
+
+    steps:
+      - name: Update drift issues
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          PSP_JOB_RESULT: ${{ needs.check-psp.result }}
+          PSP_RESULT: ${{ needs.check-psp.outputs.result }}
+          PSP_SUMMARY: ${{ needs.check-psp.outputs.summary }}
+          BIO_JOB_RESULT: ${{ needs.check-bio.result }}
+          BIO_RESULT: ${{ needs.check-bio.outputs.result }}
+          BIO_SUMMARY: ${{ needs.check-bio.outputs.summary }}
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const normalize = (jobResult, stepResult) => {
+              if (jobResult !== 'success') return 'error'
+              if (stepResult === 'clean' || stepResult === 'drift') return stepResult
+              return 'error'
+            }
+            const allowedStatuses = new Set(['drift', 'missing', 'unreachable'])
+            const allowedKeys = new Set(['vms.rtmp1_vm', 'vms.debian_desktop', 'vms.sophosxg_vm', 'vms.docker_vm', 'vms.mon_bgy_lxc', 'vms.seaweedfs_rabbit_lxc', 'vms.sensor_debian12', 'vms.pelican_game', 'vms.sensor_ubuntu24', 'vms.amp_game', 'vms.seaweedfs_hpelvisor'])
+            const safeLines = (raw) => {
+              return (raw || '')
+                .split(/\r?\n/)
+                .map(line => line.trim())
+                .filter(line => {
+                  const parts = line.split(': ')
+                  return parts.length === 2 && allowedStatuses.has(parts[0]) && allowedKeys.has(parts[1])
+                })
+            }
+
+            const psp = normalize(process.env.PSP_JOB_RESULT, process.env.PSP_RESULT)
+            const bio = normalize(process.env.BIO_JOB_RESULT, process.env.BIO_RESULT)
+            const pspLines = safeLines(process.env.PSP_SUMMARY)
+            const bioLines = safeLines(process.env.BIO_SUMMARY)
+
+            const runUrl = context.serverUrl + '/' + context.repo.owner + '/' +
+              context.repo.repo + '/actions/runs/' + context.runId
+            const DRIFT = { title: 'NetBox DHCP IP drift detected', label: 'drift', marker: '<!-- netbox-ip-drift:drift -->' }
+            const ERROR = { title: 'NetBox DHCP IP drift check failed', label: 'error', marker: '<!-- netbox-ip-drift:error -->' }
+            const base = { owner: context.repo.owner, repo: context.repo.repo }
+
+            const findOpen = async (kind) => {
+              const issues = await github.paginate(github.rest.issues.listForRepo, {
+                ...base, state: 'open', labels: kind.label, per_page: 100,
+              })
+              return issues.find(i =>
+                !i.pull_request &&
+                i.user?.type === 'Bot' &&
+                i.title === kind.title &&
+                (i.body || '').includes(kind.marker)
+              )
+            }
+            const close = async (kind, note) => {
+              const issue = await findOpen(kind)
+              if (!issue) return
+              await github.rest.issues.createComment({ ...base, issue_number: issue.number, body: note })
+              await github.rest.issues.update({ ...base, issue_number: issue.number, state: 'closed', state_reason: 'completed' })
+            }
+            const upsert = async (kind, body) => {
+              const markedBody = kind.marker + '\n' + body
+              const issue = await findOpen(kind)
+              if (issue) {
+                await github.rest.issues.update({ ...base, issue_number: issue.number, body: markedBody })
+              } else {
+                await github.rest.issues.create({ ...base, title: kind.title, labels: [kind.label], body: markedBody })
+              }
+            }
+
+            const hasDrift = psp === 'drift' || bio === 'drift'
+            const hasError = psp === 'error' || bio === 'error'
+
+            if (!hasDrift && !hasError) {
+              const note = 'Clean check in ' + runUrl + ': all reachable DHCP guests match `terraform/netbox/secrets.sops.yaml`.'
+              await close(DRIFT, note)
+              await close(ERROR, note)
+              return
+            }
+
+            if (hasDrift) {
+              const sections = []
+              if (psp === 'drift') {
+                sections.push('### PSP\n```\n' + (pspLines.join('\n') || '(no entries)') + '\n```')
+              }
+              if (bio === 'drift') {
+                sections.push('### BIO\n```\n' + (bioLines.join('\n') || '(no entries)') + '\n```')
+              }
+              if (psp === 'error') {
+                sections.push('### PSP\nCheck failed before completing (see error issue).')
+              }
+              if (bio === 'error') {
+                sections.push('### BIO\nCheck failed before completing (see error issue).')
+              }
+
+              await upsert(DRIFT,
+                'Live Proxmox DHCP guest IPs differ from or are missing in `terraform/netbox/secrets.sops.yaml` ' +
+                '(run: ' + runUrl + ').\n\n' +
+                'Key names and statuses only (no IPs, CIDRs, hostnames, node names, or tokens):\n\n' +
+                sections.join('\n\n') + '\n\n' +
+                '#### Operator remediation (manual only)\n' +
+                'This workflow is strictly read-only and never writes to `main`. ' +
+                'Review locally with your own `SOPS_AGE_KEY` and credentials:\n\n' +
+                '```bash\n' +
+                'python3 scripts/netbox-proxmox-ip-discover.py --dry-run\n' +
+                'python3 scripts/netbox-proxmox-ip-discover.py --bio --dry-run\n' +
+                '```\n\n' +
+                'Then re-run without `--dry-run`, inspect the encrypted diff, and open a PR. ' +
+                'Static guests remain excluded from `DHCP_GUESTS_*` and are managed manually. ' +
+                'This issue closes itself on the next clean run.')
+            }
+
+            if (hasError) {
+              const failed = []
+              if (psp === 'error') failed.push('PSP (`check-psp`)')
+              if (bio === 'error') failed.push('BIO (`check-bio`)')
+              await upsert(ERROR,
+                'The scheduled NetBox DHCP IP drift check failed before completing for: ' +
+                failed.join(', ') + ' (run: ' + runUrl + ').\n\n' +
+                'This is a runner, 1Password, SOPS, or Proxmox API error — not drift. ' +
+                'Any open drift issue is left as is. Closes itself on the next successful run.')
+            } else {
+              await close(ERROR, 'Both PSP and BIO checks completed successfully in ' + runUrl + '.')
+            }
+
+      - name: Fail on drift or error
+        env:
+          PSP_JOB_RESULT: ${{ needs.check-psp.result }}
+          PSP_RESULT: ${{ needs.check-psp.outputs.result }}
+          BIO_JOB_RESULT: ${{ needs.check-bio.result }}
+          BIO_RESULT: ${{ needs.check-bio.outputs.result }}
+        run: |
+          if [ "$PSP_JOB_RESULT" != "success" ] || [ "$PSP_RESULT" != "clean" ] || \
+             [ "$BIO_JOB_RESULT" != "success" ] || [ "$BIO_RESULT" != "clean" ]; then
+            echo "NetBox DHCP IP drift check finished with PSP=${PSP_JOB_RESULT}/${PSP_RESULT:-none} BIO=${BIO_JOB_RESULT}/${BIO_RESULT:-none}"
+            exit 1
+          fi
