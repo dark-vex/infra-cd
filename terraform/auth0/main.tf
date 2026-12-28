@@ -656,11 +656,10 @@ resource "auth0_client" "proxmox" {
 # this stack's plan. Stays hand-managed, same exclusion class as
 # auth0_client.terraform_m2m.
 #
-# identifier is derived from local.auth0_domain (same 1Password-sourced
-# value the provider itself authenticates with) rather than duplicated
-# into SOPS - Auth0's Management API identifier is always exactly
-# https://<tenant-domain>/api/v2/, so this is definitionally tied to the
-# domain, not independent data.
+# identifier is derived from local.auth0_domain (SOPS-sourced tenant domain
+# also used by the provider) rather than duplicated - Auth0's Management API
+# identifier is always exactly https://<tenant-domain>/api/v2/, so this is
+# definitionally tied to the domain, not independent data.
 import {
   id = "604004ec68f63a0046f26803"
   to = auth0_resource_server.auth0_management_api

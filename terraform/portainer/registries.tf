@@ -7,25 +7,13 @@
 # secrets.sops.yaml. No registry_access entries exist live, so
 # portainer_registry_access is not managed.
 
-# Registry passwords use write-only password_wo fed by ephemeral reads so they
-# are not stored on portainer_registry resources in state.
-# Note: portainer_registry v3.2.0 has no username_wo attribute, so data reads
-# temporarily remain solely for username until usernames move to secrets.sops.yaml
-# or separate non-secret 1Password items (which will remove the full items from state).
-
-data "onepassword_item" "registry_harbor" {
-  vault = "66qfxcmgwlhutunx6slav6fyve"
-  title = "Portainer-Registry-Harbor"
-}
+# Registry usernames live in secrets.sops.yaml (CODE-182) and registry
+# passwords use write-only password_wo fed by ephemeral reads so neither
+# password nor full 1Password item enters Terraform state.
 
 ephemeral "onepassword_item" "registry_harbor" {
   vault = "66qfxcmgwlhutunx6slav6fyve"
   title = "Portainer-Registry-Harbor"
-}
-
-data "onepassword_item" "registry_dockerhub" {
-  vault = "66qfxcmgwlhutunx6slav6fyve"
-  title = "Portainer-Registry-DockerHub"
 }
 
 ephemeral "onepassword_item" "registry_dockerhub" {
@@ -43,7 +31,7 @@ resource "portainer_registry" "harbor" {
   type                = 3 # custom registry
   url                 = local.portainer_values.registries.harbor.url
   authentication      = true
-  username            = data.onepassword_item.registry_harbor.username
+  username            = local.portainer_values.registries.harbor.username
   password_wo         = ephemeral.onepassword_item.registry_harbor.password
   password_wo_version = 1
 
@@ -62,7 +50,7 @@ resource "portainer_registry" "dockerhub" {
   type                = 6 # Docker Hub
   url                 = "docker.io"
   authentication      = true
-  username            = data.onepassword_item.registry_dockerhub.username
+  username            = local.portainer_values.registries.dockerhub.username
   password_wo         = ephemeral.onepassword_item.registry_dockerhub.password
   password_wo_version = 1
 
