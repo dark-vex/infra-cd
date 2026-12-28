@@ -1,0 +1,60 @@
+---
+# Simulates a baseline Proxmox VE Debian host before running pve-hardening:
+# openssh-server running, root password set (status P), and a synthetic
+# public key present in /root/.ssh/authorized_keys.
+- name: Prepare Molecule host for pve-hardening
+  hosts: all
+  become: true
+  gather_facts: false
+
+  vars:
+    molecule_fake_root_key: >-
+      ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBTGIUy4+nTUQxMKW/SCz1PYE5JBK86OVx1XQh7fMXde molecule-root@example.invalid
+
+  tasks:
+    - name: Install openssh-server and openssh-client
+      ansible.builtin.apt:
+        name:
+          - openssh-server
+          - openssh-client
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Ensure /run/sshd exists
+      ansible.builtin.file:
+        path: /run/sshd
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Ensure /root/.ssh exists
+      ansible.builtin.file:
+        path: /root/.ssh
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: Install synthetic public key for root
+      ansible.builtin.copy:
+        dest: /root/.ssh/authorized_keys
+        content: "{{ molecule_fake_root_key }}\n"
+        owner: root
+        group: root
+        mode: "0600"
+
+    - name: Set disposable random root password so console-fallback guard passes
+      ansible.builtin.user:
+        name: root
+        password: >-
+          {{ lookup('ansible.builtin.password', '/dev/null', chars='ascii_letters,digits', length=48)
+             | password_hash('sha512') }}
+      no_log: true
+
+    - name: Start and enable ssh service
+      ansible.builtin.systemd:
+        name: ssh
+        enabled: true
+        state: started

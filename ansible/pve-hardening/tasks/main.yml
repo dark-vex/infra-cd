@@ -1,0 +1,32 @@
+---
+- name: Refuse an unsupported operating system
+  ansible.builtin.assert:
+    that: ansible_facts['os_family'] == 'Debian'
+    fail_msg: >-
+      {{ inventory_hostname }} is not Debian-family; pve-hardening only supports
+      Debian/Proxmox VE hosts.
+
+- name: Refuse a container target (Docker stays allowed for Molecule)
+  ansible.builtin.assert:
+    that: ansible_facts['virtualization_type'] not in ['lxc', 'openvz']
+    fail_msg: >-
+      pve-hardening must run on bare metal/VM, not inside a container
+      (virtualization_type={{ ansible_facts['virtualization_type'] }}).
+
+- name: Refuse a machine that is not the expected Proxmox node
+  ansible.builtin.assert:
+    that:
+      - (pve_hardening_expected_hostname | default(inventory_hostname)) is string
+      - (pve_hardening_expected_hostname | default(inventory_hostname)) | length > 0
+      - ansible_facts['hostname'] == (pve_hardening_expected_hostname | default(inventory_hostname))
+    fail_msg: >-
+      Expected hostname '{{ pve_hardening_expected_hostname | default(inventory_hostname) }}'
+      but the live target reports '{{ ansible_facts['hostname'] }}'; refusing to
+      make any changes.
+
+- name: Apply SSH hardening tasks
+  ansible.builtin.import_tasks: ssh.yml
+
+- name: Apply fail2ban hardening tasks
+  ansible.builtin.import_tasks: fail2ban.yml
+  when: pve_hardening_fail2ban_enabled | default(false) | bool

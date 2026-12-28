@@ -1,0 +1,166 @@
+---
+- name: Validate fail2ban configuration parameters
+  ansible.builtin.assert:
+    that:
+      - (pve_hardening_fail2ban_maxretry | int) >= 1
+      - pve_hardening_fail2ban_findtime is string
+      - (pve_hardening_fail2ban_findtime | trim | length) > 0
+      - pve_hardening_fail2ban_bantime is string
+      - (pve_hardening_fail2ban_bantime | trim | length) > 0
+      - pve_hardening_fail2ban_ignoreip is sequence
+      - pve_hardening_fail2ban_ignoreip is not string
+      - pve_hardening_fail2ban_ignoreip is not mapping
+      - (pve_hardening_fail2ban_ignoreip | length) > 0
+      - pve_hardening_fail2ban_ignoreip | reject('string') | list | length == 0
+      - pve_hardening_fail2ban_ignoreip | select('search', '[\s\r\n\x00]') | list | length == 0
+    fail_msg: >-
+      Invalid fail2ban configuration variables on {{ inventory_hostname }};
+      check maxretry, findtime, bantime, and ignoreip.
+    quiet: true
+
+- name: Check whether fail2ban and python3-systemd are installed
+  ansible.builtin.command:
+    argv: [dpkg-query, -W, "-f=${Status}", "{{ item }}"]
+  loop:
+    - fail2ban
+    - python3-systemd
+  register: pve_hardening_f2b_pkgs
+  check_mode: false
+  changed_when: false
+  failed_when: false
+
+- name: Determine whether fail2ban packages are already installed
+  ansible.builtin.set_fact:
+    pve_hardening_f2b_installed: >-
+      {{ (pve_hardening_f2b_pkgs.results | selectattr('rc', 'equalto', 0)
+          | map(attribute='stdout') | select('search', 'install ok installed')
+          | list | length) == 2 }}
+    pve_hardening_fail2ban_preview_only: >-
+      {{ ansible_check_mode and (
+           (pve_hardening_f2b_pkgs.results | selectattr('rc', 'equalto', 0)
+            | map(attribute='stdout') | select('search', 'install ok installed')
+            | list | length) != 2
+         ) }}
+
+- name: Refresh apt cache for fail2ban installation
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+  changed_when: false
+  when:
+    - not ansible_check_mode
+    - not (pve_hardening_f2b_installed | bool)
+
+# Suppress package autostart via policy_rc_d=101 so fail2ban does not start
+# with stock defaults before our filter and jail configuration are deployed.
+- name: Install fail2ban and python3-systemd
+  ansible.builtin.apt:
+    name:
+      - fail2ban
+      - python3-systemd
+    state: present
+    policy_rc_d: 101
+  when: not ansible_check_mode
+
+- name: Say that fail2ban install cannot be previewed in check mode
+  ansible.builtin.debug:
+    msg: >-
+      {{ inventory_hostname }}: fail2ban and/or python3-systemd are not installed
+      yet, so check mode skips apt installation and fail2ban-client validation;
+      run without --check to apply.
+  when: pve_hardening_fail2ban_preview_only | bool
+
+- name: Stat fail2ban-client binary
+  ansible.builtin.stat:
+    path: /usr/bin/fail2ban-client
+  register: pve_hardening_f2b_client_stat
+  check_mode: false
+
+- name: Stat fail2ban systemd unit file
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /lib/systemd/system/fail2ban.service
+    - /usr/lib/systemd/system/fail2ban.service
+  register: pve_hardening_f2b_unit_stats
+  check_mode: false
+
+- name: Record whether fail2ban.service unit exists
+  ansible.builtin.set_fact:
+    pve_hardening_fail2ban_unit_exists: >-
+      {{ pve_hardening_f2b_unit_stats.results | selectattr('stat.exists') | list | length > 0 }}
+
+- name: Ensure fail2ban filter.d and jail.d directories exist
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /etc/fail2ban/filter.d
+    - /etc/fail2ban/jail.d
+  when: not (pve_hardening_fail2ban_preview_only | bool)
+
+- name: Deploy fail2ban Proxmox filter
+  ansible.builtin.template:
+    src: "{{ pve_hardening_templates_dir }}/fail2ban-proxmox-filter.conf.j2"
+    dest: /etc/fail2ban/filter.d/proxmox.conf
+    owner: root
+    group: root
+    mode: "0644"
+    backup: true
+  when: not (pve_hardening_fail2ban_preview_only | bool)
+  notify: Reload fail2ban
+
+- name: Deploy fail2ban jail configuration
+  ansible.builtin.template:
+    src: "{{ pve_hardening_templates_dir }}/fail2ban-jail.conf.j2"
+    dest: /etc/fail2ban/jail.d/10-pve-hardening.conf
+    owner: root
+    group: root
+    mode: "0644"
+    backup: true
+  when: not (pve_hardening_fail2ban_preview_only | bool)
+  notify: Reload fail2ban
+
+- name: Require fail2ban-client outside check mode
+  ansible.builtin.assert:
+    that: pve_hardening_f2b_client_stat.stat.exists
+    fail_msg: >-
+      /usr/bin/fail2ban-client is missing on {{ inventory_hostname }} after
+      installing fail2ban.
+    quiet: true
+  when: not ansible_check_mode
+
+- name: Validate fail2ban configuration before enabling or reloading
+  ansible.builtin.command:
+    argv: [fail2ban-client, -t]
+  check_mode: false
+  changed_when: false
+  when:
+    - not (pve_hardening_fail2ban_preview_only | bool)
+    - pve_hardening_f2b_client_stat.stat.exists
+
+- name: Enable fail2ban service
+  ansible.builtin.systemd:
+    name: fail2ban
+    enabled: true
+    daemon_reload: true
+  when:
+    - pve_hardening_manage_services | bool
+    - not (pve_hardening_fail2ban_preview_only | bool)
+    - not ansible_check_mode or (pve_hardening_fail2ban_unit_exists | default(false))
+
+- name: Start fail2ban service
+  ansible.builtin.systemd:
+    name: fail2ban
+    state: started
+  changed_when: false
+  when:
+    - pve_hardening_manage_services | bool
+    - not (pve_hardening_fail2ban_preview_only | bool)
+    - not ansible_check_mode or (pve_hardening_fail2ban_unit_exists | default(false))
+
+- name: Flush handlers to reload fail2ban with validated configuration
+  ansible.builtin.meta: flush_handlers

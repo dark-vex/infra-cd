@@ -1,0 +1,362 @@
+---
+- name: Check root password status for console fallback
+  ansible.builtin.command:
+    argv: [passwd, -S, root]
+  register: pve_hardening_root_passwd
+  check_mode: false
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Fail closed if root has no usable console password
+  ansible.builtin.assert:
+    that:
+      - pve_hardening_root_passwd.rc == 0
+      - (pve_hardening_root_passwd.stdout.split() | length) >= 2
+      - pve_hardening_root_passwd.stdout.split()[1] == 'P'
+    fail_msg: >-
+      Refusing to disable SSH password authentication on {{ inventory_hostname }}:
+      root password status is not 'P' (no verified web/physical console fallback).
+      Set a root password or pass -e pve_hardening_allow_locked_root=true explicitly.
+    quiet: true
+  when: not (pve_hardening_allow_locked_root | default(false) | bool)
+
+- name: Stat /root/.ssh without following symlinks
+  ansible.builtin.stat:
+    path: /root/.ssh
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: pve_hardening_root_ssh_dir_stat
+  check_mode: false
+
+- name: Refuse missing or symlinked /root/.ssh directory
+  ansible.builtin.assert:
+    that:
+      - pve_hardening_root_ssh_dir_stat.stat.exists
+      - not pve_hardening_root_ssh_dir_stat.stat.islnk
+      - pve_hardening_root_ssh_dir_stat.stat.isdir
+    fail_msg: >-
+      /root/.ssh is missing, a symlink, or not a directory on {{ inventory_hostname }};
+      refusing to disable SSH password authentication.
+    quiet: true
+
+- name: Stat /root/.ssh/authorized_keys without following symlinks
+  ansible.builtin.stat:
+    path: /root/.ssh/authorized_keys
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: pve_hardening_root_auth_keys_stat
+  check_mode: false
+
+# On Proxmox VE, pve-cluster deliberately symlinks /root/.ssh/authorized_keys
+# to /etc/pve/priv/authorized_keys. Allow ONLY that exact destination and
+# validate the target file itself; reject all other symlinks.
+- name: Record whether /root/.ssh/authorized_keys is the standard Proxmox cluster symlink
+  ansible.builtin.set_fact:
+    pve_hardening_root_ak_is_pve_link: >-
+      {{ pve_hardening_root_auth_keys_stat.stat.exists
+         and pve_hardening_root_auth_keys_stat.stat.islnk
+         and (pve_hardening_root_auth_keys_stat.stat.lnk_target | default('')) == '/etc/pve/priv/authorized_keys' }}
+    pve_hardening_root_ak_path: >-
+      {{ '/etc/pve/priv/authorized_keys'
+         if (pve_hardening_root_auth_keys_stat.stat.exists
+             and pve_hardening_root_auth_keys_stat.stat.islnk
+             and (pve_hardening_root_auth_keys_stat.stat.lnk_target | default('')) == '/etc/pve/priv/authorized_keys')
+         else '/root/.ssh/authorized_keys' }}
+
+- name: Stat /etc/pve/priv/authorized_keys without following symlinks
+  ansible.builtin.stat:
+    path: /etc/pve/priv/authorized_keys
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: pve_hardening_pve_auth_keys_stat
+  check_mode: false
+  when: pve_hardening_root_ak_is_pve_link | bool
+
+- name: Refuse missing, unexpected symlink, non-regular, or hard-linked root authorized_keys
+  ansible.builtin.assert:
+    that:
+      - pve_hardening_root_auth_keys_stat.stat.exists
+      - >-
+        (not pve_hardening_root_auth_keys_stat.stat.islnk
+         and pve_hardening_root_auth_keys_stat.stat.isreg
+         and (pve_hardening_root_auth_keys_stat.stat.nlink | int) == 1)
+        or
+        (pve_hardening_root_ak_is_pve_link | bool
+         and (pve_hardening_pve_auth_keys_stat.stat.exists | default(false))
+         and not (pve_hardening_pve_auth_keys_stat.stat.islnk | default(true))
+         and (pve_hardening_pve_auth_keys_stat.stat.isreg | default(false))
+         and ((pve_hardening_pve_auth_keys_stat.stat.nlink | default(0) | int) == 1))
+    fail_msg: >-
+      /root/.ssh/authorized_keys is missing, an untrusted symlink, non-regular,
+      or hard-linked on {{ inventory_hostname }} (only a regular file or the
+      standard Proxmox symlink to /etc/pve/priv/authorized_keys is allowed);
+      refusing to disable SSH password authentication.
+    quiet: true
+
+- name: Validate root authorized_keys contains at least one valid public key
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - |
+        import shutil, subprocess, sys
+        path = sys.argv[1]
+        keygen = shutil.which("ssh-keygen")
+        if not keygen:
+            sys.stderr.write("ssh-keygen not found\n")
+            sys.exit(2)
+        raw = open(path, "rb").read()
+        if b"\x00" in raw:
+            sys.stderr.write("authorized_keys contains NUL byte\n")
+            sys.exit(3)
+        text = raw.decode("utf-8", errors="strict")
+        valid = 0
+        for line in text.splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            proc = subprocess.run(
+                [keygen, "-l", "-f", "/dev/stdin"],
+                input=(stripped + "\n").encode("utf-8"),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+            if proc.returncode == 0:
+                valid += 1
+        if valid < 1:
+            sys.stderr.write("no valid public keys found\n")
+            sys.exit(4)
+        print(valid)
+      - "{{ pve_hardening_root_ak_path }}"
+  register: pve_hardening_root_key_check
+  check_mode: false
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Fail closed if root authorized_keys has no valid public key
+  ansible.builtin.assert:
+    that:
+      - pve_hardening_root_key_check.rc == 0
+      - (pve_hardening_root_key_check.stdout | trim | int) >= 1
+    fail_msg: >-
+      {{ pve_hardening_root_ak_path }} on {{ inventory_hostname }} does not contain
+      at least one valid non-comment public key; refusing to disable SSH password
+      authentication.
+    quiet: true
+
+- name: Stat /etc/ssh/sshd_config without following symlinks
+  ansible.builtin.stat:
+    path: /etc/ssh/sshd_config
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: pve_hardening_sshd_config_stat
+  check_mode: false
+
+- name: Refuse missing or symlinked /etc/ssh/sshd_config
+  ansible.builtin.assert:
+    that:
+      - pve_hardening_sshd_config_stat.stat.exists
+      - not pve_hardening_sshd_config_stat.stat.islnk
+      - pve_hardening_sshd_config_stat.stat.isreg
+    fail_msg: >-
+      /etc/ssh/sshd_config is missing, a symlink, or not a regular file on
+      {{ inventory_hostname }}; nothing was changed.
+    quiet: true
+
+- name: Stat /etc/ssh/sshd_config.d without following symlinks
+  ansible.builtin.stat:
+    path: /etc/ssh/sshd_config.d
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: pve_hardening_sshd_dropin_dir_stat
+  check_mode: false
+
+- name: Refuse symlinked or non-directory /etc/ssh/sshd_config.d
+  ansible.builtin.assert:
+    that:
+      - >-
+        not (pve_hardening_sshd_dropin_dir_stat.stat.exists
+             and (pve_hardening_sshd_dropin_dir_stat.stat.islnk
+                  or not pve_hardening_sshd_dropin_dir_stat.stat.isdir))
+    fail_msg: >-
+      /etc/ssh/sshd_config.d is a symlink or not a directory on
+      {{ inventory_hostname }}; nothing was changed.
+    quiet: true
+
+- name: Stat SSH drop-in file without following symlinks
+  ansible.builtin.stat:
+    path: /etc/ssh/sshd_config.d/10-no-passwords.conf
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: pve_hardening_sshd_dropin_stat
+  check_mode: false
+
+- name: Refuse symlinked, non-regular, or hard-linked SSH drop-in file
+  ansible.builtin.assert:
+    that:
+      - >-
+        not (pve_hardening_sshd_dropin_stat.stat.exists
+             and (pve_hardening_sshd_dropin_stat.stat.islnk
+                  or not pve_hardening_sshd_dropin_stat.stat.isreg
+                  or (pve_hardening_sshd_dropin_stat.stat.nlink | int) != 1))
+    fail_msg: >-
+      /etc/ssh/sshd_config.d/10-no-passwords.conf is a symlink, non-regular, or
+      hard-linked on {{ inventory_hostname }}; nothing was changed.
+    quiet: true
+
+- name: Stat SSH systemd unit file
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /lib/systemd/system/ssh.service
+    - /usr/lib/systemd/system/ssh.service
+  register: pve_hardening_ssh_unit_stats
+  check_mode: false
+
+- name: Record whether ssh.service unit exists
+  ansible.builtin.set_fact:
+    pve_hardening_ssh_unit_exists: >-
+      {{ pve_hardening_ssh_unit_stats.results | selectattr('stat.exists') | list | length > 0 }}
+
+- name: Ensure /etc/ssh/sshd_config.d exists
+  ansible.builtin.file:
+    path: /etc/ssh/sshd_config.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Apply and validate SSH configuration with automatic rollback on failure
+  block:
+    - name: Ensure Include directive for sshd_config.d is present
+      ansible.builtin.lineinfile:
+        path: /etc/ssh/sshd_config
+        regexp: '^\s*Include\s+/etc/ssh/sshd_config\.d/\*\.conf\s*$'
+        line: "Include /etc/ssh/sshd_config.d/*.conf"
+        insertbefore: BOF
+        backup: true
+        validate: "sshd -t -f %s"
+      register: pve_hardening_sshd_include_result
+      notify: Reload sshd
+
+    - name: Deploy SSH password-disable drop-in
+      ansible.builtin.template:
+        src: "{{ pve_hardening_templates_dir }}/10-no-passwords.conf.j2"
+        dest: /etc/ssh/sshd_config.d/10-no-passwords.conf
+        owner: root
+        group: root
+        mode: "0644"
+        backup: true
+      register: pve_hardening_sshd_dropin_result
+      notify: Reload sshd
+
+    - name: Validate full sshd configuration before reloading
+      ansible.builtin.command:
+        argv: [sshd, -t]
+      check_mode: false
+      changed_when: false
+
+    - name: Query effective sshd configuration before reloading
+      ansible.builtin.command:
+        argv: [sshd, -T]
+      register: pve_hardening_sshd_effective
+      changed_when: false
+      when: not ansible_check_mode
+
+    - name: Verify effective sshd directives disable password auth and keep pubkey auth
+      ansible.builtin.assert:
+        that:
+          - >-
+            ('permitrootlogin prohibit-password' in pve_hardening_sshd_lines)
+            or ('permitrootlogin without-password' in pve_hardening_sshd_lines)
+          - "'passwordauthentication no' in pve_hardening_sshd_lines"
+          - "'kbdinteractiveauthentication no' in pve_hardening_sshd_lines"
+          - "'pubkeyauthentication yes' in pve_hardening_sshd_lines"
+          - >-
+            (pve_hardening_auth_methods | length == 0)
+            or (pve_hardening_auth_methods
+                | select('equalto', 'authenticationmethods any')
+                | list | length > 0)
+            or (pve_hardening_auth_methods
+                | map('regex_replace', '^authenticationmethods\s+', '')
+                | map('split')
+                | flatten
+                | select('equalto', 'publickey')
+                | list | length > 0)
+        fail_msg: >-
+          Effective sshd -T output on {{ inventory_hostname }} did not enforce all
+          required directives (PermitRootLogin prohibit-password,
+          PasswordAuthentication no, KbdInteractiveAuthentication no,
+          PubkeyAuthentication yes). Check for earlier-matching directives in
+          /etc/ssh/sshd_config (including Include placed after directives/Match)
+          or lexically earlier files in /etc/ssh/sshd_config.d/.
+        quiet: true
+      vars:
+        pve_hardening_sshd_lines: >-
+          {{ pve_hardening_sshd_effective.stdout_lines | map('trim') | map('lower') | list }}
+        pve_hardening_auth_methods: >-
+          {{ pve_hardening_sshd_lines | select('match', '^authenticationmethods\s+') | list }}
+      when: not ansible_check_mode
+  rescue:
+    - name: Restore previous /etc/ssh/sshd_config backup on validation failure
+      ansible.builtin.copy:
+        src: "{{ pve_hardening_sshd_include_result.backup }}"
+        dest: /etc/ssh/sshd_config
+        remote_src: true
+        owner: root
+        group: root
+        mode: "{{ pve_hardening_sshd_config_stat.stat.mode }}"
+      when:
+        - not ansible_check_mode
+        - pve_hardening_sshd_include_result is defined
+        - pve_hardening_sshd_include_result.backup is defined
+        - (pve_hardening_sshd_include_result.backup | length) > 0
+
+    - name: Restore previous SSH drop-in backup on validation failure
+      ansible.builtin.copy:
+        src: "{{ pve_hardening_sshd_dropin_result.backup_file }}"
+        dest: /etc/ssh/sshd_config.d/10-no-passwords.conf
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0644"
+      when:
+        - not ansible_check_mode
+        - pve_hardening_sshd_dropin_result is defined
+        - pve_hardening_sshd_dropin_result.backup_file is defined
+        - (pve_hardening_sshd_dropin_result.backup_file | length) > 0
+
+    - name: Remove newly created SSH drop-in on validation failure
+      ansible.builtin.file:
+        path: /etc/ssh/sshd_config.d/10-no-passwords.conf
+        state: absent
+      when:
+        - not ansible_check_mode
+        - not pve_hardening_sshd_dropin_stat.stat.exists
+        - pve_hardening_sshd_dropin_result is defined
+        - pve_hardening_sshd_dropin_result is changed
+
+    - name: Fail after rolling back unvalidated SSH changes
+      ansible.builtin.fail:
+        msg: >-
+          SSH configuration validation failed on {{ inventory_hostname }};
+          previous SSH files were restored and sshd was NOT reloaded.
+          Original error: {{ ansible_failed_result.msg | default('unknown') }}
+
+- name: Flush handlers to reload sshd with validated configuration
+  ansible.builtin.meta: flush_handlers

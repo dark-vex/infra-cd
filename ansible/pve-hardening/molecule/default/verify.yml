@@ -1,0 +1,545 @@
+---
+- name: Verify repository contracts for pve-hardening
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    role_dir: "{{ playbook_dir }}/../.."
+
+  tasks:
+    - name: Validate playbook, bootstrap, handlers, inventory, and group_vars contracts
+      ansible.builtin.command:
+        argv:
+          - "{{ ansible_playbook_python }}"
+          - -c
+          - |
+            import pathlib, re, sys, yaml
+            role = pathlib.Path(sys.argv[1])
+
+            playbook = yaml.safe_load((role / "playbook.yml").read_text())
+            bootstrap_text = (role / "bootstrap.yml").read_text()
+            bootstrap = yaml.safe_load(bootstrap_text)
+            bootstrap_tasks = yaml.safe_load((role / "tasks/bootstrap-user.yml").read_text())
+            handlers = yaml.safe_load((role / "handlers/main.yml").read_text())
+            inventory = yaml.safe_load((role / "inventory.yml").read_text())
+            group_vars = yaml.safe_load((role / "group_vars/all.yml").read_text())
+
+            assert playbook[0].get("connection") == "local"
+            assert playbook[1].get("remote_user") != "root"
+            assert (playbook[1].get("vars") or {}).get("ansible_user") != "root"
+            assert playbook[1].get("serial") == 1
+            assert playbook[1].get("any_errors_fatal") is True
+            assert "tasks/main.yml" in [t.get("ansible.builtin.import_tasks") for t in playbook[1]["tasks"]]
+
+            assert bootstrap[0].get("connection") == "local"
+            assert bootstrap[1].get("become") is False
+            assert bootstrap[1].get("remote_user") == "root"
+            assert (bootstrap[1].get("vars") or {}).get("ansible_user") == "root"
+            assert bootstrap[1].get("serial") == 1
+            assert bootstrap[1].get("any_errors_fatal") is True
+            assert "tasks/bootstrap-user.yml" in [t.get("ansible.builtin.import_tasks") for t in bootstrap[1]["tasks"]]
+            assert "community.general.onepassword" in bootstrap_text
+            assert "pve_hardening_ssh_key_field" in bootstrap_text
+            assert "_pve_hardening_fetched_keys" in bootstrap_text
+            assert group_vars["pve_hardening_ssh_key_field"] == "notesPlain"
+
+            for task in bootstrap_tasks:
+                user_mod = task.get("ansible.builtin.user")
+                if isinstance(user_mod, dict):
+                    assert user_mod.get("name") != "root"
+                for key in ("ansible.builtin.copy", "ansible.builtin.template", "ansible.builtin.lineinfile", "ansible.builtin.blockinfile"):
+                    mod = task.get(key)
+                    if isinstance(mod, dict):
+                        dest = str(mod.get("dest") or mod.get("path") or "")
+                        assert "sshd_config" not in dest
+
+            reload_sshd = [h for h in handlers if h.get("name") == "Reload sshd"]
+            assert len(reload_sshd) == 1, "Reload sshd handler missing"
+            assert reload_sshd[0]["ansible.builtin.systemd"]["state"] == "reloaded", "Reload sshd must use state: reloaded"
+
+            hosts = inventory["all"]["children"]["pve_nodes"]["hosts"]
+            assert hosts["rabbit-01-psp"]["pve_hardening_fail2ban_enabled"] is True
+            assert hosts["gozzi-pve"]["pve_hardening_fail2ban_enabled"] is False
+            assert hosts["hpelvisor"]["pve_hardening_fail2ban_enabled"] is False
+            for hname, hvars in hosts.items():
+                assert "ansible_host" not in (hvars or {}), f"{hname} must not hardcode ansible_host"
+
+            assert group_vars["pve_hardening_ansible_user"] == "ansible"
+            assert inventory["all"]["children"]["pve_nodes"]["vars"]["ansible_user"] == "{% raw %}{{ pve_hardening_ansible_user }}{% endraw %}"
+
+            # Ensure no IPv4 addresses leaked outside loopback/RFC1918/CGNAT defaults.
+            inv_text = (role / "inventory.yml").read_text()
+            assert not re.search(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", inv_text)
+          - "{{ role_dir }}"
+      changed_when: false
+
+- name: Verify SSH and fail2ban hardening state
+  hosts: all
+  become: true
+  gather_facts: true
+
+  vars_files:
+    - ../../group_vars/all.yml
+
+  tasks:
+    - name: Stat SSH drop-in file
+      ansible.builtin.stat:
+        path: /etc/ssh/sshd_config.d/10-no-passwords.conf
+        follow: false
+      register: ssh_dropin_stat
+
+    - name: Assert SSH drop-in permissions and ownership
+      ansible.builtin.assert:
+        that:
+          - ssh_dropin_stat.stat.exists
+          - not ssh_dropin_stat.stat.islnk
+          - ssh_dropin_stat.stat.isreg
+          - ssh_dropin_stat.stat.pw_name == 'root'
+          - ssh_dropin_stat.stat.gr_name == 'root'
+          - ssh_dropin_stat.stat.mode == '0644'
+
+    - name: Read SSH drop-in content
+      ansible.builtin.slurp:
+        src: /etc/ssh/sshd_config.d/10-no-passwords.conf
+      register: ssh_dropin_content
+
+    - name: Assert SSH drop-in directives
+      ansible.builtin.assert:
+        that:
+          - "'PermitRootLogin prohibit-password' in ssh_dropin_lines"
+          - "'PasswordAuthentication no' in ssh_dropin_lines"
+          - "'KbdInteractiveAuthentication no' in ssh_dropin_lines"
+      vars:
+        ssh_dropin_lines: "{{ (ssh_dropin_content.content | b64decode).splitlines() }}"
+
+    - name: Read /etc/ssh/sshd_config
+      ansible.builtin.slurp:
+        src: /etc/ssh/sshd_config
+      register: sshd_config_content
+
+    - name: Assert Include directive is present in /etc/ssh/sshd_config
+      ansible.builtin.assert:
+        that:
+          - (sshd_config_content.content | b64decode) is search('(?m)^\s*Include\s+/etc/ssh/sshd_config\.d/\*\.conf\s*$')
+
+    - name: Validate sshd configuration syntax
+      ansible.builtin.command:
+        argv: [sshd, -t]
+      changed_when: false
+
+    - name: Query effective sshd configuration
+      ansible.builtin.command:
+        argv: [sshd, -T]
+      register: sshd_effective
+      changed_when: false
+
+    - name: Assert effective sshd directives disable password auth
+      ansible.builtin.assert:
+        that:
+          - >-
+            ('permitrootlogin prohibit-password' in eff_lines)
+            or ('permitrootlogin without-password' in eff_lines)
+          - "'passwordauthentication no' in eff_lines"
+          - "'kbdinteractiveauthentication no' in eff_lines"
+      vars:
+        eff_lines: "{{ sshd_effective.stdout_lines | map('trim') | map('lower') | list }}"
+
+    - name: Gather package facts
+      ansible.builtin.package_facts:
+        manager: apt
+
+    - name: Assert fail2ban and python3-systemd are installed
+      ansible.builtin.assert:
+        that:
+          - "'fail2ban' in ansible_facts.packages"
+          - "'python3-systemd' in ansible_facts.packages"
+
+    - name: Stat fail2ban filter and jail files
+      ansible.builtin.stat:
+        path: "{{ item }}"
+        follow: false
+      loop:
+        - /etc/fail2ban/filter.d/proxmox.conf
+        - /etc/fail2ban/jail.d/10-pve-hardening.conf
+      register: f2b_files
+
+    - name: Assert fail2ban filter and jail permissions and ownership
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.isreg
+          - item.stat.pw_name == 'root'
+          - item.stat.gr_name == 'root'
+          - item.stat.mode == '0644'
+      loop: "{{ f2b_files.results }}"
+
+    - name: Read fail2ban jail configuration
+      ansible.builtin.slurp:
+        src: /etc/fail2ban/jail.d/10-pve-hardening.conf
+      register: f2b_jail_content
+
+    - name: Assert fail2ban jail covers sshd and proxmox port 8006 with scoped ignoreip
+      ansible.builtin.assert:
+        that:
+          - "'[DEFAULT]' not in f2b_jail_text"
+          - "'[sshd]' in f2b_jail_text"
+          - "'[proxmox]' in f2b_jail_text"
+          - "'port = 8006' in f2b_jail_text"
+          - "'backend = systemd' in f2b_jail_text"
+          - "'journalmatch = _SYSTEMD_UNIT=pvedaemon.service' in f2b_jail_text"
+          - "'maxretry = 5' in f2b_jail_text"
+          - "'findtime = 10m' in f2b_jail_text"
+          - "'bantime = 1h' in f2b_jail_text"
+          - "f2b_jail_text.count('100.64.0.0/10') == 2"
+      vars:
+        f2b_jail_text: "{{ f2b_jail_content.content | b64decode }}"
+
+    - name: Validate fail2ban configuration
+      ansible.builtin.command:
+        argv: [fail2ban-client, -t]
+      changed_when: false
+
+    - name: Test proxmox fail2ban regex matches IPv4, IPv6, and IPv4-mapped failures
+      ansible.builtin.command:
+        argv:
+          - fail2ban-regex
+          - "{{ item }}"
+          - /etc/fail2ban/filter.d/proxmox.conf
+      loop:
+        - "pvedaemon[1234]: authentication failure; rhost=203.0.113.10 user=root@pam msg=Authentication failure"
+        - "Dec 28 10:00:00 pve pvedaemon[1234]: authentication failure; rhost=::ffff:198.51.100.20 user=root@pam msg=invalid ticket"
+        - "pvedaemon[5678]: authentication failure; rhost=2001:db8::42 user=root@pam msg=Authentication failure"
+      register: f2b_regex_match
+      changed_when: false
+
+    - name: Assert each failure sample matched exactly once
+      ansible.builtin.assert:
+        that:
+          - "'Lines: 1 lines, 0 ignored, 1 matched, 0 missed' in item.stdout"
+      loop: "{{ f2b_regex_match.results }}"
+
+    - name: Test proxmox fail2ban regex ignores successful auth and misleading prefixes
+      ansible.builtin.command:
+        argv:
+          - fail2ban-regex
+          - "{{ item }}"
+          - /etc/fail2ban/filter.d/proxmox.conf
+      loop:
+        - "pvedaemon[1234]: successful auth for user 'root@pam'"
+        - "sshd[99]: fake pvedaemon[1234]: authentication failure; rhost=203.0.113.10 user=root@pam msg=Authentication failure"
+      register: f2b_regex_nomatch
+      changed_when: false
+
+    - name: Assert non-failure samples did not match
+      ansible.builtin.assert:
+        that:
+          - "'Lines: 1 lines, 0 ignored, 0 matched, 1 missed' in item.stdout"
+      loop: "{{ f2b_regex_nomatch.results }}"
+
+    - name: Check fail2ban systemd service state
+      ansible.builtin.systemd:
+        name: fail2ban
+      register: f2b_service_info
+
+    - name: Assert fail2ban service is enabled
+      ansible.builtin.assert:
+        that:
+          - f2b_service_info.status.UnitFileState == "enabled"
+
+- name: Verify preflight and SSH safety guards fail closed
+  hosts: all
+  become: true
+  gather_facts: true
+
+  vars:
+    pve_hardening_templates_dir: "{{ playbook_dir }}/../../templates"
+
+  vars_files:
+    - ../../group_vars/all.yml
+
+  tasks:
+    - name: Refuse LXC container target
+      block:
+        - name: Import main tasks with mocked LXC fact (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/main.yml
+          vars:
+            ansible_facts:
+              os_family: Debian
+              virtualization_type: lxc
+              hostname: "{{ inventory_hostname }}"
+        - name: Fail if LXC target was accepted
+          ansible.builtin.fail:
+            msg: "SENTINEL: Expected container refusal"
+      rescue:
+        - name: Confirm container refusal
+          ansible.builtin.assert:
+            that:
+              - "'SENTINEL:' not in (ansible_failed_result.msg | default(''))"
+              - "'not inside a container' in ansible_failed_result.msg"
+
+    - name: Refuse hostname mismatch
+      block:
+        - name: Import main tasks with mismatched expected hostname (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/main.yml
+          vars:
+            pve_hardening_expected_hostname: definitely-not-this-host
+        - name: Fail if hostname mismatch was accepted
+          ansible.builtin.fail:
+            msg: "SENTINEL: Expected hostname refusal"
+      rescue:
+        - name: Confirm hostname mismatch refusal
+          ansible.builtin.assert:
+            that:
+              - "'SENTINEL:' not in (ansible_failed_result.msg | default(''))"
+              - "'Expected hostname' in ansible_failed_result.msg"
+
+    - name: Accept standard Proxmox /etc/pve/priv/authorized_keys symlink
+      block:
+        - name: Save original /root/.ssh/authorized_keys
+          ansible.builtin.slurp:
+            src: /root/.ssh/authorized_keys
+          register: orig_pve_ak
+
+        - name: Create mock /etc/pve/priv directory
+          ansible.builtin.file:
+            path: /etc/pve/priv
+            state: directory
+            owner: root
+            group: root
+            mode: "0700"
+
+        - name: Place valid key at /etc/pve/priv/authorized_keys
+          ansible.builtin.copy:
+            dest: /etc/pve/priv/authorized_keys
+            content: "{{ orig_pve_ak.content | b64decode }}"
+            owner: root
+            group: root
+            mode: "0600"
+
+        - name: Replace /root/.ssh/authorized_keys with standard Proxmox symlink
+          ansible.builtin.file:
+            src: /etc/pve/priv/authorized_keys
+            dest: /root/.ssh/authorized_keys
+            state: link
+            force: true
+
+        - name: Run SSH tasks against standard Proxmox symlink (expected to succeed)
+          ansible.builtin.import_tasks: ../../tasks/ssh.yml
+          vars:
+            pve_hardening_allow_locked_root: true
+      always:
+        - name: Restore regular /root/.ssh/authorized_keys
+          ansible.builtin.file:
+            path: /root/.ssh/authorized_keys
+            state: absent
+          when: orig_pve_ak is defined
+
+        - name: Rewrite original /root/.ssh/authorized_keys content
+          ansible.builtin.copy:
+            dest: /root/.ssh/authorized_keys
+            content: "{{ orig_pve_ak.content | b64decode }}"
+            owner: root
+            group: root
+            mode: "0600"
+          when: orig_pve_ak is defined
+
+        - name: Remove mock /etc/pve directory
+          ansible.builtin.file:
+            path: /etc/pve
+            state: absent
+
+    - name: Refuse untrusted /root/.ssh/authorized_keys symlink
+      block:
+        - name: Save original /root/.ssh/authorized_keys before symlink refusal
+          ansible.builtin.slurp:
+            src: /root/.ssh/authorized_keys
+          register: orig_badlink_ak
+
+        - name: Create disposable untrusted key target
+          ansible.builtin.copy:
+            dest: /var/tmp/untrusted-authorized-keys
+            content: "{{ orig_badlink_ak.content | b64decode }}"
+            owner: root
+            group: root
+            mode: "0600"
+
+        - name: Replace /root/.ssh/authorized_keys with untrusted symlink
+          ansible.builtin.file:
+            src: /var/tmp/untrusted-authorized-keys
+            dest: /root/.ssh/authorized_keys
+            state: link
+            force: true
+
+        - name: Run SSH tasks against untrusted symlink (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/ssh.yml
+          vars:
+            pve_hardening_allow_locked_root: true
+        - name: Fail if untrusted symlink was accepted
+          ansible.builtin.fail:
+            msg: "SENTINEL: Expected untrusted symlink refusal"
+      rescue:
+        - name: Confirm untrusted symlink refusal
+          ansible.builtin.assert:
+            that:
+              - "'SENTINEL:' not in (ansible_failed_result.msg | default(''))"
+              - "'untrusted symlink' in ansible_failed_result.msg"
+      always:
+        - name: Remove untrusted symlink
+          ansible.builtin.file:
+            path: /root/.ssh/authorized_keys
+            state: absent
+          when: orig_badlink_ak is defined
+
+        - name: Restore original /root/.ssh/authorized_keys after symlink refusal
+          ansible.builtin.copy:
+            dest: /root/.ssh/authorized_keys
+            content: "{{ orig_badlink_ak.content | b64decode }}"
+            owner: root
+            group: root
+            mode: "0600"
+          when: orig_badlink_ak is defined
+
+        - name: Remove disposable untrusted key target
+          ansible.builtin.file:
+            path: /var/tmp/untrusted-authorized-keys
+            state: absent
+
+    - name: Refuse comment-only /root/.ssh/authorized_keys
+      block:
+        - name: Save original /root/.ssh/authorized_keys
+          ansible.builtin.slurp:
+            src: /root/.ssh/authorized_keys
+          register: orig_root_ak
+
+        - name: Replace /root/.ssh/authorized_keys with comment only
+          ansible.builtin.copy:
+            dest: /root/.ssh/authorized_keys
+            content: "# only a comment\n\n"
+            owner: root
+            group: root
+            mode: "0600"
+
+        - name: Run SSH tasks against comment-only authorized_keys (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/ssh.yml
+          vars:
+            pve_hardening_allow_locked_root: true
+        - name: Fail if comment-only authorized_keys was accepted
+          ansible.builtin.fail:
+            msg: "SENTINEL: Expected authorized_keys refusal"
+      rescue:
+        - name: Confirm authorized_keys refusal
+          ansible.builtin.assert:
+            that:
+              - "'SENTINEL:' not in (ansible_failed_result.msg | default(''))"
+              - "'at least one valid non-comment public key' in ansible_failed_result.msg"
+      always:
+        - name: Restore original /root/.ssh/authorized_keys
+          ansible.builtin.copy:
+            dest: /root/.ssh/authorized_keys
+            content: "{{ orig_root_ak.content | b64decode }}"
+            owner: root
+            group: root
+            mode: "0600"
+          when: orig_root_ak is defined
+
+    - name: Refuse locked root password unless explicitly allowed
+      block:
+        - name: Save original root shadow entry
+          ansible.builtin.getent:
+            database: shadow
+            key: root
+          no_log: true
+
+        - name: Store original root shadow hash
+          ansible.builtin.set_fact:
+            orig_root_hash: "{{ ansible_facts['getent_shadow']['root'][0] }}"
+          no_log: true
+
+        - name: Lock root password temporarily
+          ansible.builtin.user:
+            name: root
+            password_lock: true
+          no_log: true
+
+        - name: Run SSH tasks with locked root (expected to fail)
+          ansible.builtin.import_tasks: ../../tasks/ssh.yml
+        - name: Fail if locked root was accepted
+          ansible.builtin.fail:
+            msg: "SENTINEL: Expected locked root refusal"
+      rescue:
+        - name: Confirm locked root refusal
+          ansible.builtin.assert:
+            that:
+              - "'SENTINEL:' not in (ansible_failed_result.msg | default(''))"
+              - "'console fallback' in ansible_failed_result.msg"
+      always:
+        - name: Restore original root shadow hash and unlock root
+          ansible.builtin.user:
+            name: root
+            password: "{{ orig_root_hash }}"
+            password_lock: false
+          when: orig_root_hash is defined
+          no_log: true
+
+        - name: Confirm root password was restored to status P
+          ansible.builtin.command:
+            argv: [passwd, -S, root]
+          register: root_status_restored
+          changed_when: false
+          failed_when: root_status_restored.stdout.split()[1] != 'P'
+          when: orig_root_hash is defined
+
+- name: Verify bootstrap-user.yml lifecycle and root preservation
+  hosts: all
+  become: true
+  gather_facts: true
+
+  vars:
+    fake_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBTGIUy4+nTUQxMKW/SCz1PYE5JBK86OVx1XQh7fMXde molecule-boot@example.invalid"
+
+  vars_files:
+    - ../../group_vars/all.yml
+
+  tasks:
+    - name: Refuse root username in bootstrap-user.yml
+      block:
+        - name: Run bootstrap with root user (expected to fail)
+          ansible.builtin.include_tasks: ../../tasks/bootstrap-user.yml
+          vars:
+            pve_hardening_expected_hostname: "{{ ansible_facts['hostname'] }}"
+            pve_hardening_ansible_user: root
+            pve_hardening_ansible_authorized_keys: ["{{ fake_key }}"]
+        - name: Fail if root user was accepted
+          ansible.builtin.fail:
+            msg: "SENTINEL: Expected root user refusal"
+      rescue:
+        - name: Confirm root user refusal
+          ansible.builtin.assert:
+            that:
+              - "'SENTINEL:' not in (ansible_failed_result.msg | default(''))"
+              - "'valid non-root Unix username' in ansible_failed_result.msg"
+
+    - name: Bootstrap non-root ansible user
+      ansible.builtin.include_tasks: ../../tasks/bootstrap-user.yml
+      vars:
+        pve_hardening_expected_hostname: "{{ ansible_facts['hostname'] }}"
+        pve_hardening_ansible_authorized_keys: ["{{ fake_key }}"]
+
+    - name: Verify ansible user UID >= 1000 and sudo works
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ pve_hardening_ansible_user }}"
+
+    - name: Assert UID >= 1000 and managed GECOS comment
+      ansible.builtin.assert:
+        that:
+          - (ansible_facts['getent_passwd'][pve_hardening_ansible_user][1] | int) >= 1000
+          - ansible_facts['getent_passwd'][pve_hardening_ansible_user][3] == 'Managed by ansible/pve-hardening'
+
+    - name: Confirm root password is still usable (status P)
+      ansible.builtin.command:
+        argv: [passwd, -S, root]
+      register: root_status_after_boot
+      changed_when: false
+      failed_when: root_status_after_boot.stdout.split()[1] != 'P'
