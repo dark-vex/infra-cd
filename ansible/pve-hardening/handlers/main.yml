@@ -6,11 +6,3 @@
   when:
     - pve_hardening_manage_services | bool
     - not ansible_check_mode or (pve_hardening_ssh_unit_exists | default(false))
-
-- name: Reload fail2ban
-  ansible.builtin.systemd:
-    name: fail2ban
-    state: reloaded
-  when:
-    - pve_hardening_manage_services | bool
-    - not ansible_check_mode or (pve_hardening_fail2ban_unit_exists | default(false))

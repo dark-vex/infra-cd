@@ -1,9 +1,0 @@
-# Managed by ansible/pve-hardening
-# Matches Proxmox VE pvedaemon authentication failures logged to journald.
-[INCLUDES]
-before = common.conf
-
-[Definition]
-_daemon = pvedaemon
-failregex = ^%(__prefix_line)sauthentication failure; rhost=<ADDR> user=\S+ msg=.*$
-ignoreregex =

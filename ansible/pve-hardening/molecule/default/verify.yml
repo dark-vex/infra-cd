@@ -59,22 +59,23 @@
             assert reload_sshd[0]["ansible.builtin.systemd"]["state"] == "reloaded", "Reload sshd must use state: reloaded"
 
             hosts = inventory["all"]["children"]["pve_nodes"]["hosts"]
-            assert hosts["rabbit-01-psp"]["pve_hardening_fail2ban_enabled"] is True
-            assert hosts["gozzi-pve"]["pve_hardening_fail2ban_enabled"] is False
-            assert hosts["hpelvisor"]["pve_hardening_fail2ban_enabled"] is False
+            assert set(hosts.keys()) == {"rabbit-01-psp", "gozzi-pve", "hpelvisor"}
             for hname, hvars in hosts.items():
                 assert "ansible_host" not in (hvars or {}), f"{hname} must not hardcode ansible_host"
+                assert not any("fail2ban" in k.lower() for k in (hvars or {})), f"{hname} must not define fail2ban vars"
+            assert not any("fail2ban" in k.lower() for k in group_vars), "group_vars must not define fail2ban vars"
+            assert not (role / "tasks/fail2ban.yml").exists()
 
             assert group_vars["pve_hardening_ansible_user"] == "ansible"
             assert inventory["all"]["children"]["pve_nodes"]["vars"]["ansible_user"] == "{% raw %}{{ pve_hardening_ansible_user }}{% endraw %}"
 
-            # Ensure no IPv4 addresses leaked outside loopback/RFC1918/CGNAT defaults.
+            # Ensure no IPv4 addresses leaked into inventory.yml.
             inv_text = (role / "inventory.yml").read_text()
             assert not re.search(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", inv_text)
           - "{{ role_dir }}"
       changed_when: false
 
-- name: Verify SSH and fail2ban hardening state
+- name: Verify SSH hardening state
   hosts: all
   become: true
   gather_facts: true
@@ -144,108 +145,6 @@
           - "'kbdinteractiveauthentication no' in eff_lines"
       vars:
         eff_lines: "{{ sshd_effective.stdout_lines | map('trim') | map('lower') | list }}"
-
-    - name: Gather package facts
-      ansible.builtin.package_facts:
-        manager: apt
-
-    - name: Assert fail2ban and python3-systemd are installed
-      ansible.builtin.assert:
-        that:
-          - "'fail2ban' in ansible_facts.packages"
-          - "'python3-systemd' in ansible_facts.packages"
-
-    - name: Stat fail2ban filter and jail files
-      ansible.builtin.stat:
-        path: "{{ item }}"
-        follow: false
-      loop:
-        - /etc/fail2ban/filter.d/proxmox.conf
-        - /etc/fail2ban/jail.d/10-pve-hardening.conf
-      register: f2b_files
-
-    - name: Assert fail2ban filter and jail permissions and ownership
-      ansible.builtin.assert:
-        that:
-          - item.stat.exists
-          - item.stat.isreg
-          - item.stat.pw_name == 'root'
-          - item.stat.gr_name == 'root'
-          - item.stat.mode == '0644'
-      loop: "{{ f2b_files.results }}"
-
-    - name: Read fail2ban jail configuration
-      ansible.builtin.slurp:
-        src: /etc/fail2ban/jail.d/10-pve-hardening.conf
-      register: f2b_jail_content
-
-    - name: Assert fail2ban jail covers sshd and proxmox port 8006 with scoped ignoreip
-      ansible.builtin.assert:
-        that:
-          - "'[DEFAULT]' not in f2b_jail_text"
-          - "'[sshd]' in f2b_jail_text"
-          - "'[proxmox]' in f2b_jail_text"
-          - "'port = 8006' in f2b_jail_text"
-          - "'backend = systemd' in f2b_jail_text"
-          - "'journalmatch = _SYSTEMD_UNIT=pvedaemon.service' in f2b_jail_text"
-          - "'maxretry = 5' in f2b_jail_text"
-          - "'findtime = 10m' in f2b_jail_text"
-          - "'bantime = 1h' in f2b_jail_text"
-          - "f2b_jail_text.count('100.64.0.0/10') == 2"
-      vars:
-        f2b_jail_text: "{{ f2b_jail_content.content | b64decode }}"
-
-    - name: Validate fail2ban configuration
-      ansible.builtin.command:
-        argv: [fail2ban-client, -t]
-      changed_when: false
-
-    - name: Test proxmox fail2ban regex matches IPv4, IPv6, and IPv4-mapped failures
-      ansible.builtin.command:
-        argv:
-          - fail2ban-regex
-          - "{{ item }}"
-          - /etc/fail2ban/filter.d/proxmox.conf
-      loop:
-        - "pvedaemon[1234]: authentication failure; rhost=203.0.113.10 user=root@pam msg=Authentication failure"
-        - "Dec 28 10:00:00 pve pvedaemon[1234]: authentication failure; rhost=::ffff:198.51.100.20 user=root@pam msg=invalid ticket"
-        - "pvedaemon[5678]: authentication failure; rhost=2001:db8::42 user=root@pam msg=Authentication failure"
-      register: f2b_regex_match
-      changed_when: false
-
-    - name: Assert each failure sample matched exactly once
-      ansible.builtin.assert:
-        that:
-          - "'Lines: 1 lines, 0 ignored, 1 matched, 0 missed' in item.stdout"
-      loop: "{{ f2b_regex_match.results }}"
-
-    - name: Test proxmox fail2ban regex ignores successful auth and misleading prefixes
-      ansible.builtin.command:
-        argv:
-          - fail2ban-regex
-          - "{{ item }}"
-          - /etc/fail2ban/filter.d/proxmox.conf
-      loop:
-        - "pvedaemon[1234]: successful auth for user 'root@pam'"
-        - "sshd[99]: fake pvedaemon[1234]: authentication failure; rhost=203.0.113.10 user=root@pam msg=Authentication failure"
-      register: f2b_regex_nomatch
-      changed_when: false
-
-    - name: Assert non-failure samples did not match
-      ansible.builtin.assert:
-        that:
-          - "'Lines: 1 lines, 0 ignored, 0 matched, 1 missed' in item.stdout"
-      loop: "{{ f2b_regex_nomatch.results }}"
-
-    - name: Check fail2ban systemd service state
-      ansible.builtin.systemd:
-        name: fail2ban
-      register: f2b_service_info
-
-    - name: Assert fail2ban service is enabled
-      ansible.builtin.assert:
-        that:
-          - f2b_service_info.status.UnitFileState == "enabled"
 
 - name: Verify preflight and SSH safety guards fail closed
   hosts: all

@@ -1,16 +1,18 @@
 # ansible/pve-hardening
 
-Hardens SSH on the three Proxmox VE nodes (`rabbit-01-psp`, `gozzi-pve`, `hpelvisor`) and configures `fail2ban` rate-limiting for `sshd` and `pvedaemon` (port `8006`) on `rabbit-01-psp` (CODE-154).
+Hardens SSH (key-only authentication via drop-in) on the three Proxmox VE nodes (`rabbit-01-psp`, `gozzi-pve`, `hpelvisor`) (CODE-154).
+
+This playbook intentionally does **not** manage `fail2ban`: `rabbit-01-psp` already runs CrowdSec for brute-force protection, while `gozzi-pve` and `hpelvisor` are internal/LAN/tailnet-only and do not need `fail2ban` or CrowdSec.
 
 No private IPs, FQDNs, or 1Password item UUIDs are committed in this directory. Pass `-e ansible_host=<addr>` with an explicit `--limit <host>`, or create encrypted `host_vars/<host>.sops.yaml` files before running.
 
 ## What It Configures
 
-| Host | SSH password-disable drop-in | `fail2ban` (`sshd` + `pvedaemon:8006`) |
+| Host | SSH password-disable drop-in | Brute-force protection (out of scope) |
 |---|---|---|
-| `rabbit-01-psp` | Yes (`/etc/ssh/sshd_config.d/10-no-passwords.conf`) | **Enabled** |
-| `gozzi-pve` | Yes (`/etc/ssh/sshd_config.d/10-no-passwords.conf`) | Disabled |
-| `hpelvisor` | Yes (`/etc/ssh/sshd_config.d/10-no-passwords.conf`) | Disabled |
+| `rabbit-01-psp` | Yes (`/etc/ssh/sshd_config.d/10-no-passwords.conf`) | Already runs CrowdSec |
+| `gozzi-pve` | Yes (`/etc/ssh/sshd_config.d/10-no-passwords.conf`) | Internal/LAN/tailnet-only (not needed) |
+| `hpelvisor` | Yes (`/etc/ssh/sshd_config.d/10-no-passwords.conf`) | Internal/LAN/tailnet-only (not needed) |
 
 - **SSH (`tasks/ssh.yml`)**:
   - Fails closed if `passwd -S root` is not `P` (unless `-e pve_hardening_allow_locked_root=true` is passed explicitly) so web/physical console fallback exists.
@@ -21,13 +23,8 @@ No private IPs, FQDNs, or 1Password item UUIDs are committed in this directory. 
     - `PasswordAuthentication no`
     - `KbdInteractiveAuthentication no`
   - Runs `sshd -t` and verifies effective settings (`PermitRootLogin`, `PasswordAuthentication`, `KbdInteractiveAuthentication`, `PubkeyAuthentication yes`, and `AuthenticationMethods` if set) via `sshd -T` **before** flushing **`Reload sshd`** (strictly `state: reloaded`, never `restarted`), rolling back modified SSH files automatically on validation failure.
-- **`fail2ban` (`tasks/fail2ban.yml`, when `pve_hardening_fail2ban_enabled: true`)**:
-  - Installs `fail2ban` and `python3-systemd` with `policy_rc_d: 101` so package postinst does not start with stock defaults before managed configs are deployed.
-  - Deploys `/etc/fail2ban/filter.d/proxmox.conf` (anchored via `common.conf` `_daemon = pvedaemon` and `<ADDR>`) matching `pvedaemon` authentication failures.
-  - Deploys `/etc/fail2ban/jail.d/10-pve-hardening.conf` for `sshd` (port `ssh`, `backend = systemd`) and `proxmox` (port `8006`, `backend = systemd`, `journalmatch = _SYSTEMD_UNIT=pvedaemon.service`, `maxretry = 5`, `findtime = 10m`, `bantime = 1h`, with `ignoreip` scoped to those two jails rather than `[DEFAULT]`, defaulting to loopback, RFC1918, and `100.64.0.0/10`).
-  - Validates with `fail2ban-client -t` before enabling/starting/reloading.
 
-> **Check-mode note:** During `--check`, templates are not written to disk, so `sshd -t` and `fail2ban-client -t` validate the **existing** on-disk configuration (and `sshd -T` runs only on apply). Both `playbook.yml` and `bootstrap.yml` enforce single-host rollout (`--limit <host>`) unless `-e pve_hardening_allow_multi_host=true` is passed.
+> **Check-mode note:** During `--check`, templates are not written to disk, so `sshd -t` validates the **existing** on-disk configuration (and `sshd -T` runs only on apply). Both `playbook.yml` and `bootstrap.yml` enforce single-host rollout (`--limit <host>`) unless `-e pve_hardening_allow_multi_host=true` is passed.
 
 ## Pre-Rollout Checklist
 
@@ -66,7 +63,7 @@ ansible-playbook -i inventory.yml playbook.yml --limit gozzi-pve -e ansible_host
 ansible-playbook -i inventory.yml playbook.yml --limit hpelvisor -e ansible_host=<hpelvisor-addr> --check --diff
 ansible-playbook -i inventory.yml playbook.yml --limit hpelvisor -e ansible_host=<hpelvisor-addr>
 
-# 3. rabbit-01-psp (SSH drop-in + fail2ban for sshd and pvedaemon:8006)
+# 3. rabbit-01-psp (SSH drop-in only; already runs CrowdSec)
 ansible-playbook -i inventory.yml playbook.yml --limit rabbit-01-psp -e ansible_host=<rabbit-addr> --check --diff
 ansible-playbook -i inventory.yml playbook.yml --limit rabbit-01-psp -e ansible_host=<rabbit-addr>
 ```
@@ -74,8 +71,7 @@ ansible-playbook -i inventory.yml playbook.yml --limit rabbit-01-psp -e ansible_
 - **Session C (verify before closing Session A)**:
   1. Open a **new** SSH session with your key (`ssh ansible@<addr>` and `ssh root@<addr>`).
   2. Confirm password auth is rejected: `ssh -o PubkeyAuthentication=no -o PreferredAuthentications=password,keyboard-interactive root@<addr>`.
-  3. On `rabbit-01-psp`, confirm both jails are active: `sudo fail2ban-client status sshd` and `sudo fail2ban-client status proxmox`.
-  4. Only then close Session A.
+  3. Only then close Session A.
 
 ## Rollback (From Session A or Console)
 
@@ -86,11 +82,6 @@ rm -f /etc/ssh/sshd_config.d/10-no-passwords.conf
 # restore the timestamped backup created by Ansible (backup: true):
 ls -la /etc/ssh/sshd_config.* /etc/ssh/sshd_config.d/10-no-passwords.conf.*
 sshd -t && systemctl reload ssh
-
-# On rabbit-01-psp, remove only the managed fail2ban drop-ins if reverting
-# (restore timestamped backups or disable fail2ban only if it was not active before):
-rm -f /etc/fail2ban/jail.d/10-pve-hardening.conf /etc/fail2ban/filter.d/proxmox.conf
-fail2ban-client -t && systemctl reload fail2ban
 ```
 
 ## Validation

@@ -1,7 +1,7 @@
 ---
-# Hardens SSH (disables password auth via drop-in) on Proxmox VE nodes and,
-# when enabled per-host (rabbit-01-psp), configures fail2ban for sshd and
-# pvedaemon (port 8006).
+# Hardens SSH (disables password auth via drop-in) on Proxmox VE nodes.
+# Does not manage fail2ban (rabbit-01-psp already runs CrowdSec; gozzi-pve and
+# hpelvisor are internal/tailnet-only).
 #
 # Always run one node at a time with --limit, check mode first, and a second
 # open root SSH/console session as rollback safety (see README.md).
@@ -25,7 +25,7 @@
       run_once: true
       when: not (pve_hardening_allow_multi_host | default(false) | bool)
 
-- name: Harden Proxmox VE SSH and fail2ban
+- name: Harden Proxmox VE SSH
   hosts: pve_nodes
   become: true
   gather_facts: true

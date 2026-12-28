@@ -7,9 +7,6 @@ all:
       vars:
         ansible_user: "{{ pve_hardening_ansible_user }}"
       hosts:
-        rabbit-01-psp:
-          pve_hardening_fail2ban_enabled: true
-        gozzi-pve:
-          pve_hardening_fail2ban_enabled: false
-        hpelvisor:
-          pve_hardening_fail2ban_enabled: false
+        rabbit-01-psp: {}
+        gozzi-pve: {}
+        hpelvisor: {}

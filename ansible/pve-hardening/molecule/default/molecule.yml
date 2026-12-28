@@ -24,7 +24,6 @@ provisioner:
     host_vars:
       pve-hardening-test:
         ansible_python_interpreter: /usr/bin/python3
-        pve_hardening_fail2ban_enabled: true
 verifier:
   name: ansible
 scenario:

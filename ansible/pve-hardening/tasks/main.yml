@@ -26,7 +26,3 @@
 
 - name: Apply SSH hardening tasks
   ansible.builtin.import_tasks: ssh.yml
-
-- name: Apply fail2ban hardening tasks
-  ansible.builtin.import_tasks: fail2ban.yml
-  when: pve_hardening_fail2ban_enabled | default(false) | bool

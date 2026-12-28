@@ -17,19 +17,5 @@ pve_hardening_ssh_key_field: notesPlain
 # for web/physical console fallback before disabling SSH password auth.
 pve_hardening_allow_locked_root: false
 
-# fail2ban defaults (enabled per-host in inventory.yml; currently rabbit-01-psp).
-pve_hardening_fail2ban_enabled: false
-pve_hardening_fail2ban_maxretry: 5
-pve_hardening_fail2ban_findtime: 10m
-pve_hardening_fail2ban_bantime: 1h
-# Loopback, RFC1918, and CGNAT/Tailscale only — no private public IPs committed.
-pve_hardening_fail2ban_ignoreip:
-  - "127.0.0.1/8"
-  - "::1"
-  - "10.0.0.0/8"
-  - "172.16.0.0/12"
-  - "192.168.0.0/16"
-  - "100.64.0.0/10"
-
 # Set to false only when testing without systemd service management.
 pve_hardening_manage_services: true
