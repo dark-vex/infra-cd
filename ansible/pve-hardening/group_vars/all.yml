@@ -1,0 +1,21 @@
+---
+# Non-secret defaults for ansible/pve-hardening (CODE-154).
+# Kept in group_vars/ rather than defaults/ because playbooks use flat
+# import_tasks (see ansible/CLAUDE.md).
+
+# Dedicated non-root sudo user created by bootstrap.yml.
+pve_hardening_ansible_user: ansible
+pve_hardening_ansible_adopt_existing: false
+
+# 1Password Connect settings used only by bootstrap.yml. Do NOT commit item
+# UUIDs here; pass pve_hardening_ssh_key_items via -e or encrypted host_vars.
+pve_hardening_1password_vault: k8s_secrets
+pve_hardening_ssh_key_items: []
+pve_hardening_ssh_key_field: notesPlain
+
+# SSH hardening safety guard: require root to have a usable password (status P)
+# for web/physical console fallback before disabling SSH password auth.
+pve_hardening_allow_locked_root: false
+
+# Set to false only when testing without systemd service management.
+pve_hardening_manage_services: true

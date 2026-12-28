@@ -1,0 +1,24 @@
+---
+- name: Converge
+  hosts: all
+  become: true
+  gather_facts: true
+
+  vars:
+    pve_hardening_templates_dir: "{{ playbook_dir }}/../../templates"
+
+  vars_files:
+    - ../../group_vars/all.yml
+
+  tasks:
+    # set_fact outranks vars_files; match the test container hostname.
+    - name: Configure Molecule host facts
+      ansible.builtin.set_fact:
+        pve_hardening_expected_hostname: "{{ ansible_facts['hostname'] }}"
+
+    - name: Run Proxmox hardening tasks
+      ansible.builtin.import_tasks: ../../tasks/main.yml
+
+  handlers:
+    - name: Import handlers
+      ansible.builtin.import_tasks: ../../handlers/main.yml

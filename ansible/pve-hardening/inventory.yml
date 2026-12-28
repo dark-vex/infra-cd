@@ -1,0 +1,12 @@
+---
+# No private IPs or FQDNs are committed here. Pass -e ansible_host=<addr> with
+# --limit <host>, or add encrypted host_vars/<host>.sops.yaml before running.
+all:
+  children:
+    pve_nodes:
+      vars:
+        ansible_user: "{{ pve_hardening_ansible_user }}"
+      hosts:
+        rabbit-01-psp: {}
+        gozzi-pve: {}
+        hpelvisor: {}

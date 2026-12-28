@@ -1,0 +1,8 @@
+---
+- name: Reload sshd
+  ansible.builtin.systemd:
+    name: ssh
+    state: reloaded
+  when:
+    - pve_hardening_manage_services | bool
+    - not ansible_check_mode or (pve_hardening_ssh_unit_exists | default(false))

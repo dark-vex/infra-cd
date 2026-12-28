@@ -1,0 +1,117 @@
+---
+# One-off workstation bootstrap (CODE-154): creates the dedicated non-root sudo
+# user that playbook.yml connects as on Proxmox VE nodes and installs the
+# managed SSH public keys. Leaves root's password and SSH configuration untouched.
+#
+# Always run one host at a time with explicit --limit and host address:
+#   ansible-playbook -i inventory.yml bootstrap.yml --limit <host> \
+#     -e ansible_host=<addr> \
+#     -e '{"pve_hardening_ssh_key_items":["<item-1>","<item-2>"]}' \
+#     --check --diff
+#
+# Precedence: ansible_user is pinned to root in play vars below because
+# inventory vars would otherwise override -u and remote_user.
+#
+# SSH public keys are fetched from 1Password via Connect (OP_CONNECT_HOST /
+# OP_CONNECT_TOKEN in the environment). No item UUIDs are committed to git.
+- name: Verify bootstrap targets a single host
+  hosts: pve_nodes
+  connection: local
+  become: false
+  gather_facts: false
+  any_errors_fatal: true
+
+  tasks:
+    - name: Enforce single-host rollout unless explicitly overridden
+      ansible.builtin.assert:
+        that:
+          - (ansible_play_hosts_all | length) == 1
+        fail_msg: >-
+          bootstrap.yml must target exactly one host at a time (got
+          {{ ansible_play_hosts_all | length }}: {{ ansible_play_hosts_all | join(', ') }}).
+          Pass --limit <host> or set -e pve_hardening_allow_multi_host=true.
+        quiet: true
+      run_once: true
+      when: not (pve_hardening_allow_multi_host | default(false) | bool)
+
+- name: Bootstrap the pve-hardening ansible user
+  hosts: pve_nodes
+  become: false
+  gather_facts: true
+  remote_user: root
+  serial: 1
+  any_errors_fatal: true
+
+  vars:
+    ansible_user: root
+
+  pre_tasks:
+    - name: Verify SSH key source is configured before 1Password lookup
+      ansible.builtin.assert:
+        that:
+          - >-
+            (pve_hardening_ansible_authorized_keys is defined
+             and (pve_hardening_ansible_authorized_keys | length) > 0)
+            or
+            (pve_hardening_ssh_key_items is defined
+             and pve_hardening_ssh_key_items is sequence
+             and pve_hardening_ssh_key_items is not string
+             and (pve_hardening_ssh_key_items | length) > 0)
+        fail_msg: >-
+          Set pve_hardening_ssh_key_items (list of 1Password item names/IDs) or
+          override pve_hardening_ansible_authorized_keys before running
+          bootstrap.yml.
+        quiet: true
+
+    - name: Record whether SSH keys must be fetched from 1Password Connect
+      ansible.builtin.set_fact:
+        _pve_hardening_need_key_lookup: >-
+          {{ pve_hardening_ansible_authorized_keys is not defined
+             or (pve_hardening_ansible_authorized_keys | length) == 0 }}
+        _pve_hardening_fetched_keys: []
+
+    # Accumulate into _pve_hardening_fetched_keys (NOT the variable tested in `when:`),
+    # because Ansible re-evaluates block-level `when:` on every loop iteration.
+    - name: Resolve managed SSH public keys from 1Password Connect
+      when: _pve_hardening_need_key_lookup | bool
+      block:
+        - name: Fetch SSH public key items from 1Password Connect
+          ansible.builtin.set_fact:
+            _pve_hardening_fetched_keys: >-
+              {{ _pve_hardening_fetched_keys
+                 + [lookup('community.general.onepassword',
+                           item,
+                           vault=pve_hardening_1password_vault,
+                           field=pve_hardening_ssh_key_field,
+                           connect_host=lookup('env', 'OP_CONNECT_HOST'),
+                           connect_token=lookup('env', 'OP_CONNECT_TOKEN')) | trim] }}
+          loop: "{{ pve_hardening_ssh_key_items }}"
+          loop_control:
+            label: "1password-ssh-key"
+          no_log: true
+          diff: false
+
+        - name: Assert every requested SSH key item was fetched
+          ansible.builtin.assert:
+            that:
+              - (_pve_hardening_fetched_keys | length) == (pve_hardening_ssh_key_items | length)
+            fail_msg: >-
+              Expected {{ pve_hardening_ssh_key_items | length }} SSH key(s) from
+              1Password Connect, got {{ _pve_hardening_fetched_keys | length }}.
+            quiet: true
+
+        - name: Publish fetched SSH public keys for bootstrap tasks
+          ansible.builtin.set_fact:
+            pve_hardening_ansible_authorized_keys: "{{ _pve_hardening_fetched_keys }}"
+          no_log: true
+      rescue:
+        - name: Fail visibly when 1Password Connect lookup fails
+          ansible.builtin.fail:
+            msg: >-
+              Failed to read SSH public keys from 1Password vault
+              '{{ pve_hardening_1password_vault }}' (field '{{ pve_hardening_ssh_key_field }}').
+              Verify OP_CONNECT_HOST, OP_CONNECT_TOKEN, vault ACLs, and item names.
+
+  tasks:
+    - name: Run the user bootstrap tasks
+      ansible.builtin.import_tasks: tasks/bootstrap-user.yml

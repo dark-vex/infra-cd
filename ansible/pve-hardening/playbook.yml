@@ -1,0 +1,44 @@
+---
+# Hardens SSH (disables password auth via drop-in) on Proxmox VE nodes.
+# Does not manage fail2ban (rabbit-01-psp already runs CrowdSec; gozzi-pve and
+# hpelvisor are internal/tailnet-only).
+#
+# Always run one node at a time with --limit, check mode first, and a second
+# open root SSH/console session as rollback safety (see README.md).
+- name: Verify hardening run targets a single host
+  hosts: pve_nodes
+  connection: local
+  become: false
+  gather_facts: false
+  any_errors_fatal: true
+
+  tasks:
+    - name: Enforce single-host rollout unless explicitly overridden
+      ansible.builtin.assert:
+        that:
+          - (ansible_play_hosts_all | length) == 1
+        fail_msg: >-
+          playbook.yml must target exactly one host at a time (got
+          {{ ansible_play_hosts_all | length }}: {{ ansible_play_hosts_all | join(', ') }}).
+          Pass --limit <host> or set -e pve_hardening_allow_multi_host=true.
+        quiet: true
+      run_once: true
+      when: not (pve_hardening_allow_multi_host | default(false) | bool)
+
+- name: Harden Proxmox VE SSH
+  hosts: pve_nodes
+  become: true
+  gather_facts: true
+  serial: 1
+  any_errors_fatal: true
+
+  vars:
+    pve_hardening_templates_dir: "{{ playbook_dir }}/templates"
+
+  tasks:
+    - name: Run Proxmox hardening tasks
+      ansible.builtin.import_tasks: tasks/main.yml
+
+  handlers:
+    - name: Import handlers
+      ansible.builtin.import_tasks: handlers/main.yml
