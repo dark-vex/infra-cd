@@ -41,16 +41,23 @@
       netmon_ansible_user must be a valid non-root Unix username; nothing was changed.
     quiet: true
 
+- name: Materialize managed SSH keys once before validation and install
+  ansible.builtin.set_fact:
+    _netmon_ansible_authorized_keys: "{{ netmon_ansible_authorized_keys | default(none) }}"
+  no_log: true
+
 - name: Assert the managed SSH keys are valid single-line public keys
   ansible.builtin.assert:
     that:
-      - netmon_ansible_authorized_keys is defined
-      - netmon_ansible_authorized_keys is sequence
-      - netmon_ansible_authorized_keys is not string
-      - netmon_ansible_authorized_keys | length > 0
-      - netmon_ansible_authorized_keys | reject('string') | list | length == 0
-      - netmon_ansible_authorized_keys | select('search', '[\r\n\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029\x00]') | list | length == 0
-      - netmon_ansible_authorized_keys | reject('match', netmon_ssh_key_re) | list | length == 0
+      - _netmon_ansible_authorized_keys is defined
+      - _netmon_ansible_authorized_keys is not none
+      - _netmon_ansible_authorized_keys is sequence
+      - _netmon_ansible_authorized_keys is not string
+      - _netmon_ansible_authorized_keys is not mapping
+      - _netmon_ansible_authorized_keys | length > 0
+      - _netmon_ansible_authorized_keys | reject('string') | list | length == 0
+      - _netmon_ansible_authorized_keys | select('search', '[\r\n\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029\x00]') | list | length == 0
+      - _netmon_ansible_authorized_keys | reject('match', netmon_ssh_key_re) | list | length == 0
     fail_msg: >-
       netmon_ansible_authorized_keys must be a non-empty list of valid single-line SSH
       public keys; an empty or malformed value would leave the ansible user unusable.
@@ -74,7 +81,7 @@
   failed_when: false
   no_log: true
   register: netmon_key_checks
-  loop: "{{ netmon_ansible_authorized_keys }}"
+  loop: "{{ _netmon_ansible_authorized_keys }}"
   loop_control:
     label: "ssh-key"
 
@@ -130,6 +137,76 @@
     - ansible_facts['getent_passwd'][netmon_ansible_user] is defined
     - ansible_facts['getent_passwd'][netmon_ansible_user] is not none
 
+- name: Stat ansible user home directory without following symlinks
+  ansible.builtin.stat:
+    path: "/home/{{ netmon_ansible_user }}"
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: netmon_home_stat
+  check_mode: false
+
+- name: Refuse symlink or non-directory home path
+  ansible.builtin.assert:
+    that:
+      - >-
+        not (netmon_home_stat.stat.exists
+             and (netmon_home_stat.stat.islnk
+                  or not netmon_home_stat.stat.isdir))
+    fail_msg: >-
+      One or more paths under /home/{{ netmon_ansible_user }} are symlinks or have an
+      unexpected file type (expected real directories for home and .ssh, and a regular
+      single-link file for authorized_keys). Nothing was changed.
+    quiet: true
+
+- name: Stat ansible user .ssh directory without following symlinks
+  ansible.builtin.stat:
+    path: "/home/{{ netmon_ansible_user }}/.ssh"
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: netmon_ssh_dir_stat
+  check_mode: false
+
+- name: Refuse symlink or non-directory .ssh path
+  ansible.builtin.assert:
+    that:
+      - >-
+        not (netmon_ssh_dir_stat.stat.exists
+             and (netmon_ssh_dir_stat.stat.islnk
+                  or not netmon_ssh_dir_stat.stat.isdir))
+    fail_msg: >-
+      One or more paths under /home/{{ netmon_ansible_user }} are symlinks or have an
+      unexpected file type (expected real directories for home and .ssh, and a regular
+      single-link file for authorized_keys). Nothing was changed.
+    quiet: true
+
+- name: Stat ansible user authorized_keys without following symlinks
+  ansible.builtin.stat:
+    path: "/home/{{ netmon_ansible_user }}/.ssh/authorized_keys"
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: netmon_auth_keys_pre_stat
+  check_mode: false
+
+- name: Refuse symlink, non-regular, or hard-linked authorized_keys
+  ansible.builtin.assert:
+    that:
+      - >-
+        not (netmon_auth_keys_pre_stat.stat.exists
+             and (netmon_auth_keys_pre_stat.stat.islnk
+                  or not netmon_auth_keys_pre_stat.stat.isreg
+                  or (netmon_auth_keys_pre_stat.stat.nlink | int) != 1))
+    fail_msg: >-
+      One or more paths under /home/{{ netmon_ansible_user }} are symlinks or have an
+      unexpected file type (expected real directories for home and .ssh, and a regular
+      single-link file for authorized_keys). Nothing was changed.
+    quiet: true
+
 - name: Check whether sudo is already installed
   ansible.builtin.command:
     argv: [dpkg-query, -W, "-f=${Status}", sudo]
@@ -176,7 +253,9 @@
     shell: /bin/bash
     home: "/home/{{ netmon_ansible_user }}"
     create_home: true
+    uid_min: 1000
     password_lock: true
+  register: netmon_user_result
   vars:
     netmon_existing_gecos: >-
       {{
@@ -186,6 +265,17 @@
         else ''
       }}
 
+- name: Assert the created ansible user has UID >= 1000
+  ansible.builtin.assert:
+    that:
+      - (netmon_user_result.uid | int) >= 1000
+    fail_msg: >-
+      Account {{ netmon_ansible_user }} ended up with UID
+      {{ netmon_user_result.uid | default('(unset)') }} < 1000; refusing to
+      install SSH keys or grant passwordless sudo.
+    quiet: true
+  when: not ansible_check_mode
+
 # In check mode on a fresh host the user above is only simulated, so authorized_key
 # would fail looking up its passwd entry. When the user already exists, run
 # authorized_key in check mode so key replacement is never hidden.
@@ -193,7 +283,7 @@
   ansible.posix.authorized_key:
     user: "{{ netmon_ansible_user }}"
     path: "/home/{{ netmon_ansible_user }}/.ssh/authorized_keys"
-    key: "{{ netmon_ansible_authorized_keys | join('\n') }}"
+    key: "{{ _netmon_ansible_authorized_keys | join('\n') }}"
     exclusive: true
   no_log: true
   diff: false

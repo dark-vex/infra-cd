@@ -23,12 +23,64 @@
             group_vars = yaml.safe_load((role / "group_vars/graylog_clients.yml").read_text())
             inventory = yaml.safe_load((role / "inventory.yml").read_text())
 
-            assert playbook[0].get("remote_user") != "root", "playbook.yml sets remote_user: root"
-            expected_user = "{% raw %}{{ graylog_ansible_user }}{% endraw %}"
-            assert (playbook[0].get("vars") or {}).get("ansible_user") == expected_user, (
-                "playbook.yml must pin vars.ansible_user to graylog_ansible_user"
+            for play in playbook:
+                assert play.get("remote_user") != "root", "playbook.yml sets remote_user: root"
+                assert (play.get("vars") or {}).get("ansible_user") != "root", (
+                    "playbook.yml sets vars.ansible_user: root"
+                )
+
+            guard_play = playbook[0]
+            assert guard_play.get("hosts") == "graylog_clients", "Play 1 guard must target graylog_clients"
+            assert guard_play.get("connection") == "local", "Play 1 guard must set connection: local"
+            assert guard_play.get("become") is False, "Play 1 guard must set become: false"
+            assert guard_play.get("gather_facts") is False, "Play 1 guard must set gather_facts: false"
+            assert guard_play.get("any_errors_fatal") is True, "Play 1 guard must set any_errors_fatal: true"
+            guard_tasks = guard_play.get("tasks") or []
+            assert len(guard_tasks) == 3, "Play 1 guard must define two assertions and the guard fact"
+            for task in guard_tasks:
+                assert "always" in (task.get("tags") or []), (
+                    f"Play 1 guard task {task.get('name')!r} must include tags: [always]"
+                )
+                for bypass in ("when", "ignore_errors", "failed_when"):
+                    assert bypass not in task, f"Play 1 guard task {task.get('name')!r} must not set {bypass}"
+                assert task.get("run_once") is True, (
+                    f"Play 1 guard task {task.get('name')!r} must set run_once: true"
+                )
+            assert isinstance(guard_tasks[0].get("ansible.builtin.assert"), dict), "Guard task 1 must use ansible.builtin.assert"
+            assert isinstance(guard_tasks[1].get("ansible.builtin.assert"), dict), "Guard task 2 must use ansible.builtin.assert"
+            assert (guard_tasks[2].get("ansible.builtin.set_fact") or {}).get("graylog_limit_guard_ok") is True, (
+                "Guard task 3 must set graylog_limit_guard_ok: true"
             )
-            assert "tasks/main.yml" in [t.get("ansible.builtin.import_tasks") for t in playbook[0]["tasks"]]
+            syntax_checks = " ".join(str(x) for x in guard_tasks[0]["ansible.builtin.assert"].get("that") or [])
+            for needle in ("ansible_limit is defined", "ansible_limit is match", "__limit_required__", "'all' not in ansible_limit.split(',')"):
+                assert needle in syntax_checks, f"Play 1 syntax guard missing {needle!r}"
+            target_checks = " ".join(str(x) for x in guard_tasks[1]["ansible.builtin.assert"].get("that") or [])
+            for needle in ("groups['graylog_clients']", "difference(", "ansible_play_hosts_all | length < groups['graylog_clients'] | length"):
+                assert needle in target_checks, f"Play 1 target guard missing {needle!r}"
+
+            assert len(playbook) == 2, "playbook.yml must contain only the guard play and deploy play"
+            deploy_plays = [
+                p for p in playbook
+                if any(t.get("ansible.builtin.import_tasks") == "tasks/main.yml" for t in p.get("tasks", []))
+            ]
+            assert len(deploy_plays) == 1 and deploy_plays[0] is playbook[1], (
+                "playbook.yml must have exactly one deploy play at index 1 importing tasks/main.yml"
+            )
+            deploy_play = deploy_plays[0]
+            assert deploy_play.get("hosts") == "graylog_clients", "Deploy play must target graylog_clients"
+            assert deploy_play.get("gather_facts") is False, "Deploy play must defer fact gathering behind guard assertion"
+            pre_tasks = deploy_play.get("pre_tasks") or []
+            assert len(pre_tasks) >= 2, "Deploy play must assert graylog_limit_guard_ok before setup"
+            assert isinstance(pre_tasks[0].get("ansible.builtin.assert"), dict), "Deploy pre_task 1 must be assert"
+            assert "graylog_limit_guard_ok" in str(pre_tasks[0]["ansible.builtin.assert"].get("that") or []), (
+                "Deploy pre_task 1 must check graylog_limit_guard_ok"
+            )
+            assert "always" in (pre_tasks[0].get("tags") or []), "Deploy guard assert must include tags: [always]"
+            assert "ansible.builtin.setup" in pre_tasks[1], "Deploy pre_task 2 must run ansible.builtin.setup"
+            expected_user = "{% raw %}{{ graylog_ansible_user }}{% endraw %}"
+            assert (deploy_play.get("vars") or {}).get("ansible_user") == expected_user, (
+                "playbook.yml deploy play must pin vars.ansible_user to graylog_ansible_user"
+            )
 
             assert bootstrap[0].get("become") is False, "bootstrap.yml must set become: false"
             assert bootstrap[0].get("remote_user") == "root", "bootstrap.yml must set remote_user: root"
