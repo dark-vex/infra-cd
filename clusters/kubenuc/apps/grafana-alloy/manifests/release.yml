@@ -257,6 +257,12 @@ spec:
             regex         = "harbor_core_http_request_duration_seconds_(sum|count)|SeaweedFS_(filer_grpc_request_seconds|volumeServer_replication_targets)_bucket|velero_repo_maintenance_duration_seconds_bucket|kopia_.*|falcosecurity_falcosidekick_falco_events_total"
             action        = "drop"
           }
+          write_relabel_config {
+            // Cloud only (self-hosted keeps them): Harbor core request-duration summary, drop p50 and p90 and keep p99 (~210 series; stack was at its 15,000 active-series cap). Only the legacy Harbor dashboard 83xwIJ8Gk reads p50/p90, its panels go blank; p99, request counts and the registry duration histogram stay for troubleshooting.
+            source_labels = ["__name__", "quantile"]
+            regex         = "harbor_core_http_request_duration_seconds;0[.](5|9)"
+            action        = "drop"
+          }
       grafanaCloudLogs:
         type: loki
         url: ${GRAFANA_LOKI_URL}
