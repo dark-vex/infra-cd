@@ -24,9 +24,12 @@ all:
           # in host_vars/mon-lug.sops.yaml (SOPS-encrypted — see ansible/CLAUDE.md).
           # Play 1 refuses to connect if either is missing or if ansible_host
           # equals the inventory alias.
+          # ONE target only: any node's API returns the whole cluster, so a second
+          # node doubles every pve_* series (Grafana Cloud series cap). The real
+          # address is pve_targets in host_vars/mon-lug.sops.yaml, which overrides
+          # this placeholder.
           pve_targets:
             - gozzi-pve:8006
-            - hpelvisor:8006
           pve_token_id: "monitoring@pve!exporter"
           pve_node_label: lug
 
