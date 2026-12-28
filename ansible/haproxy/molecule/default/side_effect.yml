@@ -293,6 +293,81 @@
             state: absent
             remove: true
 
+    - name: Refuse symlinked .ssh directory without modifying target
+      block:
+        - name: Create disposable symlink target directory and sentinel file
+          ansible.builtin.file:
+            path: /var/tmp/haproxy-symlink-target
+            state: directory
+            mode: "0700"
+
+        - name: Write sentinel authorized_keys in target directory
+          ansible.builtin.copy:
+            dest: /var/tmp/haproxy-symlink-target/authorized_keys
+            content: "sentinel-untouched\n"
+            mode: "0600"
+
+        - name: Record sentinel metadata before symlink refusal
+          ansible.builtin.stat:
+            path: /var/tmp/haproxy-symlink-target/authorized_keys
+            follow: false
+          register: symlink_target_before
+
+        - name: Create user with symlinked .ssh directory
+          ansible.builtin.user:
+            name: symlink-test
+            shell: /bin/bash
+            create_home: true
+            comment: "Managed by ansible/haproxy"
+
+        - name: Symlink .ssh to disposable target directory
+          ansible.builtin.file:
+            src: /var/tmp/haproxy-symlink-target
+            dest: /home/symlink-test/.ssh
+            state: link
+
+        - name: Attempt bootstrap targeting user with symlinked .ssh (expected to fail)
+          ansible.builtin.include_tasks: ../../tasks/bootstrap-user.yml
+          vars:
+            haproxy_ansible_user: symlink-test
+            haproxy_ansible_authorized_keys: ["{{ fake_ssh_key_1 }}"]
+        - name: Fail if symlinked .ssh directory was accepted
+          ansible.builtin.fail:
+            msg: "SENTINEL: Expected symlink refusal"
+      rescue:
+        - name: Read sentinel file in symlink target directory
+          ansible.builtin.slurp:
+            src: /var/tmp/haproxy-symlink-target/authorized_keys
+          register: symlink_target_after
+
+        - name: Stat sentinel file in symlink target directory
+          ansible.builtin.stat:
+            path: /var/tmp/haproxy-symlink-target/authorized_keys
+            follow: false
+          register: symlink_target_stat_after
+
+        - name: Confirm symlink refusal and target left untouched
+          ansible.builtin.assert:
+            that:
+              - "'SENTINEL:' not in (ansible_failed_result.msg | default(''))"
+              - "'symlinks or have an' in ansible_failed_result.msg"
+              - "(symlink_target_after.content | b64decode) == 'sentinel-untouched\n'"
+              - symlink_target_stat_after.stat.uid == symlink_target_before.stat.uid
+              - symlink_target_stat_after.stat.gid == symlink_target_before.stat.gid
+              - symlink_target_stat_after.stat.mode == symlink_target_before.stat.mode
+              - symlink_target_stat_after.stat.inode == symlink_target_before.stat.inode
+      always:
+        - name: Remove symlink test account
+          ansible.builtin.user:
+            name: symlink-test
+            state: absent
+            remove: true
+
+        - name: Remove disposable symlink target directory
+          ansible.builtin.file:
+            path: /var/tmp/haproxy-symlink-target
+            state: absent
+
 - name: Bootstrap user refuses non-container target
   hosts: all
   become: true

@@ -32,16 +32,23 @@
       graylog_ansible_user must be a valid non-root Unix username; nothing was changed.
     quiet: true
 
+- name: Materialize managed SSH keys once before validation and install
+  ansible.builtin.set_fact:
+    _graylog_ansible_authorized_keys: "{{ graylog_ansible_authorized_keys | default(none) }}"
+  no_log: true
+
 - name: Assert the managed SSH keys are valid single-line public keys
   ansible.builtin.assert:
     that:
-      - graylog_ansible_authorized_keys is defined
-      - graylog_ansible_authorized_keys is sequence
-      - graylog_ansible_authorized_keys is not string
-      - graylog_ansible_authorized_keys | length > 0
-      - graylog_ansible_authorized_keys | reject('string') | list | length == 0
-      - graylog_ansible_authorized_keys | select('search', '[\r\n\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029\x00]') | list | length == 0
-      - graylog_ansible_authorized_keys | reject('match', graylog_ssh_key_re) | list | length == 0
+      - _graylog_ansible_authorized_keys is defined
+      - _graylog_ansible_authorized_keys is not none
+      - _graylog_ansible_authorized_keys is sequence
+      - _graylog_ansible_authorized_keys is not string
+      - _graylog_ansible_authorized_keys is not mapping
+      - _graylog_ansible_authorized_keys | length > 0
+      - _graylog_ansible_authorized_keys | reject('string') | list | length == 0
+      - _graylog_ansible_authorized_keys | select('search', '[\r\n\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029\x00]') | list | length == 0
+      - _graylog_ansible_authorized_keys | reject('match', graylog_ssh_key_re) | list | length == 0
     fail_msg: >-
       graylog_ansible_authorized_keys must be a non-empty list of valid single-line SSH
       public keys; an empty or malformed value would leave the ansible user unusable.
@@ -65,7 +72,7 @@
   failed_when: false
   no_log: true
   register: graylog_key_checks
-  loop: "{{ graylog_ansible_authorized_keys }}"
+  loop: "{{ _graylog_ansible_authorized_keys }}"
   loop_control:
     label: "ssh-key"
 
@@ -122,6 +129,76 @@
     - ansible_facts['getent_passwd'][graylog_ansible_user] is defined
     - ansible_facts['getent_passwd'][graylog_ansible_user] is not none
 
+- name: Stat ansible user home directory without following symlinks
+  ansible.builtin.stat:
+    path: "/home/{{ graylog_ansible_user }}"
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: graylog_home_stat
+  check_mode: false
+
+- name: Refuse symlink or non-directory home path
+  ansible.builtin.assert:
+    that:
+      - >-
+        not (graylog_home_stat.stat.exists
+             and (graylog_home_stat.stat.islnk
+                  or not graylog_home_stat.stat.isdir))
+    fail_msg: >-
+      One or more paths under /home/{{ graylog_ansible_user }} are symlinks or have an
+      unexpected file type (expected real directories for home and .ssh, and a regular
+      single-link file for authorized_keys). Nothing was changed.
+    quiet: true
+
+- name: Stat ansible user .ssh directory without following symlinks
+  ansible.builtin.stat:
+    path: "/home/{{ graylog_ansible_user }}/.ssh"
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: graylog_ssh_dir_stat
+  check_mode: false
+
+- name: Refuse symlink or non-directory .ssh path
+  ansible.builtin.assert:
+    that:
+      - >-
+        not (graylog_ssh_dir_stat.stat.exists
+             and (graylog_ssh_dir_stat.stat.islnk
+                  or not graylog_ssh_dir_stat.stat.isdir))
+    fail_msg: >-
+      One or more paths under /home/{{ graylog_ansible_user }} are symlinks or have an
+      unexpected file type (expected real directories for home and .ssh, and a regular
+      single-link file for authorized_keys). Nothing was changed.
+    quiet: true
+
+- name: Stat ansible user authorized_keys without following symlinks
+  ansible.builtin.stat:
+    path: "/home/{{ graylog_ansible_user }}/.ssh/authorized_keys"
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: graylog_auth_keys_pre_stat
+  check_mode: false
+
+- name: Refuse symlink, non-regular, or hard-linked authorized_keys
+  ansible.builtin.assert:
+    that:
+      - >-
+        not (graylog_auth_keys_pre_stat.stat.exists
+             and (graylog_auth_keys_pre_stat.stat.islnk
+                  or not graylog_auth_keys_pre_stat.stat.isreg
+                  or (graylog_auth_keys_pre_stat.stat.nlink | int) != 1))
+    fail_msg: >-
+      One or more paths under /home/{{ graylog_ansible_user }} are symlinks or have an
+      unexpected file type (expected real directories for home and .ssh, and a regular
+      single-link file for authorized_keys). Nothing was changed.
+    quiet: true
+
 - name: Check whether sudo is already installed
   ansible.builtin.command:
     argv: [dpkg-query, -W, "-f=${Status}", sudo]
@@ -169,7 +246,9 @@
     shell: /bin/bash
     home: "/home/{{ graylog_ansible_user }}"
     create_home: true
+    uid_min: 1000
     password_lock: true
+  register: graylog_user_result
   vars:
     graylog_existing_gecos: >-
       {{
@@ -179,6 +258,17 @@
         else ''
       }}
 
+- name: Assert the created ansible user has UID >= 1000
+  ansible.builtin.assert:
+    that:
+      - (graylog_user_result.uid | int) >= 1000
+    fail_msg: >-
+      Account {{ graylog_ansible_user }} ended up with UID
+      {{ graylog_user_result.uid | default('(unset)') }} < 1000; refusing to
+      install SSH keys or grant passwordless sudo.
+    quiet: true
+  when: not ansible_check_mode
+
 # In check mode on a fresh host the user above is only simulated, so authorized_key
 # would fail looking up its passwd entry. When the user already exists, run
 # authorized_key in check mode so key replacement is never hidden.
@@ -186,7 +276,7 @@
   ansible.posix.authorized_key:
     user: "{{ graylog_ansible_user }}"
     path: "/home/{{ graylog_ansible_user }}/.ssh/authorized_keys"
-    key: "{{ graylog_ansible_authorized_keys | join('\n') }}"
+    key: "{{ _graylog_ansible_authorized_keys | join('\n') }}"
     exclusive: true
   no_log: true
   diff: false
