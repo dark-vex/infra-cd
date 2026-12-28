@@ -13,13 +13,65 @@
 # nothing until the certificate is fixed.
 #
 # Usage:
-#   ansible-playbook -i inventory.yml playbook.yml --check --diff
+#   ansible-playbook -i inventory.yml playbook.yml --check --diff --limit haproxy1
 #   ansible-playbook -i inventory.yml playbook.yml --limit haproxy1
 #
+- name: Refuse an unsafe target limit before any host is contacted
+  hosts: graylog_clients
+  connection: local
+  gather_facts: false
+  become: false
+  any_errors_fatal: true
+
+  tasks:
+    - name: Refuse a missing, blank, sentinel, wildcard, or 'all' limit
+      ansible.builtin.assert:
+        that:
+          - ansible_limit is defined
+          - ansible_limit is string
+          - ansible_limit | trim | length > 0
+          - ansible_limit is match('^[A-Za-z0-9_.-]+(,[A-Za-z0-9_.-]+)*\Z')
+          - "'__limit_required__' not in ansible_limit.split(',')"
+          - "'all' not in ansible_limit.split(',')"
+        fail_msg: >-
+          --limit is mandatory for this playbook (on a workstation and in AWX) and
+          must be comma-separated exact inventory host or group names: no blank,
+          __limit_required__, 'all', spaces, or wildcard/pattern characters.
+          Received: [{{ ansible_limit | default('(unset)') }}]
+        quiet: true
+      run_once: true
+      tags: [always]
+
+    - name: Refuse a limit containing unknown hosts or groups outside graylog_clients
+      ansible.builtin.assert:
+        that:
+          - >-
+            ansible_limit.split(',')
+            | difference(groups['graylog_clients'])
+            | length == 0
+          - ansible_play_hosts_all | length > 0
+          - >-
+            (groups['graylog_clients'] | length == 1)
+            or
+            (ansible_play_hosts_all | length < groups['graylog_clients'] | length)
+        fail_msg: >-
+          --limit must contain only exact host names from graylog_clients and cannot
+          target the entire group at once.
+          Received: [{{ ansible_limit | default('(unset)') }}]
+        quiet: true
+      run_once: true
+      tags: [always]
+
+    - name: Record that the Play 1 limit guard passed
+      ansible.builtin.set_fact:
+        graylog_limit_guard_ok: true
+      run_once: true
+      tags: [always]
+
 - name: Deploy Alloy log shipping to Graylog
   hosts: graylog_clients
   become: true
-  gather_facts: true
+  gather_facts: false
 
   vars:
     # Pin ansible_user in play vars so legacy encrypted ansible_user entries in
@@ -45,6 +97,22 @@
                  field='bearer_token',
                  connect_host=lookup('env', 'OP_CONNECT_HOST'),
                  connect_token=lookup('env', 'OP_CONNECT_TOKEN')) | trim }}
+
+  pre_tasks:
+    - name: Require Play 1 limit guard to have passed before connecting
+      ansible.builtin.assert:
+        that:
+          - graylog_limit_guard_ok | default(false) | bool
+        fail_msg: >-
+          Play 1 limit guard did not run (for example due to --skip-tags always or
+          --start-at-task); refusing to connect to {{ inventory_hostname }}.
+        quiet: true
+      tags: [always]
+
+    - name: Gather facts after Play 1 limit guard passes
+      ansible.builtin.setup:
+      when: graylog_limit_guard_ok | default(false) | bool
+      tags: [always]
 
   tasks:
     - name: Run graylog log-shipping tasks
