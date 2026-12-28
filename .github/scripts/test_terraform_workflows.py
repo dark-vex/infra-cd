@@ -255,6 +255,9 @@ def validate_workflow_doc(filename: str, doc: dict) -> list[str]:
             if re.search(
                 r"\$\{\{\s*secrets\.(?:OP_TOKEN|OP_ENDPOINT|SOPS_AGE_KEY|CLOUDFLARE_API_TOKEN)",
                 _active_shell_lines(run_text),
+            ) or re.search(
+                r"\$\{\{\s*secrets(?:\.|\[['\"])PROXMOX_(?:[A-Z0-9_]+_)?SSH_PRIVATE_KEY",
+                run_text,
             ):
                 errors.append(
                     f"{filename}: job {job_id} step '{step_name}' must pass "
@@ -713,6 +716,272 @@ class TestTerraformWorkflows(unittest.TestCase):
         joined = "\n".join(errs)
         self.assertIn("not inline in run:", joined)
         self.assertNotIn("environment: terraform-prod", joined)
+
+    def test_proxmox_ssh_agent_policy(self) -> None:
+        expected = (
+            ("terraform-psp.yml", "PROXMOX_PSP_SSH_PRIVATE_KEY"),
+            ("terraform-bio.yml", "PROXMOX_BIO_SSH_PRIVATE_KEY"),
+        )
+        for filename, secret_name in expected:
+            with self.subTest(workflow=filename):
+                path = WORKFLOWS_DIR / filename
+                with path.open("r", encoding="utf-8") as fh:
+                    doc = yaml.safe_load(fh)
+                steps = doc["jobs"]["terraform-proxmox"]["steps"]
+
+                agent_indices = [
+                    idx
+                    for idx, step in enumerate(steps)
+                    if isinstance(step, dict)
+                    and "ssh-agent" in str(step.get("name", "")).lower()
+                ]
+                self.assertEqual(len(agent_indices), 1)
+                agent_idx = agent_indices[0]
+                agent_step = steps[agent_idx]
+
+                # Must sit immediately before Terraform Apply and run only on push to main.
+                self.assertEqual(steps[agent_idx + 1].get("name"), "Terraform Apply")
+                self.assertTrue(
+                    _step_is_push_main_only(agent_step),
+                    f"{filename}: ssh-agent step must run only on push to main",
+                )
+
+                # Secret must flow through env: and never be interpolated inside run:
+                # (including inside shell comments or bracket syntax).
+                step_env = agent_step.get("env") or {}
+                self.assertEqual(
+                    _norm_expr(step_env.get("PROXMOX_SSH_PRIVATE_KEY")),
+                    f"secrets.{secret_name}",
+                )
+                for step in steps:
+                    if not isinstance(step, dict):
+                        continue
+                    run_raw = str(step.get("run", ""))
+                    self.assertNotRegex(
+                        run_raw,
+                        r"\$\{\{\s*secrets(?:\.|\[['\"])[A-Z0-9_]*SSH_PRIVATE_KEY",
+                    )
+
+                # Must gracefully skip when empty, strip secret from ssh-agent/ssh-add env,
+                # restrict socket perms, bound identity lifetime, validate positive PID,
+                # export to GITHUB_ENV with a job-owned sentinel, and load via ssh-add stdin.
+                agent_run = _active_shell_lines(str(agent_step.get("run", "")))
+                self.assertIn("PROXMOX_SSH_PRIVATE_KEY", agent_run)
+                self.assertIn("exit 0", agent_run)
+                self.assertIn("umask 077", agent_run)
+                self.assertIn("env -u PROXMOX_SSH_PRIVATE_KEY ssh-agent -a", agent_run)
+                self.assertIn("-t 3600", agent_run)
+                self.assertIn("$RUNNER_TEMP/proxmox-ssh-agent.sock", agent_run)
+                self.assertIn("^[1-9][0-9]*$", agent_run)
+                self.assertIn("SSH_AGENT_PID", agent_run)
+                self.assertIn("PROXMOX_SSH_AGENT_STARTED=1", agent_run)
+                self.assertIn("$GITHUB_ENV", agent_run)
+                self.assertIn("ssh-add -t 3600 -", agent_run)
+                self.assertNotRegex(agent_run, r">\s*[^\n]*(?:id_rsa|id_ed25519|\.pem)\b")
+
+                # Must have an if: always() cleanup step after apply that only kills
+                # a positive SSH_AGENT_PID started by this job and removes socket + pub key.
+                cleanup_steps = [
+                    step
+                    for step in steps[agent_idx + 1 :]
+                    if isinstance(step, dict)
+                    and "cleanup ssh" in str(step.get("name", "")).lower()
+                ]
+                self.assertEqual(len(cleanup_steps), 1)
+                cleanup = cleanup_steps[0]
+                self.assertEqual(_norm_expr(cleanup.get("if")), "always()")
+                cleanup_run = _active_shell_lines(str(cleanup.get("run", "")))
+                self.assertIn("PROXMOX_SSH_AGENT_STARTED", cleanup_run)
+                self.assertIn("SSH_AGENT_PID", cleanup_run)
+                self.assertIn("^[1-9][0-9]*$", cleanup_run)
+                self.assertIn("kill", cleanup_run)
+                self.assertIn("$RUNNER_TEMP/proxmox-ssh-agent.sock", cleanup_run)
+                self.assertIn("~/.ssh/id_rsa.pub", cleanup_run)
+
+    def test_proxmox_ssh_agent_scripts_execute(self) -> None:
+        import os
+        import shutil
+        import signal
+        import subprocess
+        import tempfile
+
+        if not shutil.which("bash") or not shutil.which("ssh-agent") or not shutil.which("ssh-keygen"):
+            self.skipTest("bash, ssh-agent, or ssh-keygen unavailable")
+
+        def parse_github_env(path: pathlib.Path) -> dict[str, str]:
+            out: dict[str, str] = {}
+            if not path.exists():
+                return out
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                    out[k] = v
+            return out
+
+        def pid_alive(pid: int) -> bool:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return False
+            return True
+
+        for filename in ("terraform-psp.yml", "terraform-bio.yml"):
+            with self.subTest(workflow=filename):
+                doc = yaml.safe_load((WORKFLOWS_DIR / filename).read_text(encoding="utf-8"))
+                steps = doc["jobs"]["terraform-proxmox"]["steps"]
+                setup_run = next(
+                    s["run"]
+                    for s in steps
+                    if isinstance(s, dict) and s.get("name") == "Start Proxmox ssh-agent (apply only)"
+                )
+                cleanup_run = next(
+                    s["run"]
+                    for s in steps
+                    if isinstance(s, dict) and s.get("name") == "Cleanup SSH agent and public key"
+                )
+
+                with tempfile.TemporaryDirectory() as tmp:
+                    tmp_path = pathlib.Path(tmp)
+                    runner_temp = tmp_path / "runner"
+                    runner_temp.mkdir()
+                    fake_home = tmp_path / "home"
+                    fake_home.mkdir()
+                    gh_env = tmp_path / "github_env"
+                    gh_env.write_text("", encoding="utf-8")
+
+                    base_env = {
+                        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                        "HOME": str(fake_home),
+                        "RUNNER_TEMP": str(runner_temp),
+                        "GITHUB_ENV": str(gh_env),
+                    }
+
+                    # 1. Empty secret skips cleanly and cleanup does NOT kill unrelated SSH_AGENT_PID.
+                    sleeper = subprocess.Popen(["sleep", "30"])
+                    try:
+                        skip_res = subprocess.run(
+                            ["bash", "-c", setup_run],
+                            env={**base_env, "PROXMOX_SSH_PRIVATE_KEY": ""},
+                            text=True,
+                            capture_output=True,
+                        )
+                        self.assertEqual(skip_res.returncode, 0, skip_res.stderr)
+                        self.assertIn("skipping ssh-agent", skip_res.stdout)
+                        self.assertEqual(parse_github_env(gh_env), {})
+                        self.assertFalse((runner_temp / "proxmox-ssh-agent.sock").exists())
+
+                        clean_res = subprocess.run(
+                            ["bash", "-c", cleanup_run],
+                            env={**base_env, "SSH_AGENT_PID": str(sleeper.pid)},
+                            text=True,
+                            capture_output=True,
+                        )
+                        self.assertEqual(clean_res.returncode, 0, clean_res.stderr)
+                        self.assertTrue(pid_alive(sleeper.pid), "cleanup killed unrelated SSH_AGENT_PID")
+                    finally:
+                        sleeper.terminate()
+                        sleeper.wait(timeout=5)
+
+                    # 2. Invalid key fails non-zero and leaves no running agent or socket.
+                    bad_env_file = tmp_path / "github_env_bad"
+                    bad_env_file.write_text("", encoding="utf-8")
+                    bad_res = subprocess.run(
+                        ["bash", "-c", setup_run],
+                        env={
+                            **base_env,
+                            "GITHUB_ENV": str(bad_env_file),
+                            "PROXMOX_SSH_PRIVATE_KEY": "not-a-valid-key",
+                        },
+                        text=True,
+                        capture_output=True,
+                    )
+                    self.assertNotEqual(bad_res.returncode, 0)
+                    bad_exported = parse_github_env(bad_env_file)
+                    if "SSH_AGENT_PID" in bad_exported:
+                        bad_pid = int(bad_exported["SSH_AGENT_PID"])
+                        if pid_alive(bad_pid):
+                            os.kill(bad_pid, signal.SIGTERM)
+                            self.fail(f"agent PID {bad_pid} left alive after ssh-add failure")
+                    self.assertFalse((runner_temp / "proxmox-ssh-agent.sock").exists())
+
+                    # 3. Valid ed25519 key starts agent, loads key, and cleanup tears it down.
+                    key_path = tmp_path / "test_ed25519"
+                    subprocess.run(
+                        ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key_path)],
+                        check=True,
+                    )
+                    private_key = key_path.read_text(encoding="utf-8")
+                    good_env_file = tmp_path / "github_env_good"
+                    good_env_file.write_text("", encoding="utf-8")
+                    good_res = subprocess.run(
+                        ["bash", "-c", setup_run],
+                        env={
+                            **base_env,
+                            "GITHUB_ENV": str(good_env_file),
+                            "PROXMOX_SSH_PRIVATE_KEY": private_key,
+                        },
+                        text=True,
+                        capture_output=True,
+                    )
+                    self.assertEqual(good_res.returncode, 0, good_res.stderr)
+                    exported = parse_github_env(good_env_file)
+                    sock = runner_temp / "proxmox-ssh-agent.sock"
+                    self.assertEqual(exported.get("SSH_AUTH_SOCK"), str(sock))
+                    self.assertEqual(exported.get("PROXMOX_SSH_AGENT_STARTED"), "1")
+                    pid = int(exported["SSH_AGENT_PID"])
+                    self.assertGreater(pid, 0)
+                    self.assertTrue(sock.exists())
+                    try:
+                        ls_res = subprocess.run(
+                            ["ssh-add", "-l"],
+                            env={"PATH": base_env["PATH"], "SSH_AUTH_SOCK": str(sock)},
+                            text=True,
+                            capture_output=True,
+                        )
+                        self.assertEqual(ls_res.returncode, 0, ls_res.stderr)
+                        self.assertIn("ED25519", ls_res.stdout)
+                    finally:
+                        clean_good = subprocess.run(
+                            ["bash", "-c", cleanup_run],
+                            env={**base_env, **exported},
+                            text=True,
+                            capture_output=True,
+                        )
+                        self.assertEqual(clean_good.returncode, 0, clean_good.stderr)
+                    self.assertFalse(sock.exists())
+                    # Give the killed agent a moment to exit on busy systems.
+                    for _ in range(20):
+                        if not pid_alive(pid):
+                            break
+                        import time
+                        time.sleep(0.05)
+                    self.assertFalse(pid_alive(pid), f"agent PID {pid} still alive after cleanup")
+
+    def test_validator_catches_inline_proxmox_ssh_key_in_run(self) -> None:
+        cases = (
+            "printf '%s\\n' '${{ secrets.PROXMOX_PSP_SSH_PRIVATE_KEY }}' | ssh-add -",
+            "printf '%s\\n' '${{ secrets['PROXMOX_BIO_SSH_PRIVATE_KEY'] }}' | ssh-add -",
+            "# ${{ secrets.PROXMOX_PSP_SSH_PRIVATE_KEY }}",
+        )
+        for run_snippet in cases:
+            with self.subTest(run_snippet=run_snippet):
+                bad_doc = {
+                    "on": {"workflow_dispatch": None},
+                    "jobs": {
+                        "tf": {
+                            "environment": "terraform-prod",
+                            "steps": [
+                                {
+                                    "name": "Start Proxmox ssh-agent (apply only)",
+                                    "if": "github.event_name == 'push' && github.ref == 'refs/heads/main'",
+                                    "run": run_snippet,
+                                }
+                            ],
+                        }
+                    },
+                }
+                errs = validate_workflow_doc("terraform-bad.yml", bad_doc)
+                self.assertTrue(any("not inline in run:" in e for e in errs))
 
 
 if __name__ == "__main__":

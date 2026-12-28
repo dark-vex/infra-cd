@@ -220,6 +220,42 @@ jobs:
         if: github.event_name != 'workflow_dispatch' && steps.plan.outcome == 'failure'
         run: exit 1
 
+      - name: Start Proxmox ssh-agent (apply only)
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        env:
+          PROXMOX_SSH_PRIVATE_KEY: '${{ secrets.PROXMOX_BIO_SSH_PRIVATE_KEY }}'
+        run: |
+          set -euo pipefail
+          if [ -z "${PROXMOX_SSH_PRIVATE_KEY:-}" ]; then
+            echo "::notice::No PROXMOX_BIO_SSH_PRIVATE_KEY configured; skipping ssh-agent (API-only applies proceed, SSH-backed applies require this secret)"
+            exit 0
+          fi
+          umask 077
+          sock="$RUNNER_TEMP/proxmox-ssh-agent.sock"
+          rm -f "$sock"
+          SSH_AGENT_PID=""
+          agent_out="$(env -u PROXMOX_SSH_PRIVATE_KEY ssh-agent -a "$sock" -t 3600 -s)"
+          eval "$agent_out" > /dev/null
+          if ! [[ "${SSH_AGENT_PID:-}" =~ ^[1-9][0-9]*$ ]]; then
+            echo "Failed to determine positive numeric SSH_AGENT_PID from ssh-agent" >&2
+            rm -f "$sock"
+            exit 1
+          fi
+          {
+            echo "SSH_AUTH_SOCK=$sock"
+            echo "SSH_AGENT_PID=$SSH_AGENT_PID"
+            echo "PROXMOX_SSH_AGENT_STARTED=1"
+          } >> "$GITHUB_ENV"
+          export SSH_AUTH_SOCK="$sock"
+          if ! printf '%s\n' "$PROXMOX_SSH_PRIVATE_KEY" | tr -d '\r' | env -u PROXMOX_SSH_PRIVATE_KEY SSH_ASKPASS_REQUIRE=never ssh-add -t 3600 - > /dev/null 2>&1; then
+            echo "Failed to load PROXMOX_BIO_SSH_PRIVATE_KEY into ssh-agent (ensure it is an unencrypted private key)" >&2
+            kill "$SSH_AGENT_PID" 2>/dev/null || true
+            rm -f "$sock"
+            exit 1
+          fi
+          unset PROXMOX_SSH_PRIVATE_KEY
+          echo "Proxmox ssh-agent started and key loaded (lifetime 3600s)."
+
       - name: Terraform Apply
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
         run: terraform apply -auto-approve -lock-timeout=5m
@@ -228,6 +264,13 @@ jobs:
           TF_VAR_onepassword_endpoint: '${{ secrets.OP_ENDPOINT }}'
           SOPS_AGE_KEY: '${{ secrets.SOPS_AGE_KEY_BIO }}'
 
-      - name: Cleanup SSH public key
+      - name: Cleanup SSH agent and public key
         if: always()
-        run: rm -f ~/.ssh/id_rsa.pub
+        run: |
+          if [ "${PROXMOX_SSH_AGENT_STARTED:-}" = "1" ] && [[ "${SSH_AGENT_PID:-}" =~ ^[1-9][0-9]*$ ]]; then
+            kill "$SSH_AGENT_PID" 2>/dev/null || true
+          fi
+          if [ -n "${RUNNER_TEMP:-}" ]; then
+            rm -f "$RUNNER_TEMP/proxmox-ssh-agent.sock"
+          fi
+          rm -f ~/.ssh/id_rsa.pub
