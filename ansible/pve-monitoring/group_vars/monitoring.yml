@@ -17,12 +17,20 @@ alloy_config_dir: /etc/alloy
 
 # Metric names dropped before remote write. The Grafana Cloud stack has a hard cap of
 # 15,000 active series (max_active_series_per_user) and was at it when BGY went live,
-# which made the stack reject new series (partial BGY data). These two are enum gauges
-# with one series per guest per possible state (about 1,050 series at LUG alone), and no
-# dashboard, alert or rule uses them. Set to [] to send everything.
+# which made the stack reject new series (partial BGY data). pve_ha_state and
+# pve_lock_state are enum gauges with one series per guest per possible state (about
+# 1,050 series at LUG alone). The four byte-counter names without _total are legacy
+# twins: the exporter emits the same values again under the _total names (checked live,
+# every pair equal), so keep the _total series (the counter convention, usable with
+# rate()) and drop the twins (about 344 series). No dashboard, alert or rule uses any of
+# these. Set to [] to send everything.
 pve_drop_metrics:
   - pve_ha_state
   - pve_lock_state
+  - pve_disk_read_bytes
+  - pve_disk_write_bytes
+  - pve_network_receive_bytes
+  - pve_network_transmit_bytes
 
 # 1Password Connect item coordinates (fetched in playbook.yml only, never in
 # Molecule). Dedicated items in vault k8s_secrets (UUID 66qfxcmgwlhutunx6slav6fyve):
