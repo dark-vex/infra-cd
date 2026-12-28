@@ -18,20 +18,15 @@ provider "proxmox" {
   insecure  = true
 
   ssh {
-    agent    = true
-    username = "root"
-    password = ephemeral.onepassword_item.gozzi_01_bio.password
+    agent       = true
+    username    = "root"
+    private_key = local.proxmox_ci_ssh_key_bio
   }
 }
 
 # Proxmox provider for hpelvisor (LUG, Switzerland)
-# NOTE: prior to CODE-27, this ssh block wrongly referenced
-# gozzi_01_bio's password instead of hpelvisor_bio's - dormant because no
-# resource in this stack had ever exercised provider SSH auth against
-# hpelvisor before (every disk.file_id create here is the first QEMU
-# disk-from-image create; every other file_id use is an LXC
-# template_file_id, a plain API call with no SSH involved).
-# Uses username/password authentication
+# Uses API token authentication; SSH uses local ssh-agent on workstations and
+# the ephemeral 1Password CI key (CODE-150) on headless runners.
 provider "proxmox" {
   alias    = "hpelvisor"
   endpoint = ephemeral.onepassword_item.hpelvisor_bio.hostname
@@ -42,8 +37,8 @@ provider "proxmox" {
   insecure  = true
 
   ssh {
-    agent    = true
-    username = "root"
-    password = ephemeral.onepassword_item.hpelvisor_bio.password
+    agent       = true
+    username    = "root"
+    private_key = local.proxmox_ci_ssh_key_bio
   }
 }
