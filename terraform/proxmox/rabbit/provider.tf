@@ -17,8 +17,8 @@ provider "proxmox" {
   insecure  = true
 
   ssh {
-    agent    = true
-    username = "root"
-    password = ephemeral.onepassword_item.rabbit_01_psp.password
+    agent       = true
+    username    = "root"
+    private_key = local.proxmox_ci_ssh_key_psp
   }
 }

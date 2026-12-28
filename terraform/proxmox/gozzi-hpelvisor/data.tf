@@ -12,6 +12,13 @@ ephemeral "onepassword_item" "hpelvisor_bio" {
   uuid  = "cmkyqls725jew6l4ianyp5se6u"
 }
 
+# Dedicated CI SSH key for bpg/proxmox SSH operations on BIO nodes (CODE-150).
+# Read ephemerally from 1Password (SSH Key item) so the private key never enters state.
+ephemeral "onepassword_item" "proxmox_ci_ssh_key_bio" {
+  vault = local.onepassword_vault
+  title = "Proxmox CI SSH Key - BIO"
+}
+
 data "onepassword_item" "ssh_public_key" {
   vault = local.onepassword_vault
   uuid  = "mdroj6xsbartnjo6f5atpyxfsy"
@@ -23,8 +30,9 @@ data "onepassword_item" "ssh_public_key_new" {
 }
 
 locals {
-  ssh_public_key     = data.onepassword_item.ssh_public_key.note_value
-  ssh_public_key_new = data.onepassword_item.ssh_public_key_new.note_value
+  ssh_public_key         = data.onepassword_item.ssh_public_key.note_value
+  ssh_public_key_new     = data.onepassword_item.ssh_public_key_new.note_value
+  proxmox_ci_ssh_key_bio = coalesce(trimspace(ephemeral.onepassword_item.proxmox_ci_ssh_key_bio.private_key_openssh))
 }
 
 # Read api_token ephemerally from each item's named "Terraform" section (CODE-182).
