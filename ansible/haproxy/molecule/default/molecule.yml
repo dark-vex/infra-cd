@@ -19,6 +19,7 @@ provisioner:
   name: ansible
   playbooks:
     converge: converge.yml
+    side_effect: side_effect.yml
   inventory:
     host_vars:
       haproxy-test:

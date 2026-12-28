@@ -1,6 +1,8 @@
 all:
   children:
     pve_hosts:
+      vars:
+        ansible_user: "{{ netmon_ansible_user }}"
       hosts:
         rabbit-01-psp:
           # ansible_host is in host_vars/rabbit-01-psp.sops.yaml (SOPS-encrypted —
