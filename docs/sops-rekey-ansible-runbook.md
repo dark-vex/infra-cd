@@ -87,7 +87,7 @@ line each), not fields. List the attachment names (names only), read each into a
 ```sh
 export K=~/.sops-rekey; umask 077; mkdir -p "$K"; chmod 700 "$K"
 op item get "<SOPS Keys item>" --vault "<vault>" --format json \
-  | python3 -c 'import json,sys; [print(f.get("name")) for f in json.load(sys.stdin).get("files", [])]'
+  | python3 scripts/sops-rekey-gates.py op-attachments
 op read --out-file "$K/ansible-old.agekey" "op://<vault>/<SOPS Keys item>/<owner key attachment name>"
 op read --out-file "$K/awx-old.agekey"     "op://<vault>/<SOPS Keys item>/age-awx-zabbix.agekey"
 for s in ansible awx; do
@@ -280,54 +280,7 @@ unverified is left written):
 git fetch origin main && git switch -c chore/sops-rekey-ansible-retire origin/main   # the clean worktree of step 0
 python3 .github/scripts/check-sops-recipients.py --base-ref origin/main
 STEMS=(ansible awx)
-python3 - "$K" "${STEMS[@]}" <<'EOF'
-import datetime, os, re, subprocess, sys, tempfile
-K, stems = sys.argv[1], sys.argv[2:]
-with open('.sops.yaml', encoding='utf-8') as fh:
-    rules = fh.read()
-with open('.sops-retired-recipients', encoding='utf-8') as fh:
-    retired = fh.read()
-mode = os.stat('.sops-retired-recipients').st_mode & 0o7777
-def atomic_write(content):
-    tmp = tempfile.NamedTemporaryFile('w', encoding='utf-8', dir='.', prefix='.retired-', delete=False)
-    try:
-        tmp.write(content)
-        tmp.close()
-        os.chmod(tmp.name, mode)
-        os.replace(tmp.name, '.sops-retired-recipients')
-    finally:
-        if os.path.exists(tmp.name):
-            os.remove(tmp.name)
-sops_re = re.compile(r'\.sops\.(yaml|yml|json)$')
-tracked = []
-for rec in subprocess.run(['git', 'ls-files', '-s', '-z'], capture_output=True, text=True, check=True).stdout.split('\0'):
-    if not rec:
-        continue
-    meta, _, path = rec.partition('\t')
-    if meta.split()[0] in ('100644', '100755') and sops_re.search(path) and path != '.sops.yaml':
-        tracked.append(path)
-lines = []
-for stem in stems:
-    pub = subprocess.run(['age-keygen', '-y', f'{K}/{stem}-old.txt'], capture_output=True, text=True, check=True).stdout.strip()
-    if not re.fullmatch(r'age1[a-z0-9]{58}', pub):
-        sys.exit(f'{stem}: not a public key')
-    if pub in rules:
-        sys.exit(f'{stem}: the old key is still in .sops.yaml, phase B is not done')
-    if pub in retired:
-        sys.exit(f'{stem}: already retired')
-    still_in = [p for p in tracked if pub in open(p, encoding='utf-8').read()]
-    if still_in:
-        sys.exit(f'{stem}: the old key still appears in SOPS file(s): {", ".join(still_in)}')
-    lines.append(f'{pub}  # ansible {stem}, retired {datetime.date.today().isoformat()}\n')
-prefix = '\n' if retired and not retired.endswith('\n') else ''
-atomic_write(retired + prefix + ''.join(lines))
-guard = subprocess.run([sys.executable, '.github/scripts/check-sops-recipients.py', '--base-ref', 'origin/main'], capture_output=True, text=True)
-if guard.returncode != 0:
-    atomic_write(retired)
-    sys.exit('post-write guardrail failed; restored .sops-retired-recipients:\n' + (guard.stdout + guard.stderr).strip())
-print(guard.stdout.strip())
-print('retired', len(lines), 'keys')
-EOF
+python3 scripts/sops-rekey-gates.py retire --dir "$K" --stems "${STEMS[@]}" --label-prefix ansible
 ```
 Commit with `-s`, push, open the PR, merge.
 

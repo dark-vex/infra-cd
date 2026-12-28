@@ -56,7 +56,6 @@ module "hpelvisor_pbs_gen8_lxc" {
     local.ssh_public_key,
     local.ssh_public_key_new
   ]
-  password = data.onepassword_item.lxc_access.password
 
   started       = false
   start_on_boot = false

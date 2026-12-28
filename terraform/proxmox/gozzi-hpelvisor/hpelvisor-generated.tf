@@ -41,7 +41,6 @@ module "hpelvisor_gitlab_ddlns_net_lxc" {
     local.ssh_public_key_new
   ]
 
-  password     = data.onepassword_item.lxc_access.password
   unprivileged = true
 
   console = {
@@ -92,7 +91,6 @@ module "hpelvisor_dolibarr_test_bioadventures_eu_lxc" {
     local.ssh_public_key_new
   ]
 
-  password     = data.onepassword_item.lxc_access.password
   unprivileged = false
 
   console = {

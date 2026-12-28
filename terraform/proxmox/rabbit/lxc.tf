@@ -34,7 +34,6 @@ module "rabbit_satisfactory_shared_ddlns_net_lxc" {
     local.ssh_public_key,
     local.ssh_public_key_new
   ]
-  password     = data.onepassword_item.lxc_access.password
   unprivileged = true
 
   started       = false
@@ -78,7 +77,6 @@ module "rabbit_haproxy1_ddlns_net_lxc" {
     local.ssh_public_key,
     local.ssh_public_key_new
   ]
-  password     = data.onepassword_item.lxc_access.password
   unprivileged = true
 
   started       = true
@@ -127,7 +125,6 @@ module "rabbit_test_mail_ddlns_net_lxc" {
     local.ssh_public_key,
     local.ssh_public_key_new
   ]
-  password     = data.onepassword_item.lxc_access.password
   unprivileged = true
 
   started       = true
@@ -170,7 +167,6 @@ module "rabbit_satisfactory_ddlns_net_lxc" {
     local.ssh_public_key,
     local.ssh_public_key_new
   ]
-  password     = data.onepassword_item.lxc_access.password
   unprivileged = true
 
   started       = false
@@ -222,7 +218,6 @@ module "rabbit_graylog_ddlns_net_lxc" {
     local.ssh_public_key_new
   ]
 
-  password     = data.onepassword_item.lxc_access.password
   unprivileged = true
 
   started       = true
@@ -269,7 +264,6 @@ module "rabbit_pbs_01_psp_ddlns_net_lxc" {
     local.ssh_public_key,
     local.ssh_public_key_new
   ]
-  password     = data.onepassword_item.lxc_access.password
   unprivileged = true
 
   started       = false
@@ -313,7 +307,6 @@ module "rabbit_squid_ddlns_net_lxc" {
     local.ssh_public_key,
     local.ssh_public_key_new
   ]
-  password     = data.onepassword_item.lxc_access.password
   unprivileged = true
 
   started       = false
@@ -358,7 +351,6 @@ module "rabbit_rtmp1_ddlns_net_lxc" {
     local.ssh_public_key,
     local.ssh_public_key_new
   ]
-  password     = data.onepassword_item.lxc_access.password
   unprivileged = true
 
   started       = false

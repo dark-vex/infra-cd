@@ -40,7 +40,6 @@ module "gozzi_mon_lug_lxc" {
     local.ssh_public_key,
     local.ssh_public_key_new
   ]
-  password     = data.onepassword_item.lxc_access.password
   unprivileged = true
 
   started       = true

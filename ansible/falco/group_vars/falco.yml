@@ -1,0 +1,33 @@
+---
+# Single source of truth for Falco tunables (override per host in host_vars).
+falco_max_nodes_per_run: 1
+falco_supported_debian_versions: ["12", "13"]
+falco_min_kernel_version: "5.8"
+falco_min_version: "0.45.0"
+falco_apt_key_url: "https://falco.org/repo/falcosecurity-packages.asc"
+falco_apt_key_path: "/usr/share/keyrings/falco-archive-keyring.asc"
+falco_apt_key_checksum: "" # Optional sha256:... (empty = unpinned HTTPS)
+falco_apt_repo_uri: "https://download.falco.org/packages/deb"
+falco_apt_repo_suite: "stable"
+falco_apt_repo_component: "main"
+falco_upgrade: false
+falco_manage_service: true
+falco_service_name: "falco-modern-bpf"
+falco_falcoctl_service_name: "falcoctl-artifact-follow.service"
+falco_falcoctl_enabled: false
+falco_health_settle_seconds: 10
+falco_health_retries: 3
+falco_health_delay: 3
+falco_config_path: "/etc/falco/falco.yaml"
+falco_local_rules_path: "/etc/falco/falco_rules.local.yaml"
+falco_validate_cmd: "/usr/bin/falco -c %s --dry-run -o engine.kind=nodriver"
+falco_json_output: true
+falco_json_include_output: true
+falco_json_include_tags: true
+falco_log_level: "info"
+falco_priority: "debug"
+falco_webserver_enabled: false
+falco_webserver_listen_port: 8765
+falco_webserver_listen_address: "127.0.0.1"
+falco_webserver_ssl_enabled: false
+falco_allow_container_for_molecule_only: false

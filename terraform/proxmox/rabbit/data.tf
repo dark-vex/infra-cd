@@ -22,13 +22,11 @@ locals {
   ssh_public_key_new = data.onepassword_item.ssh_public_key_new.note_value
 }
 
+# api_token is currently a top-level custom field (not in a section), so
+# ephemeral.onepassword_item.rabbit_01_psp.section cannot read it (CODE-182).
+# Keep setup-rabbit.sh until the owner moves api_token into a named section.
 data "external" "rabbit_01_psp_token" {
   program = ["${path.module}/setup-rabbit.sh"]
-}
-
-data "onepassword_item" "lxc_access" {
-  vault = local.onepassword_vault
-  uuid  = "ldva6u4clsjb7ueiydldnpsrc4"
 }
 
 data "sops_file" "rabbit_secrets" {
