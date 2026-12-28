@@ -24,11 +24,6 @@ terraform {
       version = "~> 3.0"
     }
 
-    external = {
-      source  = "hashicorp/external"
-      version = "~> 2.3"
-    }
-
     sops = {
       source  = "carlpett/sops"
       version = "~> 1.1"

@@ -27,15 +27,22 @@ locals {
   ssh_public_key_new = data.onepassword_item.ssh_public_key_new.note_value
 }
 
-# api_token is currently a top-level custom field (not in a section), so
-# ephemeral.onepassword_item.<host>.section cannot read it (CODE-182).
-# Keep setup-*.sh until the owner moves api_token into a named section.
-data "external" "gozzi_01_bio_token" {
-  program = ["${path.module}/setup-gozzi.sh"]
-}
+# Read api_token ephemerally from each item's named "Terraform" section (CODE-182).
+# coalesce(one(...)) fails closed on missing, blank, or duplicate api_token entries.
+locals {
+  _gozzi_01_bio_api_tokens = flatten([
+    for s in ephemeral.onepassword_item.gozzi_01_bio.section : [
+      for f in tolist(s.field) : f.value if f.label == "api_token" && trimspace(f.value) != ""
+    ] if s.label == "Terraform"
+  ])
+  gozzi_01_bio_api_token = coalesce(one(local._gozzi_01_bio_api_tokens))
 
-data "external" "hpelvisor_bio_token" {
-  program = ["${path.module}/setup-hpelvisor.sh"]
+  _hpelvisor_bio_api_tokens = flatten([
+    for s in ephemeral.onepassword_item.hpelvisor_bio.section : [
+      for f in tolist(s.field) : f.value if f.label == "api_token" && trimspace(f.value) != ""
+    ] if s.label == "Terraform"
+  ])
+  hpelvisor_bio_api_token = coalesce(one(local._hpelvisor_bio_api_tokens))
 }
 
 data "sops_file" "gozzi_hpelvisor_secrets" {

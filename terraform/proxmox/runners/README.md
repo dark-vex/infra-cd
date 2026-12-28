@@ -24,8 +24,7 @@ passwordless sudo, and were installed by hand. See CODE-135.
 ```sh
 cd terraform/proxmox/runners
 export TF_CLI_CONFIG_FILE=$(mktemp)            # empty: ignore ~/.terraformrc (dev_overrides, tokens)
-export OP_ENDPOINT=...  OP_TOKEN=...           # read by setup-*.sh
-export TF_VAR_onepassword_endpoint=$OP_ENDPOINT TF_VAR_onepassword_token=$OP_TOKEN
+export TF_VAR_onepassword_endpoint=... TF_VAR_onepassword_token=...
 # runners.auto.tfvars is gitignored: psp_runner = { name, vmid, node_name, bridge, datastore_id, ... }
 #                                    gen8_runner = { ... }   (see variables.tf for the fields)
 terraform init

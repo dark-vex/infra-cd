@@ -27,11 +27,20 @@ locals {
   ssh_public_key_new = data.onepassword_item.ssh_public_key_new.note_value
 }
 
-# Both scripts read OP_ENDPOINT and OP_TOKEN from the environment (see README.md).
-data "external" "rabbit_01_psp_token" {
-  program = ["${path.module}/setup-rabbit.sh"]
-}
+# Read api_token ephemerally from each item's named "Terraform" section (CODE-182).
+# coalesce(one(...)) fails closed on missing, blank, or duplicate api_token entries.
+locals {
+  _rabbit_01_psp_api_tokens = flatten([
+    for s in ephemeral.onepassword_item.rabbit_01_psp.section : [
+      for f in tolist(s.field) : f.value if f.label == "api_token" && trimspace(f.value) != ""
+    ] if s.label == "Terraform"
+  ])
+  rabbit_01_psp_api_token = coalesce(one(local._rabbit_01_psp_api_tokens))
 
-data "external" "hpelvisor_bio_token" {
-  program = ["${path.module}/setup-hpelvisor.sh"]
+  _hpelvisor_bio_api_tokens = flatten([
+    for s in ephemeral.onepassword_item.hpelvisor_bio.section : [
+      for f in tolist(s.field) : f.value if f.label == "api_token" && trimspace(f.value) != ""
+    ] if s.label == "Terraform"
+  ])
+  hpelvisor_bio_api_token = coalesce(one(local._hpelvisor_bio_api_tokens))
 }

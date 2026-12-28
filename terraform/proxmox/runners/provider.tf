@@ -3,7 +3,7 @@ provider "onepassword" {
   connect_token = var.onepassword_token
 }
 
-# Proxmox provider for the PSP host. API token from 1Password via setup-rabbit.sh.
+# Proxmox provider for the PSP host. API token read ephemerally from 1Password.
 # The ssh block is needed because a disk created from an image (disk.file_id) is imported
 # over SSH by the provider. Without it the VM is created EMPTY (no boot disk) and cloud-init
 # has nothing to run on. The provider works out the node's SSH address itself; when that
@@ -12,7 +12,7 @@ provider "onepassword" {
 provider "proxmox" {
   alias     = "rabbit"
   endpoint  = coalesce(var.psp_api_endpoint, ephemeral.onepassword_item.rabbit_01_psp.hostname)
-  api_token = data.external.rabbit_01_psp_token.result.api_token
+  api_token = local.rabbit_01_psp_api_token
   insecure  = true
 
   ssh {
@@ -34,7 +34,7 @@ provider "proxmox" {
 provider "proxmox" {
   alias     = "hpelvisor"
   endpoint  = coalesce(var.gen8_api_endpoint, ephemeral.onepassword_item.hpelvisor_bio.hostname)
-  api_token = data.external.hpelvisor_bio_token.result.api_token
+  api_token = local.hpelvisor_bio_api_token
   insecure  = true
 
   ssh {

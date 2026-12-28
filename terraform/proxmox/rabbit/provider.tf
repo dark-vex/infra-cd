@@ -13,7 +13,7 @@ provider "proxmox" {
   endpoint = ephemeral.onepassword_item.rabbit_01_psp.hostname
   #username = data.onepassword_item.rabbit_01_psp.username
   #password = data.onepassword_item.rabbit_01_psp.password
-  api_token = data.external.rabbit_01_psp_token.result.api_token
+  api_token = local.rabbit_01_psp_api_token
   insecure  = true
 
   ssh {
