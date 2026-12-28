@@ -120,7 +120,8 @@ DHCP_GUESTS_RABBIT = [
     (100, "qemu", "vms.sophosxg_vm", "rabbit-01-psp", "Port"),
     (103, "qemu", "vms.docker_vm", "rabbit-01-psp", "eth"),
     # LXCs on rabbit-01-psp
-    (808, "lxc", "vms.mon_bgy_lxc", "rabbit-01-psp", "eth"),
+    # Note: mon-bgy (VMID 808) was decommissioned in CODE-32; VMID 808 is now
+    # static-IP rabbit_netbird_bgy_lxc (CODE-123) and must stay excluded.
     (809, "lxc", "vms.seaweedfs_rabbit_lxc", "rabbit-01-psp", "eth"),
 ]
 

@@ -566,6 +566,9 @@ class TestStaticGuestExclusionsAndWorkflowAllowlist(unittest.TestCase):
             "vms.dolibarr_test",
             "vms.kubenuc_m2",
             "vms.gitlab",
+            "vms.mon_bgy_lxc",
+            "vms.netbird_bgy_lan",
+            "vms.netbird_bgy_dmz",
         }
         overlap = all_keys & excluded_static
         self.assertEqual(overlap, set(), f"Static guests must not appear in DHCP lists: {sorted(overlap)}")
