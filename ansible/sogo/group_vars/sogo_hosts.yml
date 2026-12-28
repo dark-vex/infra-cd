@@ -1,5 +1,8 @@
 ---
 # Non-secret defaults for SOGo on Debian 12 with ISPConfig 3 (Apache + MariaDB + Memcached).
+# Dedicated non-root sudo user created by bootstrap.yml (CODE-106).
+sogo_ansible_user: ansible
+
 sogo_prefork: 3
 sogo_listen_host: "127.0.0.1"
 sogo_listen_port: 20000

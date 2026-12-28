@@ -7,6 +7,8 @@
 all:
   children:
     zabbix_proxy_hosts:
+      vars:
+        ansible_user: "{{ zabbix_proxy_ansible_user }}"
       hosts:
         zabbix-proxy-lgu:
           zabbix_proxy_op_item: Zabbix_Proxy_LGU_PSK

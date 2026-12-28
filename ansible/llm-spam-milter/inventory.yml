@@ -6,6 +6,8 @@
 all:
   children:
     llm_spam_milter_hosts:
+      vars:
+        ansible_user: "{{ llm_spam_milter_ansible_user }}"
       hosts:
         mail2:
           # Hetzner iRedMail host. Scored AFTER Amavis, on the reinjection
