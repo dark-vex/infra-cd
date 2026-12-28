@@ -3,7 +3,7 @@
 The incident is closed: CODE-134 and its children CODE-135 to CODE-140, CODE-142 to CODE-147 are Done
 (2026-12-20). This file was the map of what waited for the owner; it now records the end state and the few
 things that are still open. It holds no secret: only names, ticket numbers and decisions. **Last updated
-2026-12-27.** The per-entry rotation evidence is in `docs/credential-rotation-checklist.md` and in the Jira
+2026-12-28.** The per-entry rotation evidence is in `docs/credential-rotation-checklist.md` and in the Jira
 ticket comments, which are the log.
 
 ## 1. Done
@@ -24,18 +24,15 @@ ticket comments, which are the log.
 - **Runners:** the Terraform runners were rebuilt without sudo, the e2e runners are separate VMs, and the Terraform
   CI uses the pinned CLI and committed lock files. *(CODE-135, CODE-142, CODE-146)*
 
-## 2. Still open
+## 2. Follow-ups
 
-- [ ] **Finish the IOC hunt** that only the owner can run: Authentik events, Hetzner, OCI Audit in both tenancies,
-      Backblaze key list, Teleport, VirtFusion, Zabbix, Grafana and Portainer audit or token lists, and the
-      GitHub org audit log. The twelve-step list is in the CODE-141 comment. *(CODE-141)*
+- [x] **IOC hunt finished** (2026-12-28): owner confirmations, unused `REPO_SCOPED_TOKEN` deletion, and remaining console/log checks (GitHub personal/`Fastnetserv` org, Authentik, OCI both tenancies, Teleport, Cloudflare Audit/Workers/R2/Access, Hetzner, Backblaze B2, VirtFusion, Zabbix, Grafana Cloud, Portainer, DNS/firewall egress) completed with no matching IOC activity; residual retention gaps recorded on Jira `CODE-141` (Done). *(CODE-141)*
 - [x] **Zabbix API token and TLS-PSK master rotation**, completed 2026-12-27 (PRs #2885 and #2886: dedicated Super admin API token + TLS-PSK master generation 2 across all 18 enabled hosts and global autoregistration; AWX check runs passed). *(CODE-158)*
-- [ ] **Runner follow-ups:** disk sizes (CODE-148), remove the old runner VMs around 2026-12-26 (CODE-149), how
-      Proxmox applies run in CI (CODE-150), prove the gen8 runner with a real `terraform-bio` job (CODE-151).
+- [x] **Runner follow-ups completed:** disk sizes (CODE-148), old runner VMs retired (CODE-149), `gen8-runner` proven on `terraform-bio` (CODE-151).
+- [ ] **Runner follow-up still open:** decide per Proxmox stack how applies run in CI. *(CODE-150)*
 - [ ] **Backlog tickets from the rotation:** per-LXC passwords (CODE-155), Authentik least privilege
       (CODE-156), retire MinIO and re-initialise SeaweedFS (CODE-157).
-- [ ] **Follow-up (CODE-139):** the two e2e workflows expand `${{ secrets.SOPS_AGE_KEY_* }}` into the shell text of
-      a step; pass it through `env:` and `--from-file=age.agekey=/dev/stdin` instead.
+- [x] **Follow-up (CODE-139):** the two e2e workflows (`validate-k8s-vms.yml`, `validate-kubenuc.yml`) now pass `SOPS_AGE_KEY_*` through `env:` and `--from-file=age.agekey=/dev/stdin`.
 - [ ] **Before the first e2e image bump:** read a real `terraform plan` of the runners stack. *(CODE-153)*
 - [x] Confirmed by the owner 2026-12-20: the idle AWS access keys are deactivated (CODE-137), and the Proxmox and
       GitHub log copies were taken before they rotated (CODE-141).
