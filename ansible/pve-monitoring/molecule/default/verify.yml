@@ -152,7 +152,10 @@
         cmd: |
           set -o pipefail
           grep -q 'prometheus.relabel "pve_drop"' /etc/alloy/config.alloy
-          grep -q 'regex         = "pve_ha_state|pve_lock_state"' /etc/alloy/config.alloy
+          expected='pve_ha_state|pve_lock_state'
+          expected="$expected|pve_disk_read_bytes|pve_disk_write_bytes"
+          expected="$expected|pve_network_receive_bytes|pve_network_transmit_bytes"
+          grep -qF "regex         = \"$expected\"" /etc/alloy/config.alloy
           grep -q 'action        = "drop"' /etc/alloy/config.alloy
           sed -n '/prometheus.scrape "pve"/,/^}/p' /etc/alloy/config.alloy | grep -q 'forward_to      = \[prometheus.relabel.pve_drop.receiver\]'
           ! sed -n '/prometheus.scrape "pve"/,/^}/p' /etc/alloy/config.alloy | grep -q 'prometheus.remote_write'
@@ -163,7 +166,7 @@
     - name: Assert the drop relabel is wired between the scrape and remote_write
       ansible.builtin.assert:
         that: alloy_drop_check.rc == 0
-        fail_msg: The pve scrape must forward through prometheus.relabel pve_drop (pve_ha_state, pve_lock_state) and not directly to remote_write.
+        fail_msg: The pve scrape must forward through prometheus.relabel pve_drop (the six names in pve_drop_metrics) and not directly to remote_write.
 
     - name: Validate the Alloy config syntax
       ansible.builtin.command:
