@@ -16,9 +16,12 @@
   hosts: llm_spam_milter_hosts
   become: true
   gather_facts: true
-  remote_user: root
 
   vars:
+    # Pin ansible_user in play vars so any legacy encrypted ansible_user entry
+    # in symlinked host_vars/*.sops.yaml (precedence 10) cannot override the
+    # dedicated user (precedence 12). AWX template extra_vars (22) still wins.
+    ansible_user: "{{ llm_spam_milter_ansible_user }}"
     llm_spam_milter_templates_dir: "{{ playbook_dir }}/templates"
     llm_spam_milter_files_dir: "{{ playbook_dir }}/files"
     llm_spam_milter_base_url: >-

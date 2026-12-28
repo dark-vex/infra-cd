@@ -2,6 +2,9 @@
 # Non-secret structure only. The endpoint URL and API key come from 1Password
 # (Connect) in playbook.yml; this role never sees them in a committed file.
 llm_spam_milter_1password_vault: k8s_secrets
+# Dedicated non-root sudo user created by bootstrap.yml (CODE-106).
+llm_spam_milter_ansible_user: ansible
+
 # One distinct, revocable key per host where the provider allows it.
 # Item fields: `url` (OpenAI-compatible base, ends in /v1) and `api_key`.
 llm_spam_milter_1password_item: "llm-spam-milter-{{ inventory_hostname }}"

@@ -13,7 +13,6 @@
   hosts: sogo_hosts
   become: true
   gather_facts: true
-  remote_user: root
 
   vars:
     sogo_templates_dir: "{{ playbook_dir }}/templates"
