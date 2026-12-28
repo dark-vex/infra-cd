@@ -22,11 +22,15 @@ locals {
   ssh_public_key_new = data.onepassword_item.ssh_public_key_new.note_value
 }
 
-# api_token is currently a top-level custom field (not in a section), so
-# ephemeral.onepassword_item.rabbit_01_psp.section cannot read it (CODE-182).
-# Keep setup-rabbit.sh until the owner moves api_token into a named section.
-data "external" "rabbit_01_psp_token" {
-  program = ["${path.module}/setup-rabbit.sh"]
+# Read api_token ephemerally from the item's named "Terraform" section (CODE-182).
+# coalesce(one(...)) fails closed on missing, blank, or duplicate api_token entries.
+locals {
+  _rabbit_01_psp_api_tokens = flatten([
+    for s in ephemeral.onepassword_item.rabbit_01_psp.section : [
+      for f in tolist(s.field) : f.value if f.label == "api_token" && trimspace(f.value) != ""
+    ] if s.label == "Terraform"
+  ])
+  rabbit_01_psp_api_token = coalesce(one(local._rabbit_01_psp_api_tokens))
 }
 
 data "sops_file" "rabbit_secrets" {
