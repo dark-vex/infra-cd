@@ -437,9 +437,8 @@ class TestAreaPhases(unittest.TestCase):
     def test_step_7_retirement_snippet_is_atomic_and_preflights_sops_files(self):
         with open(os.path.join(ROOT, "docs", "sops-rekey-ansible-runbook.md"), encoding="utf-8") as fh:
             doc = fh.read()
-        m = re.search(r"python3 - \"\$K\" \"\$\{STEMS\[@\]\}\" <<'EOF'\n(.*?)\nEOF", doc, re.S)
-        self.assertIsNotNone(m, "Step 7 retirement Python snippet not found in runbook")
-        snippet = m.group(1)
+        self.assertIn("python3 scripts/sops-rekey-gates.py retire --dir \"$K\" --stems \"${STEMS[@]}\" --label-prefix ansible", doc)
+        gates = os.path.join(ROOT, "scripts", "sops-rekey-gates.py")
         # Simulate .sops.yaml already on new keys, while one SOPS file STILL holds the old key
         self.area("a", "ansible-conn")
         self.commit_branch("A-conn")
@@ -459,7 +458,7 @@ class TestAreaPhases(unittest.TestCase):
         retired_path = os.path.join(self.repo, ".sops-retired-recipients")
         with open(retired_path, "w", encoding="utf-8") as fh:
             fh.write("# header without trailing newline")
-        r = subprocess.run(["python3", "-c", snippet, self.K, "ansible", "awx"], cwd=self.repo, capture_output=True, text=True)
+        r = subprocess.run(["python3", gates, "retire", "--dir", self.K, "--stems", "ansible", "awx", "--label-prefix", "ansible"], cwd=self.repo, capture_output=True, text=True)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("still appears in SOPS file", r.stderr)
         with open(retired_path, encoding="utf-8") as fh:
@@ -472,7 +471,7 @@ class TestAreaPhases(unittest.TestCase):
         self.commit("with previously retired key")
         with open(retired_path, "w", encoding="utf-8") as fh:
             fh.write("# truncated header")
-        r_guard = subprocess.run(["python3", "-c", snippet, self.K, "ansible", "awx"], cwd=self.repo, capture_output=True, text=True)
+        r_guard = subprocess.run(["python3", gates, "retire", "--dir", self.K, "--stems", "ansible", "awx", "--label-prefix", "ansible"], cwd=self.repo, capture_output=True, text=True)
         self.assertNotEqual(r_guard.returncode, 0)
         self.assertIn("restored .sops-retired-recipients", r_guard.stderr)
         with open(retired_path, encoding="utf-8") as fh:
@@ -480,14 +479,14 @@ class TestAreaPhases(unittest.TestCase):
         # Restore valid retired file without trailing newline; now retirement succeeds and passes guardrail
         with open(retired_path, "w", encoding="utf-8") as fh:
             fh.write(f"# header\n{extra_pub}  # previously retired")
-        r2 = subprocess.run(["python3", "-c", snippet, self.K, "ansible", "awx"], cwd=self.repo, capture_output=True, text=True)
+        r2 = subprocess.run(["python3", gates, "retire", "--dir", self.K, "--stems", "ansible", "awx", "--label-prefix", "ansible"], cwd=self.repo, capture_output=True, text=True)
         self.assertEqual(r2.returncode, 0, r2.stderr)
         with open(retired_path, encoding="utf-8") as fh:
             retired_after = fh.read()
         self.assertIn("\n" + self.pub["ansible-old"], retired_after)
         self.assertIn("\n" + self.pub["awx-old"], retired_after)
         # Re-running refuses cleanly without mutating the file
-        r3 = subprocess.run(["python3", "-c", snippet, self.K, "ansible", "awx"], cwd=self.repo, capture_output=True, text=True)
+        r3 = subprocess.run(["python3", gates, "retire", "--dir", self.K, "--stems", "ansible", "awx", "--label-prefix", "ansible"], cwd=self.repo, capture_output=True, text=True)
         self.assertNotEqual(r3.returncode, 0)
         self.assertIn("already retired", r3.stderr)
         with open(retired_path, encoding="utf-8") as fh:

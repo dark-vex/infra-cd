@@ -174,22 +174,7 @@ old key files (`$K/<stem>-old.txt`) to retire:
 ```sh
 git switch main && git pull --ff-only && git switch -c chore/sops-rekey-retire
 STEMS=(netbox)                          # aws and backblaze share one old key: STEMS=(aws), once
-python3 - "$K" "${STEMS[@]}" <<'EOF'
-import datetime, re, subprocess, sys
-K, stems = sys.argv[1], sys.argv[2:]
-rules = open('.sops.yaml').read()
-retired = open('.sops-retired-recipients').read()
-lines = []
-for stem in stems:
-    pub = subprocess.run(['age-keygen', '-y', f'{K}/{stem}-old.txt'], capture_output=True, text=True, check=True).stdout.strip()
-    assert re.fullmatch(r'age1[a-z0-9]{58}', pub), f'{stem}: not a public key'
-    assert pub not in rules, f'{stem}: the old key is still in .sops.yaml, phase B is not done'
-    assert pub not in retired, f'{stem}: already retired'
-    lines.append(f'{pub}  # {stem}, retired {datetime.date.today().isoformat()}\n')
-open('.sops-retired-recipients', 'a').write(''.join(lines))   # written only after every check passed
-print('retired', len(lines), 'keys')
-EOF
-python3 .github/scripts/check-sops-recipients.py --base-ref origin/main
+python3 scripts/sops-rekey-gates.py retire --dir "$K" --stems "${STEMS[@]}"
 ```
 Commit with `-s`, push, open the PR, merge. Then:
 1. `rm -P "$K/<stem>-old.txt"`, and for the split also the copy `"$K/backblaze-old.txt"` (a second copy of the
@@ -210,15 +195,15 @@ secret. Do both stacks in the same PRs.
 2. Step 1: two new keys, `$K/aws-new.txt` and `$K/backblaze-new.txt`, two 1Password items.
 3. Step 2: `scripts/sops-rekey-phase.sh a aws` and `scripts/sops-rekey-phase.sh a backblaze`. Each edits only
    its own rule and its own file, so the other keeps the old key until its turn.
-4. In the same phase A PR, point the workflow at its own secret (the script reports the workflow as an extra
-   changed file, which is expected here):
+4. **(Completed / historical reference)** In the same phase A PR, the workflow was pointed at its own secret
+   (`.github/workflows/terraform-backblaze.yml` already holds 3 `secrets.SOPS_AGE_KEY_BACKBLAZE` references on
+   `main`). The helper command used for a 2-reference split is:
    ```sh
-   python3 - <<'EOF'
-   p = '.github/workflows/terraform-backblaze.yml'
-   s = open(p).read()
-   assert s.count('secrets.SOPS_AGE_KEY_AWS') == 2
-   open(p, 'w').write(s.replace('secrets.SOPS_AGE_KEY_AWS', 'secrets.SOPS_AGE_KEY_BACKBLAZE'))
-   EOF
+   python3 scripts/sops-rekey-gates.py split-workflow-ref \
+     --file .github/workflows/terraform-backblaze.yml \
+     --old-name secrets.SOPS_AGE_KEY_AWS \
+     --new-name secrets.SOPS_AGE_KEY_BACKBLAZE \
+     --count 2
    ```
 5. Step 3: set **both** environment secrets: `SOPS_AGE_KEY_AWS` (old + `aws-new`) and
    `SOPS_AGE_KEY_BACKBLAZE` (old + `backblaze-new`). A repository-level `SOPS_AGE_KEY_BACKBLAZE` exists (set
