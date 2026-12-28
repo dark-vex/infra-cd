@@ -6,6 +6,8 @@
 all:
   children:
     sogo_hosts:
+      vars:
+        ansible_user: "{{ sogo_ansible_user }}"
       hosts:
         web1-bio:
           sogo_expected_hostname: web1

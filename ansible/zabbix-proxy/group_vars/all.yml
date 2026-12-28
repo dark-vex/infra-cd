@@ -48,3 +48,6 @@ zabbix_proxy_check_hostname: true
 
 # Default 1Password vault for proxy PSK items (fetched in playbook.yml only).
 zabbix_proxy_op_vault: k8s_secrets
+
+# Dedicated non-root sudo user created by bootstrap.yml (CODE-106).
+zabbix_proxy_ansible_user: ansible

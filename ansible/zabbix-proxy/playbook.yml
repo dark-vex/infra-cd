@@ -12,7 +12,6 @@
   hosts: zabbix_proxy_hosts
   become: true
   gather_facts: true
-  remote_user: root
   serial: 1
   any_errors_fatal: true
   force_handlers: true
