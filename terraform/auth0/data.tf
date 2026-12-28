@@ -1,15 +1,12 @@
-# 1Password item for Terraform's own Auth0 M2M application (bootstrap auth
-# only - see terraform/CLAUDE.md's "Secrets provider by stack" entry for why
-# this stack also needs SOPS for every FQDN-bearing resource attribute).
+# 1Password item for Terraform's own Auth0 M2M application (ephemeral auth
+# only - never written to state; see CODE-182). The tenant domain lives in
+# secrets.sops.yaml alongside every other FQDN-bearing resource attribute.
 #
 # Expected item shape (vault 66qfxcmgwlhutunx6slav6fyve, same vault every
 # other Terraform-consumed 1Password item lives in):
-#   - url      = Auth0 domain, e.g. "your-tenant.eu.auth0.com" (bare host -
-#                the auth0 provider's `domain` argument rejects a scheme;
-#                trimprefix below guards against someone pasting a full URL)
 #   - username = M2M application's Client ID
 #   - password = M2M application's Client Secret
-data "onepassword_item" "auth0" {
+ephemeral "onepassword_item" "auth0" {
   vault = "66qfxcmgwlhutunx6slav6fyve"
   title = "Auth0 Terraform M2M"
 }
@@ -19,6 +16,7 @@ data "sops_file" "auth0" {
 }
 
 locals {
-  auth0_domain = trimprefix(trimsuffix(data.onepassword_item.auth0.url, "/"), "https://")
+  # Bare host: the auth0 provider's `domain` argument rejects a scheme.
+  auth0_domain = trimprefix(trimsuffix(local.auth0_urls.auth0_domain, "/"), "https://")
   auth0_urls   = yamldecode(data.sops_file.auth0.raw)
 }
