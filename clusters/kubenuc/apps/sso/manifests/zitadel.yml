@@ -6,11 +6,13 @@ metadata:
   namespace: sso
 spec:
   interval: 15m
+  # Zitadel's setup job runs the database migrations as a hook; give it room.
+  timeout: 25m
   maxHistory: 20
   chart:
     spec:
       chart: zitadel
-      version: "9.34.1"
+      version: "10.5.0"
       sourceRef:
         kind: HelmRepository
         name: zitadel-chart
@@ -33,6 +35,15 @@ spec:
   driftDetection:
     mode: warn
   values:
+    # Ahead of the chart's appVersion for security fixes published after it.
+    # Drop this block once the chart ships 4.23.2 or newer.
+    image:
+      repository: ghcr.io/zitadel/zitadel
+      tag: "v4.23.2@sha256:4faf6b9c782592d2292f608baa730b9f93d24bba0104d0eb77475e7f6be95323"
+    setupJob:
+      activeDeadlineSeconds: 1200
+    startupProbe:
+      failureThreshold: 120
     # Chart-wide root key, not zitadel.securityContext - Helm's normal deep
     # merge combines these with the chart's own existing defaults
     # (runAsNonRoot, runAsUser:1000, readOnlyRootFilesystem:true,

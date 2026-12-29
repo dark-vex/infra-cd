@@ -45,10 +45,10 @@
       "allowedVersions": "^17"
     },
     {
-      "description": "Pin zitadel chart to < 10 until v10 hop is planned (login auth change)",
+      "description": "Pin zitadel chart to < 11: review each major by hand",
       "matchDatasources": ["helm"],
       "matchPackageNames": ["zitadel"],
-      "allowedVersions": "< 10"
+      "allowedVersions": "< 11"
     },
     {
       "description": "Pin Digest for FluxCD controller images",
