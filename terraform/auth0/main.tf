@@ -172,7 +172,6 @@ resource "auth0_connection" "username_password_authentication" {
     precedence                             = []
     protocol_binding                       = null
     provider                               = null
-    realm_fallback                         = false
     recipient_url                          = null
     request_template                       = null
     request_token_url                      = null
