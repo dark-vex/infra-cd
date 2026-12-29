@@ -3,25 +3,39 @@
 # Fails on the first problem.
 set -eu
 
+require_doc() {
+  # ansible-core 2.21 warns and exits 0 for missing plugins, so assert the JSON
+  # output is non-empty and contains the requested plugin key.
+  _type="$1"
+  _plugin="$2"
+  ansible-doc --json -t "$_type" "$_plugin" | python3 -c "
+import json, sys
+data = json.load(sys.stdin)
+assert isinstance(data, dict) and sys.argv[1] in data and data[sys.argv[1]], f'missing doc for {sys.argv[2]} {sys.argv[1]}'
+" "$_plugin" "$_type"
+}
+
 ansible --version | head -1
 case "$(ansible --version | head -1)" in *2.21.*) ;; *) echo "unexpected ansible-core" >&2; exit 1 ;; esac
 sops --version
 op --version
-ansible-doc -t lookup community.general.onepassword >/dev/null
+require_doc lookup community.general.onepassword
 ansible-runner --version
-ansible-doc community.zabbix.zabbix_host >/dev/null
+require_doc module community.zabbix.zabbix_host
 # The base must stay CentOS Stream 9 (x86-64-v2 userland): a Stream 10 image died at start
 # in AWX with "CPU does not support x86-64-v3" and CI could not see it (see README.md).
 grep -q '^VERSION_ID="9' /etc/os-release || { echo "base image is not CentOS Stream 9" >&2; exit 1; }
 # ansible/zabbix-agent/playbook.yml validates awx_target_address with this filter.
-ansible-doc -t filter ansible.utils.ipaddr >/dev/null
-ansible-doc netbox.netbox.nb_inventory >/dev/null
+require_doc filter ansible.utils.ipaddr
+require_doc module ansible.posix.authorized_key
+require_doc module awx.awx.job_template
+require_doc inventory netbox.netbox.nb_inventory
 test "$ANSIBLE_VARS_ENABLED" = "host_group_vars,community.sops.sops"
 test "$ANSIBLE_INVENTORY_UNPARSED_FAILED" = "true"
 # the env var name must be one ansible really reads
 ansible-config dump | grep -q "INVENTORY_UNPARSED_IS_FAILED.*= True" || { echo "unparsed_is_failed not enabled" >&2; exit 1; }
 test -w "$HOME"
-ansible-doc -t vars community.sops.sops >/dev/null
+require_doc vars community.sops.sops
 
 # NetBox token templating (type follows the token prefix) against a stand-in server.
 D=$(mktemp -d)
