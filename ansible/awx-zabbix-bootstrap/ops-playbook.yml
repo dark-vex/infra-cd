@@ -13,10 +13,11 @@
 #     role name; NO SOPS credential and NO `infra-cd-ee` on sync, so SOPS files
 #     are never decrypted into AWX's database);
 #   - thirty-two job templates (`<role>-check` and `<role>-apply` for each role);
-#   - the `Infrastructure operators` team with Execute on the 20 non-admin-only
-#     templates (`k3s-embedded-registry-*`, `teleport-server-*`,
-#     `pve-host-netmon-*`, `pve-monitoring-*`, `iredapd-*`, and `falco-*`
-#     receive no operators Execute grant).
+#   - the `Infrastructure operators` team with Execute on the 10 non-admin-only
+#     `*-check` templates and 10 `*-workflow` templates only (direct Execute on
+#     all `*-apply` and admin-only templates — `k3s-embedded-registry-*`,
+#     `teleport-server-*`, `pve-host-netmon-*`, `pve-monitoring-*`, `iredapd-*`,
+#     and `falco-*` — is revoked and verified).
 #
 # Prerequisite (run first):
 #   ansible/awx-zabbix-bootstrap/playbook.yml must already have created the
@@ -81,13 +82,18 @@
     awx_ops_error_notification: Slack-Notifications
     awx_ops_sops_credential: infra-cd-sops-ops
     awx_ops_op_connect_credential: infra-cd-op-connect
+    awx_ops_known_hosts_credential: infra-cd-known-hosts
+    # Transitional opt-in for SSH host-key pinning (CODE-179). Leave false until
+    # the owner populates the SOPS-encrypted known_hosts file.
+    awx_enforce_host_key_checking: false
 
     # Existing AWX users only; empty by default so a first run grants no access
-    # by accident. RBAC is additive (see tasks/ops.yml).
+    # by accident. Team membership is reconciled strictly (CODE-171): any
+    # existing member not listed here is revoked from Infrastructure operators.
     awx_ops_operator_users: []
     awx_ops_auditor_users: []
-    # Non-superuser usernames allowed effective Execute/Admin on admin-only
-    # templates (checked via /api/v2/job_templates/<id>/access_list/).
+    # Non-superuser usernames allowed effective Execute/Admin on admin-only and
+    # *-apply templates (checked via /api/v2/job_templates/<id>/access_list/).
     awx_ops_allowed_admin_users: []
 
     # awx_controller_host comes from host_vars/localhost.sops.yaml (SOPS vars

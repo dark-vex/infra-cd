@@ -78,14 +78,28 @@
     # The account ansible/awx-guest-access creates on the guests.
     zabbix_awx_guest_user: awx-ansible
 
-    # AWX users to put in the operators team (can launch the six templates) and
-    # to give organization-wide read-only access. Existing AWX users only;
-    # empty by default so a first run creates no access by accident.
+    # AWX users allowed in the operators team (exact reconciliation: members not
+    # listed here are revoked from the team, CODE-171) and users given
+    # organization-wide read-only access. Existing AWX users only; empty by
+    # default so a first run creates no access by accident.
     zabbix_awx_operator_users: []
     zabbix_awx_auditor_users: []
+    # Non-superuser usernames allowed effective Execute/Admin on admin-only and
+    # *-apply job templates (checked via /api/v2/job_templates/<id>/access_list/).
+    zabbix_awx_allowed_admin_users: []
+    zabbix_awx_revoked_teams:
+      - "{{ zabbix_awx_team }}"
+      - Infrastructure operators
+    awx_controller_validate_certs: true
 
     # Error notification, the existing AWX notification template.
     zabbix_awx_error_notification: Slack-Notifications
+
+    # Transitional opt-in for SSH host-key pinning (CODE-179). Leave false until
+    # the owner populates the SOPS-encrypted known_hosts file, then run with
+    # -e awx_enforce_host_key_checking=true and -e @<mode-600-known-hosts.yml>.
+    awx_enforce_host_key_checking: false
+    zabbix_awx_known_hosts_credential: infra-cd-known-hosts
 
     # awx_controller_host comes from host_vars/localhost.sops.yaml (SOPS vars
     # plugin), not looked up here.

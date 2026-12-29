@@ -1,0 +1,62 @@
+---
+# Enforces AWX job security settings via /api/v2/settings/jobs/ (CODE-179):
+#   - ALLOW_JINJA_IN_EXTRA_VARS: "never" so Jinja inside survey answers or
+#     launch-time extra_vars is never evaluated.
+#
+# Expected inputs:
+#   awx_settings_controller_url  Normalized base URL (no trailing slash)
+#   awx_settings_validate_certs  Boolean TLS verification flag
+
+- name: Read AWX job settings
+  ansible.builtin.uri:
+    url: "{{ awx_settings_controller_url }}/api/v2/settings/jobs/"
+    method: GET
+    url_username: "{{ awx_controller_username }}"
+    url_password: "{{ awx_controller_password }}"
+    force_basic_auth: true
+    validate_certs: "{{ awx_settings_validate_certs | default(true) | bool }}"
+    return_content: true
+    status_code: 200
+  register: awx_job_settings_current
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Assert AWX job settings response contains ALLOW_JINJA_IN_EXTRA_VARS
+  ansible.builtin.assert:
+    that:
+      - awx_job_settings_current.json is mapping
+      - "'ALLOW_JINJA_IN_EXTRA_VARS' in awx_job_settings_current.json"
+    fail_msg: >-
+      AWX /api/v2/settings/jobs/ response did not contain ALLOW_JINJA_IN_EXTRA_VARS;
+      failing closed.
+    quiet: true
+
+- name: Set ALLOW_JINJA_IN_EXTRA_VARS to never
+  ansible.builtin.uri:
+    url: "{{ awx_settings_controller_url }}/api/v2/settings/jobs/"
+    method: PATCH
+    url_username: "{{ awx_controller_username }}"
+    url_password: "{{ awx_controller_password }}"
+    force_basic_auth: true
+    validate_certs: "{{ awx_settings_validate_certs | default(true) | bool }}"
+    body_format: json
+    body:
+      ALLOW_JINJA_IN_EXTRA_VARS: "never"
+    return_content: true
+    status_code: 200
+  register: awx_job_settings_updated
+  when: awx_job_settings_current.json.ALLOW_JINJA_IN_EXTRA_VARS != "never"
+  changed_when: true
+  no_log: true
+
+- name: Assert ALLOW_JINJA_IN_EXTRA_VARS is now never
+  ansible.builtin.assert:
+    that: >-
+      (awx_job_settings_updated.json.ALLOW_JINJA_IN_EXTRA_VARS
+       if (awx_job_settings_updated is defined and not (awx_job_settings_updated.skipped | default(false)))
+       else awx_job_settings_current.json.ALLOW_JINJA_IN_EXTRA_VARS) == "never"
+    fail_msg: >-
+      AWX ALLOW_JINJA_IN_EXTRA_VARS could not be verified as "never".
+    quiet: true
+  when: not ansible_check_mode

@@ -1,0 +1,155 @@
+---
+# Reconciles exact membership of an AWX operator team (CODE-171): adds listed
+# users, revokes any member not in awx_reconcile_expected_users, and asserts
+# exact final membership. Fails closed if the team-users endpoint is malformed
+# or paginated (>200 users).
+#
+# Expected inputs:
+#   awx_reconcile_controller_url  Normalized base URL (no trailing slash)
+#   awx_reconcile_org             AWX organization name
+#   awx_reconcile_team            AWX team name
+#   awx_reconcile_expected_users  List of usernames allowed as team members
+#   awx_reconcile_validate_certs  Boolean TLS verification flag
+
+- name: Assert expected team membership list is a valid list of usernames
+  ansible.builtin.assert:
+    that:
+      - awx_reconcile_expected_users is defined
+      - awx_reconcile_expected_users is sequence
+      - awx_reconcile_expected_users is not string
+      - awx_reconcile_expected_users is not mapping
+      - >-
+        (awx_reconcile_expected_users | reject('string') | list | length == 0)
+      - >-
+        (awx_reconcile_expected_users | map('trim') | select('equalto', '') | list | length == 0)
+    fail_msg: >-
+      Expected membership list for team '{{ awx_reconcile_team }}' must be a list of
+      non-empty username strings.
+    quiet: true
+
+- name: Look up team for membership reconciliation
+  ansible.builtin.uri:
+    url: >-
+      {{ awx_reconcile_controller_url }}/api/v2/teams/?name={{
+      awx_reconcile_team | urlencode }}&organization__name={{ awx_reconcile_org | urlencode }}
+    method: GET
+    url_username: "{{ awx_controller_username }}"
+    url_password: "{{ awx_controller_password }}"
+    force_basic_auth: true
+    validate_certs: "{{ awx_reconcile_validate_certs | default(true) | bool }}"
+    return_content: true
+    status_code: 200
+  register: awx_reconcile_team_lookup
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Assert team lookup returned exactly one team
+  ansible.builtin.assert:
+    that:
+      - awx_reconcile_team_lookup.json.results | default([]) | length == 1
+      - awx_reconcile_team_lookup.json.results[0].id is defined
+    fail_msg: >-
+      Could not uniquely resolve team '{{ awx_reconcile_team }}' in organization
+      '{{ awx_reconcile_org }}'.
+    quiet: true
+
+- name: Query current members of operator team
+  ansible.builtin.uri:
+    url: >-
+      {{ awx_reconcile_controller_url }}/api/v2/teams/{{
+      awx_reconcile_team_lookup.json.results[0].id }}/users/?page_size=200
+    method: GET
+    url_username: "{{ awx_controller_username }}"
+    url_password: "{{ awx_controller_password }}"
+    force_basic_auth: true
+    validate_certs: "{{ awx_reconcile_validate_certs | default(true) | bool }}"
+    return_content: true
+    status_code: 200
+  register: awx_reconcile_current_members
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Assert team-users response has valid single-page structure
+  ansible.builtin.assert:
+    that:
+      - awx_reconcile_current_members.json is defined
+      - awx_reconcile_current_members.json is mapping
+      - "'results' in awx_reconcile_current_members.json"
+      - awx_reconcile_current_members.json.results is sequence
+      - awx_reconcile_current_members.json.results is not string
+      - awx_reconcile_current_members.json.results is not mapping
+      - "'next' in awx_reconcile_current_members.json"
+      - awx_reconcile_current_members.json.next is none
+      - >-
+        (awx_reconcile_current_members.json.results
+         | rejectattr('username', 'defined') | list | length == 0)
+    fail_msg: >-
+      Team users response for '{{ awx_reconcile_team }}' is malformed or paginated
+      (>200 users); failing closed.
+    quiet: true
+
+- name: Compute users to revoke from operator team
+  ansible.builtin.set_fact:
+    awx_reconcile_extra_users: >-
+      {{ awx_reconcile_current_members.json.results
+         | map(attribute='username')
+         | difference(awx_reconcile_expected_users)
+         | list }}
+
+- name: Ensure listed users are members of operator team
+  awx.awx.role:
+    user: "{{ item }}"
+    target_team: "{{ awx_reconcile_team }}"
+    lookup_organization: "{{ awx_reconcile_org }}"
+    role: member
+    state: present
+  loop: "{{ awx_reconcile_expected_users }}"
+
+- name: Revoke unlisted users from operator team
+  awx.awx.role:
+    user: "{{ item }}"
+    target_team: "{{ awx_reconcile_team }}"
+    lookup_organization: "{{ awx_reconcile_org }}"
+    role: member
+    state: absent
+  loop: "{{ awx_reconcile_extra_users }}"
+
+- name: Re-query members of operator team to verify exact membership
+  ansible.builtin.uri:
+    url: >-
+      {{ awx_reconcile_controller_url }}/api/v2/teams/{{
+      awx_reconcile_team_lookup.json.results[0].id }}/users/?page_size=200
+    method: GET
+    url_username: "{{ awx_controller_username }}"
+    url_password: "{{ awx_controller_password }}"
+    force_basic_auth: true
+    validate_certs: "{{ awx_reconcile_validate_certs | default(true) | bool }}"
+    return_content: true
+    status_code: 200
+  register: awx_reconcile_final_members
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Assert final team-users response is single-page and matches expected membership
+  ansible.builtin.assert:
+    that:
+      - awx_reconcile_final_members.json is mapping
+      - "'results' in awx_reconcile_final_members.json"
+      - awx_reconcile_final_members.json.results is sequence
+      - awx_reconcile_final_members.json.results is not string
+      - awx_reconcile_final_members.json.results is not mapping
+      - "'next' in awx_reconcile_final_members.json"
+      - awx_reconcile_final_members.json.next is none
+      - >-
+        (awx_reconcile_final_members.json.results
+         | rejectattr('username', 'defined') | list | length == 0)
+      - >-
+        (awx_reconcile_final_members.json.results | map(attribute='username') | unique | sort)
+        == (awx_reconcile_expected_users | unique | sort)
+    fail_msg: >-
+      Final membership of team '{{ awx_reconcile_team }}' does not match the declared
+      operator list or response is malformed/paginated; failing closed.
+    quiet: true

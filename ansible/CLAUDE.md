@@ -14,14 +14,22 @@ docker compose exec -w /workspace/ansible/{role-name} ansible-agent molecule tes
 
 ---
 
-## Running Playbooks: AWX by Default (CODE-170)
+## Running Playbooks: AWX by Default (CODE-170, CODE-171)
 
-All live playbook runs go through **AWX**, launched via `scripts/awx-run.py` — check mode first, review the diff, then apply with `--check-job <check-job-id> --confirm-apply`. Local `ansible-playbook` is reserved for Molecule, `ansible-lint`, `--syntax-check`, and the documented exceptions below.
+All live playbook runs go through **AWX**, launched via `scripts/awx-run.py`. Standard operator runs go through the **4-node Workflow Job Templates** (`Project Sync (infra-cd)` → `<template>-check` → `Approval Node` (timeout `1800`, admins/approvers only) → `<template>-apply`), eliminating launch-time SCM drift (see the concurrent-workflow caveat below). Direct `launch <template>-apply --check-job <id> --confirm-apply` remains for AWX administrators and break-glass recovery only (operators have direct `Execute` revoked on all `*-apply` templates by `CODE-171` bootstrap).
 
 ```bash
 export AWX_URL="$(op read 'op://<vault>/<awx-item>/url')"
 export AWX_TOKEN="$(op read 'op://<vault>/<awx-item>/token')"
 
+scripts/awx-run.py list-workflows
+scripts/awx-run.py inspect-workflow <template>-workflow
+scripts/awx-run.py launch-workflow <template>-workflow [--limit <host>] [--survey key=value]
+# Pauses at pending approval node (exit code 3). Admin/approver reviews check output, then:
+scripts/awx-run.py approve-workflow <approval-id> --approve   # or --deny
+scripts/awx-run.py follow-workflow <workflow-job-id>
+
+# Admin / break-glass direct job template path:
 scripts/awx-run.py list
 scripts/awx-run.py inspect <template>-check
 scripts/awx-run.py launch <template>-check [--limit <host>] [--survey key=value]
@@ -35,13 +43,14 @@ Launcher safety guards & redaction:
 - Password-type survey fields are refused on CLI arguments (`--survey` / `--survey-json`); launch those from the AWX UI instead.
 - `awx-run.py` sanitizes HTTP error bodies *before* truncation, suppresses raw YAML/JSON parser excerpts, runs a final redaction pass before printing errors, and redacts `AWX_URL`, its host, and `AWX_TOKEN` from `job_events` stdout, fallback `/stdout/?format=txt`, `job_explanation`, and `result_traceback`. It does **not** detect arbitrary third-party secrets inside playbook output, so every secret-bearing task must set `no_log: true` and `diff: false` (all 16 ops roles audited; diffs may still show non-secret internal addresses or hostnames).
 
-### Known Limitations (CODE-170, follow-up: CODE-171)
+### Hardening Status (CODE-171 & CODE-179)
 
-The following items are tracked in follow-up ticket **CODE-171** rather than blocking CODE-170:
+See `docs/awx-hardening-runbook.md` for live rollout, SSH key rotation, host-key pinning, Zabbix least-privilege API role matrix, emergency age-key rotation, and git-history policy.
 
-1. **Check-to-apply revision race & direct AWX launch bypass (CODE-171):** AWX's `scm_update_on_launch: true` can refresh a project to a newer commit between `awx-run.py`'s revision check and the apply launch, and users with direct AWX Execute permission can bypass `awx-run.py` via the AWX UI/API. True server-side enforcement requires an AWX Workflow Job Template with an approval node or explicit revision pinning.
-2. **Effective/inherited access & additive membership reconciliation (CODE-171):** `tasks/ops.yml` revokes `awx_ops_revoked_teams`, asserts zero direct team/user Execute grants, and verifies `/api/v2/job_templates/<id>/access_list/` (single-page fail-closed) reports zero non-superusers outside `awx_ops_allowed_admin_users` with effective `Execute` or `Admin` access. AWX superusers always retain access; full org/inherited RBAC enforcement and reconciling additive team/user memberships are tracked in CODE-171.
-3. **Playbook-side `--limit` validation for ops roles (CODE-171):** non-Zabbix ops templates enforce `limit: __limit_required__` in AWX and strict allowlist checks client-side in `scripts/awx-run.py`; adding playbook-side limit allowlist plays matching `zabbix-agent` is tracked in CODE-171.
+1. **Controller-side check-before-apply & revision pinning (CODE-171):** `infra-cd` project uses `scm_update_on_launch: false`, and every non-admin-only ops role plus `zabbix-hosts`, `zabbix-hosts-tls`, and `zabbix-agent` provisions a 4-node `<base>-workflow` (`sync -> check -> approval(1800s) -> apply`). Residual AWX 24.6.1 caveat: a *different concurrent* workflow or manual project sync during the approval window can still advance the shared project revision (see `docs/awx-hardening-runbook.md`). Direct `Execute` on all `*-apply` and admin-only templates is revoked from operator teams (`Monitoring operators`, `Infrastructure operators`) and verified via `/api/v2/roles/<id>/(teams|users)/` plus single-page fail-closed `/api/v2/job_templates/<id>/access_list/?page_size=200` (checking `descendant_roles` and `Job Template Admin`). Operator teams also have `approval` revoked on workflows and workflow `access_list` is verified fail-closed so operators cannot self-approve.
+2. **Team membership reconciliation (CODE-171):** `tasks/reconcile_team_members.yml` queries `/api/v2/teams/<id>/users/?page_size=200` (failing closed if paginated or malformed), revokes any member outside `zabbix_awx_operator_users` / `awx_ops_operator_users`, and asserts exact final membership.
+3. **Playbook-side target guards (CODE-171):** `llm-spam-milter`, `seaweedfs`, `netbird-peer`, `k3s-embedded-registry`, and `teleport-client` now enforce a controller-only Play 1 allowlist refusing missing, blank, `__limit_required__`, `all`, wildcard, or unknown limits (matching `zabbix-agent` / `pve-monitoring` / `iredapd`). `graylog` also carries this Play 1 guard (landed via `#2902`).
+4. **Supply chain & controller settings (CODE-179):** `awx-ee/constraints.txt` pins the full transitive Python dependency tree (`PIP_CONSTRAINT` in `base`/`builder`), `ALLOW_JINJA_IN_EXTRA_VARS` is enforced as `"never"` via `/api/v2/settings/jobs/`, and `awx-ee/awx-ssh-wrapper` plus `ANSIBLE_SSH_TRANSFER_METHOD=piped` and the `infra-cd-known-hosts` credential type wire opt-in strict SSH host-key checking (`awx_enforce_host_key_checking: true` once the owner populates the SOPS `known_hosts` file; **once enabled, persist `awx_enforce_host_key_checking: true` in bootstrap extra vars**, or omitting it reverts templates to `false` and detaches `infra-cd-known-hosts`). Check-mode job output/diffs remain restricted to org admins, org auditors (keep `*_auditor_users` empty unless needed), and teams holding `Execute` on the template.
 
 Env vars (never committed, never passed as CLI flags):
 

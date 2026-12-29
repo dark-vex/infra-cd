@@ -136,6 +136,13 @@ class _StubState:
         self.job_stdout: dict[int, str] = {}
         self.templates: list[dict[str, Any]] = []
         self.surveys: dict[int, dict[str, Any]] = {}
+        self.workflows: list[dict[str, Any]] = []
+        self.wf_nodes: dict[int, list[dict[str, Any]]] = {}
+        self.wf_jobs: dict[int, dict[str, Any]] = {}
+        self.wf_job_nodes: dict[int, list[dict[str, Any]]] = {}
+        self.wf_approvals: dict[int, dict[str, Any]] = {}
+        self.wf_launch_posts: list[tuple[int, dict[str, Any]]] = []
+        self.wf_approval_actions: list[tuple[int, str]] = []
 
 
 def _make_handler(state: _StubState):
@@ -260,6 +267,52 @@ def _make_handler(state: _StubState):
                 self._send_json(200, job)
                 return
 
+            if parsed.path == "/api/v2/workflow_job_templates/":
+                name_filter = qs.get("name", [None])[0]
+                items = list(state.workflows)
+                if name_filter is not None:
+                    items = [w for w in items if w["name"] == name_filter]
+                self._send_json(200, {"count": len(items), "next": None, "results": items})
+                return
+
+            if parsed.path.startswith("/api/v2/workflow_job_templates/") and parsed.path.endswith("/workflow_nodes/"):
+                wid = int(parsed.path.split("/")[4])
+                items = state.wf_nodes.get(wid, [])
+                self._send_json(200, {"count": len(items), "next": None, "results": items})
+                return
+
+            if parsed.path.startswith("/api/v2/workflow_job_templates/") and parsed.path.endswith("/survey_spec/"):
+                wid = int(parsed.path.split("/")[4])
+                self._send_json(200, state.surveys.get(wid, {"spec": []}))
+                return
+
+            if parsed.path.startswith("/api/v2/workflow_jobs/") and parsed.path.endswith("/workflow_nodes/"):
+                wjid = int(parsed.path.split("/")[4])
+                with state.lock:
+                    items = [dict(n) for n in state.wf_job_nodes.get(wjid, [])]
+                self._send_json(200, {"count": len(items), "next": None, "results": items})
+                return
+
+            if parsed.path.startswith("/api/v2/workflow_jobs/") and parsed.path.endswith("/"):
+                wjid = int(parsed.path.split("/")[4])
+                with state.lock:
+                    wfj = state.wf_jobs.get(wjid)
+                    if wfj is None:
+                        self._send_json(404, {"detail": "Not found."})
+                        return
+                    self._send_json(200, dict(wfj))
+                    return
+
+            if parsed.path.startswith("/api/v2/workflow_approvals/") and parsed.path.endswith("/"):
+                aid = int(parsed.path.split("/")[4])
+                with state.lock:
+                    appr = state.wf_approvals.get(aid)
+                    if appr is None:
+                        self._send_json(404, {"detail": "Not found."})
+                        return
+                    self._send_json(200, dict(appr))
+                    return
+
             self._send_json(404, {"detail": "Unknown path"})
 
         def do_POST(self) -> None:
@@ -287,6 +340,46 @@ def _make_handler(state: _StubState):
                     else:
                         jid = 100
                 self._send_json(201, {"id": jid, "job": jid})
+                return
+
+            if self.path.startswith("/api/v2/workflow_job_templates/") and self.path.endswith("/launch/"):
+                wid = int(self.path.split("/")[4])
+                with state.lock:
+                    state.wf_launch_posts.append((wid, body))
+                    wf = next((w for w in state.workflows if w["id"] == wid), None)
+                    if wf is None:
+                        self._send_json(404, {"detail": "Workflow not found"})
+                        return
+                self._send_json(201, {"id": 500, "workflow_job": 500})
+                return
+
+            if self.path.startswith("/api/v2/workflow_approvals/") and (
+                self.path.endswith("/approve/") or self.path.endswith("/deny/")
+            ):
+                parts = self.path.split("/")
+                aid = int(parts[4])
+                action = parts[5]
+                with state.lock:
+                    appr = state.wf_approvals.get(aid)
+                    if appr is None:
+                        self._send_json(404, {"detail": "Not found"})
+                        return
+                    state.wf_approval_actions.append((aid, action))
+                    new_status = "successful" if action == "approve" else "failed"
+                    appr["status"] = new_status
+                    for node in state.wf_job_nodes.get(500, []):
+                        if node.get("job") == aid:
+                            node["summary_fields"]["job"]["status"] = new_status
+                    if action == "approve":
+                        state.wf_jobs[500]["status"] = "successful"
+                        for node in state.wf_job_nodes.get(500, []):
+                            if node.get("identifier") == "demo-apply":
+                                node["job"] = 101
+                                node["summary_fields"]["job"] = {"id": 101, "type": "job", "status": "successful"}
+                    else:
+                        state.wf_jobs[500]["status"] = "canceled"
+                self.send_response(204)
+                self.end_headers()
                 return
 
             self._send_json(404, {"detail": "Unknown path"})
@@ -950,6 +1043,134 @@ class AwxRunTests(unittest.TestCase):
         follow_res = self._run("follow", "100")
         self.assertEqual(follow_res.returncode, 0, follow_res.stderr)
         self.assertIn("PLAY RECAP ok=3 changed=0", follow_res.stdout)
+
+    def test_workflow_list_inspect_launch_approve_and_follow(self) -> None:
+        self.state.workflows = [
+            {
+                "id": 50,
+                "name": "demo-workflow",
+                "limit": "",
+                "ask_limit_on_launch": False,
+                "ask_variables_on_launch": False,
+                "survey_enabled": False,
+                "summary_fields": {"organization": {"name": "ExampleOrg"}},
+            },
+            {
+                "id": 51,
+                "name": "limited-workflow",
+                "limit": "__limit_required__",
+                "ask_limit_on_launch": True,
+                "ask_variables_on_launch": False,
+                "survey_enabled": False,
+                "summary_fields": {"organization": {"name": "ExampleOrg"}},
+            },
+        ]
+        self.state.wf_nodes[50] = [
+            {
+                "id": 1,
+                "identifier": "demo-sync",
+                "success_nodes": [2],
+                "summary_fields": {"unified_job_template": {"name": "infra-cd", "unified_job_type": "project_update"}},
+            },
+            {
+                "id": 2,
+                "identifier": "demo-check",
+                "success_nodes": [3],
+                "summary_fields": {"unified_job_template": {"name": "demo-check", "unified_job_type": "job"}},
+            },
+            {
+                "id": 3,
+                "identifier": "demo-approval",
+                "success_nodes": [4],
+                "summary_fields": {"unified_job_template": {"name": "Approve demo-apply", "unified_job_type": "workflow_approval"}},
+            },
+            {
+                "id": 4,
+                "identifier": "demo-apply",
+                "success_nodes": [],
+                "summary_fields": {"unified_job_template": {"name": "demo-apply", "unified_job_type": "job"}},
+            },
+        ]
+        self.state.jobs[150] = _job(150, "demo-check", "check", 1, status="successful")
+        self.state.job_events[150] = [
+            {"counter": 1, "stdout": "PLAY RECAP ok=3 changed=0\n", "visible_from_poll": 1},
+        ]
+        self.state.jobs[101] = _job(101, "demo-apply", "run", 2, status="successful")
+        self.state.job_events[101] = [
+            {"counter": 1, "stdout": f"apply ok token={FAKE_TOKEN}\n"},
+        ]
+        self.state.wf_jobs[500] = {"id": 500, "name": "demo-workflow", "status": "running", "failed": False, "elapsed": 2.0}
+        self.state.wf_approvals[700] = {"id": 700, "name": "Approve demo-apply", "status": "pending", "can_approve_or_deny": True}
+        self.state.wf_job_nodes[500] = [
+            {"id": 1, "identifier": "demo-sync", "job": 99, "summary_fields": {"job": {"id": 99, "type": "project_update", "status": "successful"}}},
+            {"id": 2, "identifier": "demo-check", "job": 150, "summary_fields": {"job": {"id": 150, "type": "job", "status": "successful"}}},
+            {"id": 3, "identifier": "demo-approval", "job": 700, "summary_fields": {"job": {"id": 700, "type": "workflow_approval", "status": "pending"}}},
+            {"id": 4, "identifier": "demo-apply", "job": None, "summary_fields": {"unified_job_template": {"unified_job_type": "job"}}},
+        ]
+
+        lw = self._run("list-workflows")
+        self.assertEqual(lw.returncode, 0, lw.stderr)
+        self.assertIn("demo-workflow", lw.stdout)
+        self.assertIn("limited-workflow", lw.stdout)
+
+        iw = self._run("inspect-workflow", "demo-workflow")
+        self.assertEqual(iw.returncode, 0, iw.stderr)
+        self.assertIn("demo-sync [project_update: infra-cd] -> on_success: demo-check", iw.stdout)
+        self.assertIn("demo-approval [workflow_approval: Approve demo-apply] -> on_success: demo-apply", iw.stdout)
+
+        # Missing/unsafe limit refused on limited-workflow.
+        refused = self._run("launch-workflow", "limited-workflow")
+        self.assertEqual(refused.returncode, 2)
+        self.assertIn("requires an explicit --limit", refused.stderr)
+
+        # Launch pauses at pending approval node with exit code 3.
+        launched = self._run("launch-workflow", "demo-workflow")
+        self.assertEqual(launched.returncode, 3, launched.stderr)
+        self.assertIn("paused at pending approval node #700", launched.stderr)
+        self.assertIn("PLAY RECAP ok=3 changed=0", launched.stdout)
+
+        ws = self._run("workflow-status", "500")
+        self.assertEqual(ws.returncode, 0, ws.stderr)
+        self.assertIn("demo-approval", ws.stdout)
+        self.assertIn("pending", ws.stdout)
+
+        # Unauthorized approver refused fail-closed.
+        self.state.wf_approvals[700]["can_approve_or_deny"] = False
+        denied_perm = self._run("approve-workflow", "700", "--approve")
+        self.assertEqual(denied_perm.returncode, 2)
+        self.assertIn("not permitted", denied_perm.stderr)
+
+        # Approve and follow to completion; verify token redaction in apply output.
+        self.state.wf_approvals[700]["can_approve_or_deny"] = True
+        appr = self._run("approve-workflow", "700", "--approve")
+        self.assertEqual(appr.returncode, 0, appr.stderr)
+        self.assertEqual(self.state.wf_approval_actions, [(700, "approve")])
+
+        followed = self._run("follow-workflow", "500")
+        self.assertEqual(followed.returncode, 0, followed.stderr)
+        self.assertNotIn(FAKE_TOKEN, followed.stdout)
+        self.assertIn("[REDACTED]", followed.stdout)
+        self.assertIn("successful", followed.stderr)
+
+        # Approving an already-resolved node fails closed.
+        reapprove = self._run("approve-workflow", "700", "--approve")
+        self.assertEqual(reapprove.returncode, 2)
+        self.assertIn("not pending", reapprove.stderr)
+
+        # Pending approval with 0 job_events falls back to /stdout/?format=txt.
+        self.state.wf_approvals[700]["status"] = "pending"
+        self.state.wf_jobs[500]["status"] = "running"
+        self.state.wf_job_nodes[500][2]["summary_fields"]["job"]["status"] = "pending"
+        self.state.jobs[151] = _job(151, "demo-check", "check", 1, status="successful")
+        self.state.job_events[151] = []
+        self.state.job_stdout[151] = f"FALLBACK CHECK OUTPUT token={FAKE_TOKEN}\n"
+        self.state.wf_job_nodes[500][1]["job"] = 151
+        self.state.wf_job_nodes[500][1]["summary_fields"]["job"]["id"] = 151
+        fb = self._run("follow-workflow", "500")
+        self.assertEqual(fb.returncode, 3, fb.stderr)
+        self.assertIn("FALLBACK CHECK OUTPUT", fb.stdout)
+        self.assertNotIn(FAKE_TOKEN, fb.stdout)
+        self.assertIn("[REDACTED]", fb.stdout)
 
 
 if __name__ == "__main__":

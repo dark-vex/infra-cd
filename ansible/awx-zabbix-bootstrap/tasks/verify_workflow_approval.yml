@@ -1,0 +1,163 @@
+---
+# Verifies that no non-superuser outside awx_wf_verify_allowed_admin_users
+# holds effective Approve/Approval/Admin/Workflow Admin rights on any
+# check-before-apply Workflow Job Template (CODE-171). Fails closed if the
+# response is malformed or paginated (>200 users).
+#
+# Expected inputs:
+#   awx_wf_verify_controller_url        Normalized base URL (no trailing slash)
+#   awx_wf_verify_org                   AWX organization name
+#   awx_wf_verify_workflows             List of workflow template names
+#   awx_wf_verify_allowed_admin_users   Non-superuser usernames allowed approval/admin
+#   awx_wf_verify_validate_certs        Boolean TLS verification flag
+
+- name: Assert allowed admin users list is a valid list of usernames
+  ansible.builtin.assert:
+    that:
+      - awx_wf_verify_allowed_admin_users is defined
+      - awx_wf_verify_allowed_admin_users is sequence
+      - awx_wf_verify_allowed_admin_users is not string
+      - awx_wf_verify_allowed_admin_users is not mapping
+      - (awx_wf_verify_allowed_admin_users | reject('string') | list | length == 0)
+      - (awx_wf_verify_allowed_admin_users | map('trim') | select('equalto', '') | list | length == 0)
+    fail_msg: >-
+      allowed admin users list must be a YAML/JSON list of non-empty username
+      strings (never a bare string, which would allow substring matching).
+    quiet: true
+
+- name: Look up workflow job templates for approval access verification
+  ansible.builtin.uri:
+    url: >-
+      {{ awx_wf_verify_controller_url }}/api/v2/workflow_job_templates/?name={{
+      item | urlencode }}&organization__name={{ awx_wf_verify_org | urlencode }}
+    method: GET
+    url_username: "{{ awx_controller_username }}"
+    url_password: "{{ awx_controller_password }}"
+    force_basic_auth: true
+    validate_certs: "{{ awx_wf_verify_validate_certs | default(true) | bool }}"
+    return_content: true
+    status_code: 200
+  loop: "{{ awx_wf_verify_workflows }}"
+  loop_control:
+    label: "{{ item }}"
+  register: awx_wf_verify_lookup
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Assert each workflow lookup returned exactly one template
+  ansible.builtin.assert:
+    that:
+      - item.json.results | default([]) | length == 1
+      - item.json.results[0].id is defined
+    fail_msg: "Could not uniquely resolve workflow '{{ item.item }}' in AWX."
+    quiet: true
+  loop: "{{ awx_wf_verify_lookup.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Query effective access_list on check-before-apply workflows
+  ansible.builtin.uri:
+    url: >-
+      {{ awx_wf_verify_controller_url }}/api/v2/workflow_job_templates/{{
+      item.json.results[0].id }}/access_list/?page_size=200
+    method: GET
+    url_username: "{{ awx_controller_username }}"
+    url_password: "{{ awx_controller_password }}"
+    force_basic_auth: true
+    validate_certs: "{{ awx_wf_verify_validate_certs | default(true) | bool }}"
+    return_content: true
+    status_code: 200
+  loop: "{{ awx_wf_verify_lookup.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  register: awx_wf_verify_access
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Assert workflow access_list has valid single-page structure
+  ansible.builtin.assert:
+    that:
+      - item.json is defined
+      - item.json is mapping
+      - "'results' in item.json"
+      - item.json.results is sequence
+      - item.json.results is not string
+      - item.json.results is not mapping
+      - "'next' in item.json"
+      - item.json.next is none
+      - (item.json.results | rejectattr('username', 'defined') | list | length == 0)
+      - (item.json.results | rejectattr('is_superuser', 'defined') | list | length == 0)
+      - (item.json.results | selectattr('summary_fields', 'mapping') | list | length == item.json.results | length)
+      - (item.json.results | rejectattr('summary_fields.direct_access', 'defined') | list | length == 0)
+      - (item.json.results | rejectattr('summary_fields.indirect_access', 'defined') | list | length == 0)
+      - >-
+        (item.json.results | map(attribute='summary_fields.direct_access') | flatten
+         | rejectattr('role.name', 'defined') | list | length == 0)
+      - >-
+        (item.json.results | map(attribute='summary_fields.indirect_access') | flatten
+         | rejectattr('role.name', 'defined') | list | length == 0)
+    fail_msg: >-
+      access_list response for workflow '{{ item.item.item }}' is malformed or
+      paginated (>200 users); failing closed.
+    quiet: true
+  loop: "{{ awx_wf_verify_access.results }}"
+  loop_control:
+    label: "{{ item.item.item }}"
+
+- name: Assert no unexpected non-superuser holds effective approval or admin on workflows
+  ansible.builtin.assert:
+    that: >-
+      (
+        item.json.results
+        | rejectattr('is_superuser', 'equalto', true)
+        | rejectattr('username', 'in', awx_wf_verify_allowed_admin_users | default([]))
+        | map(attribute='summary_fields.direct_access')
+        | flatten
+        | map(attribute='role.name')
+        | select('in', ['Approve', 'Approval', 'Admin', 'Workflow Admin'])
+        | list | length == 0
+      )
+      and (
+        item.json.results
+        | rejectattr('is_superuser', 'equalto', true)
+        | rejectattr('username', 'in', awx_wf_verify_allowed_admin_users | default([]))
+        | map(attribute='summary_fields.indirect_access')
+        | flatten
+        | map(attribute='role.name')
+        | select('in', ['Approve', 'Approval', 'Admin', 'Workflow Admin'])
+        | list | length == 0
+      )
+      and (
+        item.json.results
+        | rejectattr('is_superuser', 'equalto', true)
+        | rejectattr('username', 'in', awx_wf_verify_allowed_admin_users | default([]))
+        | map(attribute='summary_fields.direct_access')
+        | flatten
+        | selectattr('descendant_roles', 'defined')
+        | map(attribute='descendant_roles')
+        | flatten
+        | select('in', ['approval_role', 'admin_role'])
+        | list | length == 0
+      )
+      and (
+        item.json.results
+        | rejectattr('is_superuser', 'equalto', true)
+        | rejectattr('username', 'in', awx_wf_verify_allowed_admin_users | default([]))
+        | map(attribute='summary_fields.indirect_access')
+        | flatten
+        | selectattr('descendant_roles', 'defined')
+        | map(attribute='descendant_roles')
+        | flatten
+        | select('in', ['approval_role', 'admin_role'])
+        | list | length == 0
+      )
+    fail_msg: >-
+      Workflow '{{ item.item.item }}' grants effective Approve, Approval, Admin, or
+      Workflow Admin rights to at least one non-superuser outside allowed admin users.
+      Review its Access tab (direct, team, and org-inherited grants) in AWX.
+    quiet: true
+  loop: "{{ awx_wf_verify_access.results }}"
+  loop_control:
+    label: "{{ item.item.item }}"

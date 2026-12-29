@@ -14,6 +14,12 @@
     fail_msg: zabbix_awx_update_secrets must be true or false (got {{ zabbix_awx_update_secrets | default('') }}).
     quiet: true
 
+- name: Refuse an awx_enforce_host_key_checking that is not true or false
+  ansible.builtin.assert:
+    that: (awx_enforce_host_key_checking | default(false) | string | lower) in ['true', 'false']
+    fail_msg: awx_enforce_host_key_checking must be true or false (got {{ awx_enforce_host_key_checking | default('') }}).
+    quiet: true
+
 # The awx-guest-access templates are built at the end, but their inputs are checked up
 # front: a missing source list used to stop the run half-way, after earlier templates had
 # already been changed. The list is written verbatim into from="...", so each entry must be
@@ -68,7 +74,11 @@
     scm_type: git
     scm_url: https://github.com/dark-vex/infra-cd.git
     scm_branch: main
-    scm_update_on_launch: true
+    # Explicit sync runs as node 1 of every Workflow Job Template (CODE-171) so
+    # check and apply no longer auto-advance on launch. Residual AWX 24.6.1
+    # caveat: a different concurrent workflow or manual sync can still advance
+    # the shared project revision during approval (see docs/awx-hardening-runbook.md).
+    scm_update_on_launch: false
     scm_update_cache_timeout: 60
     wait: true
     state: present
@@ -115,6 +125,37 @@
         NETBOX_API: !unsafe "{{ netbox_url }}"
         NETBOX_TOKEN: !unsafe "{{ netbox_token }}"
     state: present
+
+# Optional SSH host-key pinning credential type (CODE-179). Consumed by
+# awx-ee/awx-ssh-wrapper when awx_enforce_host_key_checking is enabled.
+- name: Ensure the SSH known_hosts credential type exists
+  awx.awx.credential_type:
+    name: "{{ zabbix_awx_known_hosts_credential | default('infra-cd-known-hosts') }}"
+    kind: cloud
+    inputs:
+      fields:
+        - id: known_hosts
+          label: OpenSSH known_hosts entries
+          type: string
+          secret: true
+          multiline: true
+      required:
+        - known_hosts
+    injectors:
+      file:
+        template: !unsafe "{{ known_hosts }}"
+      env:
+        AWX_KNOWN_HOSTS_FILE: !unsafe "{{ tower.filename }}"
+        AWX_ENFORCE_HOST_KEY_CHECKING: "true"
+    state: present
+
+- name: Ensure the SSH known_hosts credential exists when enforcement is enabled
+  ansible.builtin.import_tasks: enforce_known_hosts.yml
+  when: awx_enforce_host_key_checking | default(false) | bool
+  vars:
+    awx_kh_org: "{{ zabbix_awx_org }}"
+    awx_kh_credential_name: "{{ zabbix_awx_known_hosts_credential | default('infra-cd-known-hosts') }}"
+    awx_kh_update_secrets: "{{ zabbix_awx_update_secrets | default(false) | bool }}"
 
 # A 1Password lookup of a field that does not exist (or is empty) returns an empty
 # string instead of failing, and update_secrets: false below would then never repair
@@ -458,9 +499,10 @@
     playbook: ansible/zabbix-agent/playbook.yml
     execution_environment: "{{ zabbix_awx_ee_name }}"
     job_type: "{{ item.job_type }}"
-    credentials:
-      - infra-cd-sops
-      - awx-guest-ssh
+    credentials: >-
+      {{ ['infra-cd-sops', 'awx-guest-ssh']
+         + ([zabbix_awx_known_hosts_credential | default('infra-cd-known-hosts')]
+            if (awx_enforce_host_key_checking | default(false) | bool) else []) }}
     become_enabled: true
     limit: __limit_required__
     extra_vars:
@@ -527,9 +569,10 @@
     playbook: ansible/zabbix-agent/playbook.yml
     execution_environment: "{{ zabbix_awx_ee_name }}"
     job_type: "{{ item.job_type }}"
-    credentials:
-      - infra-cd-sops
-      - awx-guest-ssh
+    credentials: >-
+      {{ ['infra-cd-sops', 'awx-guest-ssh']
+         + ([zabbix_awx_known_hosts_credential | default('infra-cd-known-hosts')]
+            if (awx_enforce_host_key_checking | default(false) | bool) else []) }}
     become_enabled: true
     limit: all
     extra_vars:
@@ -586,9 +629,10 @@
     playbook: ansible/awx-guest-access/playbook.yml
     execution_environment: "{{ zabbix_awx_ee_name }}"
     job_type: "{{ item.job_type }}"
-    credentials:
-      - infra-cd-sops
-      - awx-guest-ssh
+    credentials: >-
+      {{ ['infra-cd-sops', 'awx-guest-ssh']
+         + ([zabbix_awx_known_hosts_credential | default('infra-cd-known-hosts')]
+            if (awx_enforce_host_key_checking | default(false) | bool) else []) }}
     become_enabled: true
     limit: __limit_required__
     extra_vars:
@@ -626,39 +670,227 @@
   loop_control:
     label: "awx-guest-access-{{ item.name }}"
 
+# --- workflow job templates (CODE-171) ---------------------------------------
+# Check-before-apply enforcement on the AWX controller:
+#   sync (infra-cd) -> on_success -> <base>-check -> on_success
+#   -> Approval Node (timeout 1800s; org/workflow admins only) -> on_success -> <base>-apply
+- name: Define Zabbix check-before-apply workflows
+  ansible.builtin.set_fact:
+    zabbix_awx_workflows:
+      - name: zabbix-hosts
+        ask_limit: false
+        survey_enabled: false
+      - name: zabbix-hosts-tls
+        ask_limit: false
+        survey_enabled: true
+        survey_spec:
+          name: ""
+          description: ""
+          spec:
+            - question_name: NetBox host name(s) to update (comma-separated, max 5)
+              question_description: Exact NetBox VM/LXC name(s) separated by commas, no spaces or patterns (e.g. host-a,host-b).
+              variable: awx_tls_hosts
+              type: text
+              required: true
+              default: ""
+              min: 1
+              max: 512
+            - question_name: TLS mode (psk or unencrypted rollback)
+              question_description: Set psk for normal enrollment/rekey, or unencrypted to roll back tls_connect=1.
+              variable: zabbix_hosts_tls_connect
+              type: multiplechoice
+              required: true
+              default: psk
+              choices:
+                - psk
+                - unencrypted
+            - question_name: Force re-key existing PSK hosts
+              question_description: Set true only to re-push key/identity/generation on hosts already on PSK (e.g. after rename or rotation).
+              variable: zabbix_hosts_tls_force_rekey
+              type: multiplechoice
+              required: true
+              default: "false"
+              choices:
+                - "false"
+                - "true"
+      - name: zabbix-agent
+        ask_limit: true
+        survey_enabled: true
+        survey_spec:
+          name: ""
+          description: ""
+          spec:
+            - question_name: Address override for a single host (leave empty normally)
+              question_description: IP address to connect to instead of the NetBox one. Needs a limit that selects exactly one host.
+              variable: awx_target_address
+              type: text
+              required: false
+              default: ""
+              min: 0
+              max: 45
+
+- name: Ensure Zabbix check-before-apply workflow job templates exist
+  ansible.builtin.include_tasks: provision_workflow.yml
+  loop: "{{ zabbix_awx_workflows }}"
+  loop_control:
+    loop_var: awx_wf
+    label: "{{ awx_wf.name }}-workflow"
+  vars:
+    awx_wf_org: "{{ zabbix_awx_org }}"
+    awx_wf_project: "{{ zabbix_awx_project }}"
+    awx_wf_error_notif: "{{ zabbix_awx_error_notification }}"
+    awx_wf_approval_timeout: 1800
+
 # --- access ------------------------------------------------------------------
-# Check templates hold the same secrets as apply ones (the age key, the SSH
-# key), and their diff shows infrastructure details, so Execute is granted on
-# both or neither, and only to this team. The full-run and awx-guest-access templates
-# are left out on purpose: they get no grant, so only an administrator can launch them.
+# Operators receive Execute on *-check and *-workflow templates only. Direct
+# Execute on ALL *-apply templates (plus *-all and awx-guest-access-*) is
+# revoked so apply runs go through the workflow approval gate (admins retain
+# break-glass access). Approval Nodes are approved by AWX org/workflow admins
+# (or an explicit approval role — never the operators team).
 - name: Ensure the operators team exists
   awx.awx.team:
     name: "{{ zabbix_awx_team }}"
     organization: "{{ zabbix_awx_org }}"
     state: present
 
-- name: Grant the operators team Execute on the six job templates
+- name: Grant the operators team Execute on the three check job templates
   awx.awx.role:
     team: "{{ zabbix_awx_team }}"
+    lookup_organization: "{{ zabbix_awx_org }}"
     role: execute
     job_templates:
       - "{{ item }}"
     state: present
   loop:
     - zabbix-hosts-check
-    - zabbix-hosts-apply
     - zabbix-hosts-tls-check
-    - zabbix-hosts-tls-apply
     - zabbix-agent-check
-    - zabbix-agent-apply
 
-- name: Put the listed users in the operators team
+- name: Grant the operators team Execute on the three workflow job templates
   awx.awx.role:
-    user: "{{ item }}"
-    target_team: "{{ zabbix_awx_team }}"
-    role: member
+    team: "{{ zabbix_awx_team }}"
+    lookup_organization: "{{ zabbix_awx_org }}"
+    role: execute
+    workflows:
+      - "{{ item.name }}-workflow"
     state: present
-  loop: "{{ zabbix_awx_operator_users }}"
+  loop: "{{ zabbix_awx_workflows }}"
+  loop_control:
+    label: "{{ item.name }}-workflow"
+
+- name: Query existing teams in organization before revoking operator grants
+  ansible.builtin.uri:
+    url: >-
+      {{ (awx_controller_host if (awx_controller_host is match('^https?://'))
+         else ('https://' ~ awx_controller_host)) | regex_replace('/+$', '')
+      }}/api/v2/teams/?organization__name={{ zabbix_awx_org | urlencode }}&page_size=200
+    method: GET
+    url_username: "{{ awx_controller_username }}"
+    url_password: "{{ awx_controller_password }}"
+    force_basic_auth: true
+    validate_certs: "{{ awx_controller_validate_certs | default(true) | bool }}"
+    return_content: true
+    status_code: 200
+  register: zabbix_awx_org_teams
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Assert organization teams response is single-page
+  ansible.builtin.assert:
+    that:
+      - zabbix_awx_org_teams.json is mapping
+      - "'results' in zabbix_awx_org_teams.json"
+      - zabbix_awx_org_teams.json.results is sequence
+      - zabbix_awx_org_teams.json.results is not string
+      - "'next' in zabbix_awx_org_teams.json"
+      - zabbix_awx_org_teams.json.next is none
+    fail_msg: >-
+      Organization teams response for '{{ zabbix_awx_org }}' is malformed or
+      paginated (>200 teams); failing closed.
+    quiet: true
+
+- name: Compute existing revoked teams in organization
+  ansible.builtin.set_fact:
+    zabbix_awx_existing_revoked_teams: >-
+      {{ zabbix_awx_org_teams.json.results
+         | map(attribute='name')
+         | intersect(zabbix_awx_revoked_teams | default([zabbix_awx_team]))
+         | list }}
+
+- name: Revoke operator teams approval role on Zabbix workflows
+  awx.awx.role:
+    team: "{{ item.0 }}"
+    lookup_organization: "{{ zabbix_awx_org }}"
+    role: approval
+    workflows:
+      - "{{ item.1.name }}-workflow"
+    state: absent
+  loop: "{{ zabbix_awx_existing_revoked_teams | product(zabbix_awx_workflows) | list }}"
+  loop_control:
+    label: "{{ item.0 }} -> {{ item.1.name }}-workflow"
+
+- name: Define restricted Zabbix job templates (all apply and admin-only templates)
+  ansible.builtin.set_fact:
+    zabbix_awx_restricted_templates:
+      - zabbix-hosts-apply
+      - zabbix-hosts-tls-apply
+      - zabbix-agent-apply
+      - zabbix-agent-check-all
+      - zabbix-agent-apply-all
+      - awx-guest-access-check
+      - awx-guest-access-apply
+
+- name: Revoke operator teams direct Execute on all apply and admin-only Zabbix templates
+  awx.awx.role:
+    team: "{{ item.0 }}"
+    lookup_organization: "{{ zabbix_awx_org }}"
+    role: execute
+    job_templates:
+      - "{{ item.1 }}"
+    state: absent
+  loop: "{{ zabbix_awx_existing_revoked_teams | product(zabbix_awx_restricted_templates) | list }}"
+  loop_control:
+    label: "{{ item.0 }} -> {{ item.1 }}"
+
+- name: Normalize AWX controller base URL for Zabbix REST API checks
+  ansible.builtin.set_fact:
+    zabbix_awx_controller_url: >-
+      {{ (awx_controller_host if (awx_controller_host is match('^https?://'))
+         else ('https://' ~ awx_controller_host)) | regex_replace('/+$', '') }}
+
+- name: Enforce AWX job security settings (ALLOW_JINJA_IN_EXTRA_VARS=never)
+  ansible.builtin.import_tasks: enforce_job_settings.yml
+  vars:
+    awx_settings_controller_url: "{{ zabbix_awx_controller_url }}"
+    awx_settings_validate_certs: "{{ awx_controller_validate_certs | default(true) | bool }}"
+
+- name: Reconcile Monitoring operators team membership
+  ansible.builtin.import_tasks: reconcile_team_members.yml
+  vars:
+    awx_reconcile_controller_url: "{{ zabbix_awx_controller_url }}"
+    awx_reconcile_org: "{{ zabbix_awx_org }}"
+    awx_reconcile_team: "{{ zabbix_awx_team }}"
+    awx_reconcile_expected_users: "{{ zabbix_awx_operator_users }}"
+    awx_reconcile_validate_certs: "{{ awx_controller_validate_certs | default(true) | bool }}"
+
+- name: Verify restricted Zabbix templates have no non-admin Execute grants
+  ansible.builtin.import_tasks: verify_restricted_templates.yml
+  vars:
+    awx_verify_controller_url: "{{ zabbix_awx_controller_url }}"
+    awx_verify_org: "{{ zabbix_awx_org }}"
+    awx_verify_templates: "{{ zabbix_awx_restricted_templates }}"
+    awx_verify_allowed_admin_users: "{{ zabbix_awx_allowed_admin_users | default([]) }}"
+    awx_verify_validate_certs: "{{ awx_controller_validate_certs | default(true) | bool }}"
+
+- name: Verify no unexpected non-superuser holds approval or admin on Zabbix workflows
+  ansible.builtin.import_tasks: verify_workflow_approval.yml
+  vars:
+    awx_wf_verify_controller_url: "{{ zabbix_awx_controller_url }}"
+    awx_wf_verify_org: "{{ zabbix_awx_org }}"
+    awx_wf_verify_workflows: "{{ zabbix_awx_workflows | map(attribute='name') | map('regex_replace', '$', '-workflow') | list }}"
+    awx_wf_verify_allowed_admin_users: "{{ zabbix_awx_allowed_admin_users | default([]) }}"
+    awx_wf_verify_validate_certs: "{{ awx_controller_validate_certs | default(true) | bool }}"
 
 - name: Give the listed users read-only access to the organization
   awx.awx.role:
