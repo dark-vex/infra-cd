@@ -136,7 +136,7 @@ resource "auth0_connection" "username_password_authentication" {
     disable_cache                          = false
     disable_self_service_change_password   = false
     disable_sign_out                       = false
-    disable_signup                         = false
+    disable_signup                         = true
     discovery_url                          = null
     domain                                 = null
     domain_aliases                         = []
