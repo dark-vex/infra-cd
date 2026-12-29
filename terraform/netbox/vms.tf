@@ -72,7 +72,7 @@ resource "netbox_cluster" "hostbrr_fra" {
 # ── Virtual Machines (Hetzner / OCI VPS) ─────────────────────────────────────
 
 resource "netbox_virtual_machine" "mail2" {
-  name         = "mail2"
+  name         = local.ips.vm_names.mail2_hetzner
   cluster_id   = netbox_cluster.hetzner_nbg.id
   role_id      = netbox_device_role.vps.id
   platform_id  = netbox_platform.debian.id
