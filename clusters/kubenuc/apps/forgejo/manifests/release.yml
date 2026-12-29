@@ -100,6 +100,12 @@ spec:
           # object itself), but nothing inside the pod listens on it - no
           # ingress/tunnel rule routes to it either.
           START_SSH_SERVER: "false"
+        service:
+          # Accounts are created by an administrator only. The chart-created
+          # admin account is made from the CLI and is not affected. OpenID
+          # sign-up and the register button default from this key, so both
+          # go off with it; this release declares no OAuth2 login source.
+          DISABLE_REGISTRATION: true
         database:
           DB_TYPE: postgres
           HOST: postgresql-nuc-cluster.databases.svc.cluster.local:5432
