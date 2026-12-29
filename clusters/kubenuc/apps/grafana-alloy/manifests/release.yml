@@ -761,11 +761,6 @@ spec:
           drop_counter_reason = "success_access_logs"
         }
         stage.drop {
-          source              = "namespace"
-          expression          = "zabbix"
-          drop_counter_reason = "zabbix_noise"
-        }
-        stage.drop {
           expression          = ".*self-reporting-metric\\.prom.*"
           drop_counter_reason = "alloy_self_report_noise"
         }

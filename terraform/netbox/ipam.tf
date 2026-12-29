@@ -369,7 +369,7 @@ resource "netbox_ip_address" "hpelvisor_prod_k3s_worker1" {
 }
 
 # ── Overlay (NetBird / Tailscale) addresses ──────────────────────────────────
-# Never primary. dckbio-1 is the NetBird subnet router (LUG LAN and DMZ) for
+# Never primary, except Hetzner mail2 (cloud VPS with no private LAN NIC; wt0 is its primary IP for Zabbix monitoring, CODE-120). dckbio-1 is the NetBird subnet router (LUG LAN and DMZ) for
 # the agentless LUG hosts; on Tailscale it only offers an exit node and /32
 # routes for web1 and mail1, and dcknuc (the MXP Docker host) is an exit node
 # only. rmon-vpn hosts the NetBird control plane; the Hetzner mail2 is a

@@ -57,4 +57,3 @@ resources:
   - velero/namespace.yml
   - wiz/deploy.yaml
   - wiz/namespace.yml
-  - zabbix/deploy.yaml
