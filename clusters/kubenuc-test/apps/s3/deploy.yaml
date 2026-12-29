@@ -37,6 +37,11 @@ spec:
         - op: replace
           path: /spec/values/volume/persistence/size
           value: 1Gi
+        # Production has no public S3 ingress. The CI cluster keeps one: it is the only ingress
+        # the Robot Framework ingress test has to check.
+        - op: replace
+          path: /spec/values/s3/ingress/enabled
+          value: true
         - op: replace
           path: /spec/values/s3/ingress/host
           value: ${TST_S3_API_HOST}
