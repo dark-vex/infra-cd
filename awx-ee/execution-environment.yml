@@ -78,6 +78,11 @@ additional_build_steps:
     # cannot create its temp dir.
     - ENV HOME=/home/runner
     - RUN mkdir -p /home/runner && chgrp -R 0 /home/runner && chmod -R g=u /home/runner
+    # OpenSSH refuses to run when getpwuid(1000) returns NULL, which happens
+    # whenever the container bypasses ansible-builder's default entrypoint
+    # (e.g. smoke-test.sh running with --entrypoint sh, or a pod spec setting
+    # command:). Keep GID 0 and /home/runner to match ENV HOME above.
+    - RUN grep -q '^[^:]*:[^:]*:1000:' /etc/passwd || printf 'runner:x:1000:0:runner:/home/runner:/bin/sh\n' >> /etc/passwd
     # The real sops binary (community.sops shells out to it). Version tracked by
     # Renovate (regex manager); the sha256 values are the published checksums from
     # that release's sops-vX.checksums.txt, refreshed by a Renovate postUpgradeTask
