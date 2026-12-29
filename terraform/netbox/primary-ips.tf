@@ -15,7 +15,9 @@
 # (rtmp1 VM, openstack x2, the two desktops, docker, pbs-gen8/gen9, the two
 # sensor VMs, hpelvisor-teleport), the multi-NIC SophosXG VM (the firewall
 # device holds its ports and addresses), and the cloud/public VPS
-# records. Tracked in CODE-91.
+# records (except Hetzner mail2 below, whose NetBird wt0 overlay IP is set as
+# primary so ansible/zabbix-hosts and ansible/zabbix-agent monitor it). Tracked
+# in CODE-91 / CODE-120.
 #
 # The LUG web1, dckbio-1, mail2_bioadventures, prod_k3s_master and
 # prod_k3s_worker1 were closed out below with static values (the discovery
@@ -222,6 +224,14 @@ resource "netbox_primary_ip" "rabbit_test_mail_lxc" {
 resource "netbox_primary_ip" "rabbit_netbird_bgy_lxc" {
   ip_address_id      = netbox_ip_address.rabbit_netbird_bgy_lxc_eth0.id
   virtual_machine_id = netbox_virtual_machine.rabbit_netbird_bgy_lxc.id
+}
+
+# Hetzner mail2: cloud VPS with no private LAN NIC; its NetBird wt0 address is
+# set as primary so ansible/zabbix-hosts and ansible/zabbix-agent can monitor it
+# over the overlay (CODE-120).
+resource "netbox_primary_ip" "mail2" {
+  ip_address_id      = netbox_ip_address.mail2_hetzner_netbird.id
+  virtual_machine_id = netbox_virtual_machine.mail2.id
 }
 
 # dcknuc is a dcim.device, not a VM —
