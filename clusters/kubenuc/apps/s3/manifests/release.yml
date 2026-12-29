@@ -70,8 +70,10 @@ spec:
         prometheus.io/scrape: "true"
         prometheus.io/port: "9327"
         prometheus.io/path: /metrics
+      # No public ingress: the gateway has no users outside the cluster. Before turning it back
+      # on, review S3 access control and restore the tunnel rule in terraform/cloudflare-tunnel.
       ingress:
-        enabled: true
+        enabled: false
         className: "haproxy"
         host: ${S3_API_HOST}
         annotations:
