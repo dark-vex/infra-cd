@@ -3,7 +3,6 @@ kind: Kustomization
 namespace: flux-system
 resources:
   - awx.yml
-  - ascender.yml
   - 1password.yml
   - cloudnative-pg.yml
   - error-pages.yml
