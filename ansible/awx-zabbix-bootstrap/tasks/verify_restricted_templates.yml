@@ -1,0 +1,278 @@
+---
+# Verifies that restricted job templates (admin-only and all *-apply templates)
+# have zero team Execute grants, zero direct user Execute grants, and zero
+# unexpected non-superuser effective Execute/Admin entries via access_list.
+# Fails closed if any API response is malformed or paginated (>200 entries).
+#
+# Expected inputs:
+#   awx_verify_controller_url     Normalized base URL (no trailing slash)
+#   awx_verify_org                AWX organization name
+#   awx_verify_templates          List of job template names to verify
+#   awx_verify_allowed_admin_users Non-superuser usernames allowed Execute/Admin
+#   awx_verify_validate_certs     Boolean TLS verification flag
+
+- name: Assert allowed admin users list is a valid list of usernames
+  ansible.builtin.assert:
+    that:
+      - awx_verify_allowed_admin_users is defined
+      - awx_verify_allowed_admin_users is sequence
+      - awx_verify_allowed_admin_users is not string
+      - awx_verify_allowed_admin_users is not mapping
+      - (awx_verify_allowed_admin_users | reject('string') | list | length == 0)
+      - (awx_verify_allowed_admin_users | map('trim') | select('equalto', '') | list | length == 0)
+    fail_msg: >-
+      allowed admin users list must be a YAML/JSON list of non-empty username
+      strings (never a bare string, which would allow substring matching).
+    quiet: true
+
+- name: Look up restricted job templates in AWX
+  ansible.builtin.uri:
+    url: >-
+      {{ awx_verify_controller_url }}/api/v2/job_templates/?name={{
+      item | urlencode }}&organization__name={{ awx_verify_org | urlencode }}
+    method: GET
+    url_username: "{{ awx_controller_username }}"
+    url_password: "{{ awx_controller_password }}"
+    force_basic_auth: true
+    validate_certs: "{{ awx_verify_validate_certs | default(true) | bool }}"
+    return_content: true
+    status_code: 200
+  loop: "{{ awx_verify_templates }}"
+  loop_control:
+    label: "{{ item }}"
+  register: awx_verify_tpl_lookup
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Assert each restricted template lookup returned one template with an execute role
+  ansible.builtin.assert:
+    that:
+      - item.json.results | default([]) | length == 1
+      - item.json.results[0].summary_fields.object_roles.execute_role.id is defined
+    fail_msg: >-
+      Could not uniquely resolve restricted template {{ item.item }}
+      and its execute role in AWX.
+    quiet: true
+  loop: "{{ awx_verify_tpl_lookup.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Query teams holding Execute on restricted templates
+  ansible.builtin.uri:
+    url: "{{ awx_verify_controller_url }}/api/v2/roles/{{ item.json.results[0].summary_fields.object_roles.execute_role.id }}/teams/"
+    method: GET
+    url_username: "{{ awx_controller_username }}"
+    url_password: "{{ awx_controller_password }}"
+    force_basic_auth: true
+    validate_certs: "{{ awx_verify_validate_certs | default(true) | bool }}"
+    return_content: true
+    status_code: 200
+  loop: "{{ awx_verify_tpl_lookup.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  register: awx_verify_tpl_teams
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Query users holding direct Execute on restricted templates
+  ansible.builtin.uri:
+    url: "{{ awx_verify_controller_url }}/api/v2/roles/{{ item.json.results[0].summary_fields.object_roles.execute_role.id }}/users/"
+    method: GET
+    url_username: "{{ awx_controller_username }}"
+    url_password: "{{ awx_controller_password }}"
+    force_basic_auth: true
+    validate_certs: "{{ awx_verify_validate_certs | default(true) | bool }}"
+    return_content: true
+    status_code: 200
+  loop: "{{ awx_verify_tpl_lookup.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  register: awx_verify_tpl_users
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Assert restricted templates have zero team Execute grants
+  ansible.builtin.assert:
+    that:
+      - item.json is mapping
+      - "'count' in item.json"
+      - item.json.count is integer
+      - item.json.count is not boolean
+      - item.json.count == 0
+      - "'next' in item.json"
+      - item.json.next is none
+      - "'results' in item.json"
+      - item.json.results is sequence
+      - item.json.results is not string
+      - item.json.results is not mapping
+      - item.json.results | length == 0
+    fail_msg: >-
+      Restricted template {{ item.item.item }} still has
+      {{ item.json.count | default('unknown') }} team Execute grant(s) or a malformed/paginated
+      response. Remove them in AWX.
+    quiet: true
+  loop: "{{ awx_verify_tpl_teams.results }}"
+  loop_control:
+    label: "{{ item.item.item }}"
+
+- name: Assert restricted templates have zero direct user Execute grants
+  ansible.builtin.assert:
+    that:
+      - item.json is mapping
+      - "'count' in item.json"
+      - item.json.count is integer
+      - item.json.count is not boolean
+      - item.json.count == 0
+      - "'next' in item.json"
+      - item.json.next is none
+      - "'results' in item.json"
+      - item.json.results is sequence
+      - item.json.results is not string
+      - item.json.results is not mapping
+      - item.json.results | length == 0
+    fail_msg: >-
+      Restricted template {{ item.item.item }} still has
+      {{ item.json.count | default('unknown') }} direct user Execute grant(s) or a malformed/paginated
+      response. Remove them in AWX.
+    quiet: true
+  loop: "{{ awx_verify_tpl_users.results }}"
+  loop_control:
+    label: "{{ item.item.item }}"
+
+# Effective-access check (direct + inherited via org/team roles). Fails closed
+# if access_list spans more than one page or any non-superuser outside
+# awx_verify_allowed_admin_users holds Execute or Admin.
+- name: Query effective access_list on restricted templates
+  ansible.builtin.uri:
+    url: >-
+      {{ awx_verify_controller_url }}/api/v2/job_templates/{{
+      item.json.results[0].id }}/access_list/?page_size=200
+    method: GET
+    url_username: "{{ awx_controller_username }}"
+    url_password: "{{ awx_controller_password }}"
+    force_basic_auth: true
+    validate_certs: "{{ awx_verify_validate_certs | default(true) | bool }}"
+    return_content: true
+    status_code: 200
+  loop: "{{ awx_verify_tpl_lookup.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+  register: awx_verify_tpl_access
+  changed_when: false
+  check_mode: false
+  no_log: true
+
+- name: Assert restricted template access_list has valid single-page structure
+  ansible.builtin.assert:
+    that:
+      - item.json is defined
+      - item.json is mapping
+      - "'results' in item.json"
+      - item.json.results is iterable
+      - item.json.results is not string
+      - item.json.results is not mapping
+      - "'next' in item.json"
+      - item.json.next is none
+      - >-
+        (item.json.results
+         | rejectattr('username', 'defined') | list | length == 0)
+      - >-
+        (item.json.results
+         | rejectattr('is_superuser', 'defined') | list | length == 0)
+      - >-
+        (item.json.results
+         | rejectattr('summary_fields', 'defined') | list | length == 0)
+      - >-
+        (item.json.results
+         | selectattr('summary_fields', 'mapping') | list | length == item.json.results | length)
+      - >-
+        (item.json.results
+         | rejectattr('summary_fields.direct_access', 'defined') | list | length == 0)
+      - >-
+        (item.json.results
+         | rejectattr('summary_fields.indirect_access', 'defined') | list | length == 0)
+      - >-
+        (item.json.results | map(attribute='summary_fields.direct_access')
+         | reject('sequence') | list | length == 0)
+      - >-
+        (item.json.results | map(attribute='summary_fields.direct_access')
+         | select('string') | list | length == 0)
+      - >-
+        (item.json.results | map(attribute='summary_fields.indirect_access')
+         | reject('sequence') | list | length == 0)
+      - >-
+        (item.json.results | map(attribute='summary_fields.indirect_access')
+         | select('string') | list | length == 0)
+      - >-
+        (item.json.results | map(attribute='summary_fields.direct_access') | flatten
+         | rejectattr('role.name', 'defined') | list | length == 0)
+      - >-
+        (item.json.results | map(attribute='summary_fields.indirect_access') | flatten
+         | rejectattr('role.name', 'defined') | list | length == 0)
+    fail_msg: >-
+      access_list response for restricted template {{ item.item.item }}
+      is malformed, missing required results/access arrays, or paginated (>200 users); failing closed.
+    quiet: true
+  loop: "{{ awx_verify_tpl_access.results }}"
+  loop_control:
+    label: "{{ item.item.item }}"
+
+- name: Assert no unexpected non-superuser has effective Execute/Admin on restricted templates
+  ansible.builtin.assert:
+    that: >-
+      (
+        item.json.results
+        | rejectattr('is_superuser', 'equalto', true)
+        | rejectattr('username', 'in', awx_verify_allowed_admin_users | default([]))
+        | map(attribute='summary_fields.direct_access')
+        | flatten
+        | map(attribute='role.name')
+        | select('in', ['Execute', 'Admin', 'Job Template Admin'])
+        | list | length == 0
+      )
+      and (
+        item.json.results
+        | rejectattr('is_superuser', 'equalto', true)
+        | rejectattr('username', 'in', awx_verify_allowed_admin_users | default([]))
+        | map(attribute='summary_fields.indirect_access')
+        | flatten
+        | map(attribute='role.name')
+        | select('in', ['Execute', 'Admin', 'Job Template Admin'])
+        | list | length == 0
+      )
+      and (
+        item.json.results
+        | rejectattr('is_superuser', 'equalto', true)
+        | rejectattr('username', 'in', awx_verify_allowed_admin_users | default([]))
+        | map(attribute='summary_fields.direct_access')
+        | flatten
+        | selectattr('descendant_roles', 'defined')
+        | map(attribute='descendant_roles')
+        | flatten
+        | select('in', ['execute_role', 'admin_role'])
+        | list | length == 0
+      )
+      and (
+        item.json.results
+        | rejectattr('is_superuser', 'equalto', true)
+        | rejectattr('username', 'in', awx_verify_allowed_admin_users | default([]))
+        | map(attribute='summary_fields.indirect_access')
+        | flatten
+        | selectattr('descendant_roles', 'defined')
+        | map(attribute='descendant_roles')
+        | flatten
+        | select('in', ['execute_role', 'admin_role'])
+        | list | length == 0
+      )
+    fail_msg: >-
+      Restricted template {{ item.item.item }} grants effective
+      Execute, Admin, or Job Template Admin access to at least one non-superuser
+      outside allowed admin users. Review its Access tab (direct and inherited
+      org/team grants) in AWX.
+    quiet: true
+  loop: "{{ awx_verify_tpl_access.results }}"
+  loop_control:
+    label: "{{ item.item.item }}"

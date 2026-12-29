@@ -9,8 +9,48 @@
 # container's env wiring).
 #
 # Usage:
-#   ansible-playbook -i inventory.yml playbook.yml --limit mon-bgy
+#   ansible-playbook -i inventory.yml playbook.yml --limit <host>
 #
+- name: Refuse an unsafe target limit before any host is contacted
+  hosts: teleport_client
+  connection: local
+  gather_facts: false
+  become: false
+  any_errors_fatal: true
+
+  tasks:
+    - name: Refuse a missing, blank, sentinel, wildcard, or 'all' limit
+      ansible.builtin.assert:
+        that:
+          - ansible_limit is defined
+          - ansible_limit is string
+          - ansible_limit | trim | length > 0
+          - ansible_limit is match('^[A-Za-z0-9_.-]+(,[A-Za-z0-9_.-]+)*\Z')
+          - "'__limit_required__' not in ansible_limit.split(',')"
+          - "'all' not in ansible_limit.split(',')"
+        fail_msg: >-
+          --limit is mandatory for this playbook (on a workstation and in AWX) and
+          must be comma-separated exact inventory host or group names: no blank,
+          __limit_required__, 'all', spaces, or wildcard/pattern characters.
+          Received: [{{ ansible_limit | default('(unset)') }}]
+        quiet: true
+      run_once: true
+      tags: [always]
+
+    - name: Refuse a limit containing unknown inventory host or group names
+      ansible.builtin.assert:
+        that:
+          - >-
+            ansible_limit.split(',')
+            | difference(groups['all'] + (groups.keys() | reject('in', ['all', 'ungrouped']) | list))
+            | length == 0
+        fail_msg: >-
+          --limit must contain only exact inventory host or group names.
+          Received: [{{ ansible_limit | default('(unset)') }}]
+        quiet: true
+      run_once: true
+      tags: [always]
+
 - name: Configure Teleport node service
   hosts: teleport_client
   become: true

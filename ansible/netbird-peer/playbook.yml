@@ -8,8 +8,48 @@
 # infra-cd terraform/proxmox/rabbit/netbird-lxc.tf; the role stops with a message if it
 # is missing.
 #
-#   ansible-playbook playbook.yml --check --diff     # first
-#   ansible-playbook playbook.yml
+#   ansible-playbook playbook.yml --limit <peer> --check --diff     # first
+#   ansible-playbook playbook.yml --limit <peer>
+- name: Refuse an unsafe target limit before any host is contacted
+  hosts: netbird_peers
+  connection: local
+  gather_facts: false
+  become: false
+  any_errors_fatal: true
+
+  tasks:
+    - name: Refuse a missing, blank, sentinel, wildcard, or 'all' limit
+      ansible.builtin.assert:
+        that:
+          - ansible_limit is defined
+          - ansible_limit is string
+          - ansible_limit | trim | length > 0
+          - ansible_limit is match('^[A-Za-z0-9_.-]+(,[A-Za-z0-9_.-]+)*\Z')
+          - "'__limit_required__' not in ansible_limit.split(',')"
+          - "'all' not in ansible_limit.split(',')"
+        fail_msg: >-
+          --limit is mandatory for this playbook (on a workstation and in AWX) and
+          must be comma-separated exact inventory host or group names: no blank,
+          __limit_required__, 'all', spaces, or wildcard/pattern characters.
+          Received: [{{ ansible_limit | default('(unset)') }}]
+        quiet: true
+      run_once: true
+      tags: [always]
+
+    - name: Refuse a limit containing unknown inventory host or group names
+      ansible.builtin.assert:
+        that:
+          - >-
+            ansible_limit.split(',')
+            | difference(groups['all'] + (groups.keys() | reject('in', ['all', 'ungrouped']) | list))
+            | length == 0
+        fail_msg: >-
+          --limit must contain only exact inventory host or group names.
+          Received: [{{ ansible_limit | default('(unset)') }}]
+        quiet: true
+      run_once: true
+      tags: [always]
+
 - name: Install and join the NetBird routing peer
   hosts: netbird_peers
   become: true

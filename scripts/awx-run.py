@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Launch and follow AWX job templates via the REST API (CODE-170).
+"""Launch and follow AWX job and workflow templates via the REST API (CODE-170, CODE-171).
+
+Direct `launch <template>-apply` is restricted to AWX administrators and
+break-glass recovery once CODE-171 bootstrap runs; operators launch
+`<template>-workflow` (project sync -> check -> approval gate -> apply) via
+`launch-workflow`.
 
 Environment variables (never passed as CLI flags so secrets/URLs stay out of
 argv and shell history):
@@ -13,9 +18,11 @@ argv and shell history):
                      infra-cd-awx-run/1.0).
 
 Exit codes:
-  0  Success (or launched job finished with status 'successful').
-  1  Launched/followed job ended with 'failed', 'error', or 'canceled'.
+  0  Success (or launched job/workflow finished with status 'successful').
+  1  Launched/followed job/workflow ended with 'failed', 'error', or 'canceled'.
   2  Configuration, validation, guard refusal, timeout, or API error.
+  3  Workflow paused at a pending approval node (use approve-workflow, then
+     follow-workflow to watch the apply stage).
 """
 
 from __future__ import annotations
@@ -345,8 +352,43 @@ def _resolve_template(
     return matches[0]
 
 
+def _resolve_workflow_template(
+    client: AwxClient,
+    name: str,
+    org: str | None,
+) -> dict[str, Any]:
+    params: dict[str, str] = {"name": name, "page_size": str(PAGE_SIZE)}
+    if org:
+        params["organization__name"] = org
+    query = urllib.parse.urlencode(params)
+    matches = client.paginate(f"/api/v2/workflow_job_templates/?{query}")
+    if len(matches) == 0:
+        org_note = f" in organization '{org}'" if org else ""
+        raise AwxError(f"Workflow job template '{name}' not found{org_note}.")
+    if len(matches) > 1:
+        orgs = sorted(
+            {
+                str(m.get("summary_fields", {}).get("organization", {}).get("name", "?"))
+                for m in matches
+            }
+        )
+        raise AwxError(
+            f"Multiple workflow job templates named '{name}' found (organizations: {', '.join(orgs)}). "
+            "Pass --organization or set AWX_ORG to disambiguate."
+        )
+    return matches[0]
+
+
 def _fetch_survey_spec(client: AwxClient, template_id: int) -> list[dict[str, Any]]:
     payload = client.get_json(f"/api/v2/job_templates/{template_id}/survey_spec/")
+    if not isinstance(payload, dict):
+        return []
+    spec = payload.get("spec", [])
+    return spec if isinstance(spec, list) else []
+
+
+def _fetch_workflow_survey_spec(client: AwxClient, wf_id: int) -> list[dict[str, Any]]:
+    payload = client.get_json(f"/api/v2/workflow_job_templates/{wf_id}/survey_spec/")
     if not isinstance(payload, dict):
         return []
     spec = payload.get("spec", [])
@@ -914,6 +956,289 @@ def _cmd_status(client: AwxClient, args: argparse.Namespace) -> int:
     return 0
 
 
+def _node_job_info(node: dict[str, Any]) -> tuple[str, str, str, int | None]:
+    """Return (identifier, job_type, status, job_id) from a workflow node."""
+    ident = str(node.get("identifier") or node.get("id") or "?")
+    summary_job = node.get("summary_fields", {}).get("job") or {}
+    if not isinstance(summary_job, dict):
+        summary_job = {}
+    summary_ujt = node.get("summary_fields", {}).get("unified_job_template") or {}
+    if not isinstance(summary_ujt, dict):
+        summary_ujt = {}
+    jtype = str(summary_job.get("type") or summary_ujt.get("unified_job_type") or "?")
+    status = str(summary_job.get("status") or "waiting")
+    raw_job_id = node.get("job")
+    if not isinstance(raw_job_id, int):
+        raw_job_id = summary_job.get("id") if isinstance(summary_job.get("id"), int) else None
+    return ident, jtype, status, raw_job_id
+
+
+def _cmd_list_workflows(client: AwxClient, args: argparse.Namespace) -> int:
+    params: dict[str, str] = {"page_size": str(PAGE_SIZE)}
+    if args.organization:
+        params["organization__name"] = args.organization
+    query = urllib.parse.urlencode(params)
+    workflows = client.paginate(f"/api/v2/workflow_job_templates/?{query}")
+    workflows.sort(key=lambda w: str(w.get("name", "")))
+    rows = []
+    for wf in workflows:
+        org_name = wf.get("summary_fields", {}).get("organization", {}).get("name", "-")
+        rows.append(
+            [
+                str(wf.get("name", "")),
+                str(wf.get("id", "")),
+                "yes" if wf.get("ask_limit_on_launch") else "no",
+                "yes" if wf.get("survey_enabled") else "no",
+                str(org_name),
+            ]
+        )
+    if not rows:
+        print("No workflow job templates found.")
+        return 0
+    print(
+        _format_table(
+            ["NAME", "ID", "LIMIT_PROMPT", "SURVEY", "ORGANIZATION"],
+            rows,
+        )
+    )
+    return 0
+
+
+def _cmd_inspect_workflow(client: AwxClient, args: argparse.Namespace) -> int:
+    wf = _resolve_workflow_template(client, args.workflow, args.organization)
+    wf_id = int(wf["id"])
+    print(f"id: {wf_id}")
+    print(f"name: {wf.get('name', '')}")
+    print(f"limit: {wf.get('limit', '')}")
+    print(f"ask_limit_on_launch: {bool(wf.get('ask_limit_on_launch'))}")
+    print(f"ask_variables_on_launch: {bool(wf.get('ask_variables_on_launch'))}")
+    survey_enabled = bool(wf.get("survey_enabled"))
+    print(f"survey_enabled: {survey_enabled}")
+    if survey_enabled:
+        spec = _fetch_workflow_survey_spec(client, wf_id)
+        print("survey_spec:")
+        for item in spec:
+            choices = item.get("choices")
+            if isinstance(choices, str):
+                choices = [c for c in choices.splitlines() if c != ""]
+            choices_str = f" choices={choices}" if choices else ""
+            print(
+                f"  - variable={item.get('variable', '')} "
+                f"type={item.get('type', '')} "
+                f"required={bool(item.get('required'))} "
+                f"default={item.get('default', '')!r}"
+                f"{choices_str}"
+            )
+    nodes = client.paginate(
+        f"/api/v2/workflow_job_templates/{wf_id}/workflow_nodes/?page_size={PAGE_SIZE}"
+    )
+    id_to_ident = {
+        int(n["id"]): str(n.get("identifier") or n["id"])
+        for n in nodes
+        if isinstance(n.get("id"), int)
+    }
+    print("workflow_nodes:")
+    for node in nodes:
+        ident = str(node.get("identifier") or node.get("id", ""))
+        ujt = node.get("summary_fields", {}).get("unified_job_template") or {}
+        ujt_name = str(ujt.get("name", "?"))
+        ujt_type = str(ujt.get("unified_job_type", "?"))
+        succ = node.get("success_nodes") or []
+        succ_names = [id_to_ident.get(int(s), str(s)) for s in succ if isinstance(s, int)]
+        succ_str = f" -> on_success: {','.join(succ_names)}" if succ_names else ""
+        print(f"  - {ident} [{ujt_type}: {ujt_name}]{succ_str}")
+    return 0
+
+
+def follow_workflow(
+    client: AwxClient,
+    wf_job_id: int,
+    *,
+    poll_interval: float,
+    timeout: int,
+) -> int:
+    start_time = time.monotonic()
+    node_states: dict[str, str] = {}
+    job_counters: dict[int, int] = {}
+
+    while True:
+        wf_job = client.get_json(f"/api/v2/workflow_jobs/{wf_job_id}/")
+        if not isinstance(wf_job, dict):
+            raise AwxError("Unexpected workflow job response shape from AWX API.")
+        wf_status = str(wf_job.get("status", ""))
+        nodes = client.paginate(
+            f"/api/v2/workflow_jobs/{wf_job_id}/workflow_nodes/?page_size={PAGE_SIZE}"
+        )
+
+        pending_approval: tuple[int, str] | None = None
+        for node in nodes:
+            ident, jtype, status, child_id = _node_job_info(node)
+            prev = node_states.get(ident)
+            if prev != status:
+                node_states[ident] = status
+                id_note = f" (#{child_id})" if child_id is not None else ""
+                print(
+                    client.sanitize(f"[workflow #{wf_job_id}] node {ident} ({jtype}){id_note}: {status}"),
+                    file=sys.stderr,
+                )
+            if jtype == "job" and child_id is not None and status in (
+                "running",
+                "successful",
+                "failed",
+                "error",
+                "canceled",
+            ):
+                last_c = job_counters.get(child_id, 0)
+                new_c, _ = _drain_events(client, child_id, last_c)
+                job_counters[child_id] = new_c
+            if jtype == "workflow_approval" and status == "pending" and child_id is not None:
+                pending_approval = (child_id, ident)
+
+        if pending_approval is not None and wf_status not in TERMINAL_STATUSES:
+            # Drain any terminal child job output (with stdout fallback) so the
+            # reviewer sees the complete check output before approving.
+            for node in nodes:
+                _, cjtype, cstatus, cid = _node_job_info(node)
+                if cjtype == "job" and cid is not None and cstatus in TERMINAL_STATUSES:
+                    last_c = job_counters.get(cid, 0)
+                    new_c, printed = _drain_events(client, cid, last_c)
+                    job_counters[cid] = new_c
+                    if last_c == 0 and printed == 0:
+                        fallback = client.get_text(f"/api/v2/jobs/{cid}/stdout/?format=txt")
+                        if fallback:
+                            safe_fallback = client.sanitize(fallback)
+                            sys.stdout.write(safe_fallback)
+                            if not safe_fallback.endswith("\n"):
+                                sys.stdout.write("\n")
+                            sys.stdout.flush()
+            approval_id, ident = pending_approval
+            print(
+                client.sanitize(
+                    f"Workflow #{wf_job_id} paused at pending approval node #{approval_id} ('{ident}'). "
+                    f"Review the check output above, then run: "
+                    f"scripts/awx-run.py approve-workflow {approval_id} --approve (or --deny)"
+                ),
+                file=sys.stderr,
+            )
+            return 3
+
+        if wf_status in TERMINAL_STATUSES:
+            name = str(wf_job.get("name", ""))
+            elapsed = wf_job.get("elapsed")
+            elapsed_str = f"{elapsed}s" if elapsed is not None else "unknown"
+            print(
+                client.sanitize(
+                    f"Workflow job #{wf_job_id} ({name}): {wf_status} (elapsed {elapsed_str})"
+                ),
+                file=sys.stderr,
+            )
+            return 0 if wf_status == "successful" else 1
+
+        if time.monotonic() - start_time >= timeout:
+            raise AwxError(
+                f"Timed out after {timeout}s waiting for workflow job #{wf_job_id} (last status: {wf_status})."
+            )
+        time.sleep(poll_interval)
+
+
+def _cmd_launch_workflow(client: AwxClient, args: argparse.Namespace) -> int:
+    wf = _resolve_workflow_template(client, args.workflow, args.organization)
+    wf_name = str(wf.get("name", args.workflow))
+    wf_id = int(wf["id"])
+    ask_limit = bool(wf.get("ask_limit_on_launch"))
+    ask_vars = bool(wf.get("ask_variables_on_launch"))
+    survey_enabled = bool(wf.get("survey_enabled"))
+    default_limit = str(wf.get("limit") or "")
+
+    _validate_limit(
+        wf_name,
+        ask_limit=ask_limit,
+        default_limit=default_limit,
+        supplied_limit=args.limit,
+    )
+
+    survey_answers = _parse_survey_args(args.survey, args.survey_json)
+    if survey_answers and not survey_enabled and not ask_vars:
+        raise AwxError(
+            f"Workflow '{wf_name}' does not accept survey or extra variables "
+            "(survey_enabled and ask_variables_on_launch are both false)."
+        )
+    if survey_enabled:
+        survey_spec = _fetch_workflow_survey_spec(client, wf_id)
+        _validate_survey_answers(survey_answers, survey_spec)
+
+    payload: dict[str, Any] = {}
+    if args.limit is not None:
+        payload["limit"] = args.limit
+    if survey_answers:
+        payload["extra_vars"] = survey_answers
+
+    resp = client.post_json(f"/api/v2/workflow_job_templates/{wf_id}/launch/", payload)
+    if not isinstance(resp, dict) or "id" not in resp:
+        raise AwxError("AWX workflow launch response did not include a workflow job id.")
+    wf_job_id = int(resp["id"])
+    print(f"Launched workflow job #{wf_job_id} from '{wf_name}'.", file=sys.stderr)
+
+    if args.no_follow:
+        print(wf_job_id)
+        return 0
+    return follow_workflow(
+        client,
+        wf_job_id,
+        poll_interval=args.poll_interval,
+        timeout=args.timeout,
+    )
+
+
+def _cmd_follow_workflow(client: AwxClient, args: argparse.Namespace) -> int:
+    return follow_workflow(
+        client,
+        args.workflow_job_id,
+        poll_interval=args.poll_interval,
+        timeout=args.timeout,
+    )
+
+
+def _cmd_workflow_status(client: AwxClient, args: argparse.Namespace) -> int:
+    wf_job = client.get_json(f"/api/v2/workflow_jobs/{args.workflow_job_id}/")
+    if not isinstance(wf_job, dict):
+        raise AwxError("Unexpected workflow job response shape from AWX API.")
+    for field in ("id", "name", "status", "failed", "started", "finished", "elapsed"):
+        print(client.sanitize(f"{field}: {wf_job.get(field)}"))
+    nodes = client.paginate(
+        f"/api/v2/workflow_jobs/{args.workflow_job_id}/workflow_nodes/?page_size={PAGE_SIZE}"
+    )
+    rows = []
+    for node in nodes:
+        ident, jtype, status, child_id = _node_job_info(node)
+        rows.append([ident, jtype, status, str(child_id) if child_id is not None else "-"])
+    if rows:
+        print("")
+        print(_format_table(["NODE", "TYPE", "STATUS", "JOB_ID"], rows))
+    return 0
+
+
+def _cmd_approve_workflow(client: AwxClient, args: argparse.Namespace) -> int:
+    approval = client.get_json(f"/api/v2/workflow_approvals/{args.approval_id}/")
+    if not isinstance(approval, dict):
+        raise AwxError(f"Unexpected response for workflow approval #{args.approval_id}.")
+    status = str(approval.get("status", ""))
+    if status != "pending":
+        raise AwxError(
+            f"Workflow approval #{args.approval_id} is not pending (status={status!r})."
+        )
+    if approval.get("can_approve_or_deny") is False:
+        raise AwxError(
+            f"Current AWX user is not permitted to approve or deny workflow approval #{args.approval_id}."
+        )
+    action = "approve" if args.approve else "deny"
+    client.request("POST", f"/api/v2/workflow_approvals/{args.approval_id}/{action}/", body={})
+    name = client.sanitize(str(approval.get("name", "")))
+    verb = "Approved" if args.approve else "Denied"
+    print(f"{verb} workflow approval #{args.approval_id} ('{name}').", file=sys.stderr)
+    return 0
+
+
 def _build_parser() -> argparse.ArgumentParser:
     default_poll = DEFAULT_POLL_INTERVAL
     raw_poll = os.environ.get("AWX_POLL_INTERVAL")
@@ -960,11 +1285,20 @@ def _build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("list", help="List available AWX job templates.")
+    sub.add_parser("list-workflows", help="List available AWX workflow job templates.")
 
     p_inspect = sub.add_parser("inspect", help="Show metadata and survey spec for a template.")
     p_inspect.add_argument("template", help="Exact AWX job template name.")
 
-    p_launch = sub.add_parser("launch", help="Launch a job template and follow its output.")
+    p_inspect_wf = sub.add_parser(
+        "inspect-workflow", help="Show metadata, survey spec, and nodes for a workflow template."
+    )
+    p_inspect_wf.add_argument("workflow", help="Exact AWX workflow job template name.")
+
+    p_launch = sub.add_parser(
+        "launch",
+        help="Launch a job template directly (direct *-apply is for AWX admins/break-glass only).",
+    )
     p_launch.add_argument("template", help="Exact AWX job template name.")
     p_launch.add_argument("--limit", default=None, help="Limit pattern (if template prompts for limit).")
     p_launch.add_argument(
@@ -998,11 +1332,55 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Print the launched job ID and exit without waiting.",
     )
 
+    p_launch_wf = sub.add_parser(
+        "launch-workflow",
+        help="Launch a check-before-apply workflow job template (sync -> check -> approval -> apply).",
+    )
+    p_launch_wf.add_argument("workflow", help="Exact AWX workflow job template name.")
+    p_launch_wf.add_argument("--limit", default=None, help="Limit pattern (if workflow prompts for limit).")
+    p_launch_wf.add_argument(
+        "--survey",
+        action="append",
+        default=None,
+        metavar="KEY=VALUE",
+        help="Repeatable survey/extra_vars entry (password-type fields refused).",
+    )
+    p_launch_wf.add_argument(
+        "--survey-json",
+        default=None,
+        metavar="JSON",
+        help="JSON object of survey/extra_vars entries (password-type fields refused).",
+    )
+    p_launch_wf.add_argument(
+        "--no-follow",
+        action="store_true",
+        help="Print the launched workflow job ID and exit without waiting.",
+    )
+
     p_follow = sub.add_parser("follow", help="Stream output and wait for an existing job ID.")
     p_follow.add_argument("job_id", type=int, help="Numeric AWX job ID.")
 
+    p_follow_wf = sub.add_parser(
+        "follow-workflow", help="Stream child job output and wait for an existing workflow job ID."
+    )
+    p_follow_wf.add_argument("workflow_job_id", type=int, help="Numeric AWX workflow job ID.")
+
     p_status = sub.add_parser("status", help="Print concise status for an existing job ID.")
     p_status.add_argument("job_id", type=int, help="Numeric AWX job ID.")
+
+    p_wf_status = sub.add_parser(
+        "workflow-status", help="Print concise status and nodes for an existing workflow job ID."
+    )
+    p_wf_status.add_argument("workflow_job_id", type=int, help="Numeric AWX workflow job ID.")
+
+    p_approve = sub.add_parser(
+        "approve-workflow",
+        help="Approve or deny a pending workflow approval node (admin/approver role required).",
+    )
+    p_approve.add_argument("approval_id", type=int, help="Numeric AWX workflow approval ID.")
+    g_approve = p_approve.add_mutually_exclusive_group(required=True)
+    g_approve.add_argument("--approve", action="store_true", help="Approve the pending node.")
+    g_approve.add_argument("--deny", action="store_true", help="Deny the pending node.")
 
     return parser
 
@@ -1031,14 +1409,26 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "list":
             return _cmd_list(client, args)
+        if args.command == "list-workflows":
+            return _cmd_list_workflows(client, args)
         if args.command == "inspect":
             return _cmd_inspect(client, args)
+        if args.command == "inspect-workflow":
+            return _cmd_inspect_workflow(client, args)
         if args.command == "launch":
             return _cmd_launch(client, args)
+        if args.command == "launch-workflow":
+            return _cmd_launch_workflow(client, args)
         if args.command == "follow":
             return _cmd_follow(client, args)
+        if args.command == "follow-workflow":
+            return _cmd_follow_workflow(client, args)
         if args.command == "status":
             return _cmd_status(client, args)
+        if args.command == "workflow-status":
+            return _cmd_workflow_status(client, args)
+        if args.command == "approve-workflow":
+            return _cmd_approve_workflow(client, args)
         raise AwxError(f"Unknown command: {args.command}")
     except AwxError as exc:
         safe_msg = _sanitize_text(str(exc), raw_url.strip().rstrip("/"), token)

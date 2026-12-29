@@ -12,6 +12,14 @@
       {{ awx_ops_update_secrets | default('') }}).
     quiet: true
 
+- name: Refuse an awx_enforce_host_key_checking that is not true or false
+  ansible.builtin.assert:
+    that: (awx_enforce_host_key_checking | default(false) | string | lower) in ['true', 'false']
+    fail_msg: >-
+      awx_enforce_host_key_checking must be true or false (got
+      {{ awx_enforce_host_key_checking | default('') }}).
+    quiet: true
+
 - name: Refuse a missing or malformed OP Connect host for AWX ops
   ansible.builtin.assert:
     that:
@@ -98,6 +106,14 @@
     state: present
   no_log: true
 
+- name: Ensure the SSH known_hosts credential exists when enforcement is enabled
+  ansible.builtin.import_tasks: enforce_known_hosts.yml
+  when: awx_enforce_host_key_checking | default(false) | bool
+  vars:
+    awx_kh_org: "{{ awx_ops_org }}"
+    awx_kh_credential_name: "{{ awx_ops_known_hosts_credential | default('infra-cd-known-hosts') }}"
+    awx_kh_update_secrets: "{{ awx_ops_update_secrets | default(false) | bool }}"
+
 # --- inventories & SCM sources -----------------------------------------------
 # Deliberately NO credential and NO execution_environment on these inventory
 # sources: AWX uses its stock EE (without community.sops.sops) so SOPS files
@@ -144,7 +160,11 @@
     playbook: "ansible/{{ item.0.role_dir | default(item.0.name) }}/playbook.yml"
     execution_environment: "{{ awx_ops_ee_name }}"
     job_type: "{{ item.1.job_type }}"
-    credentials: "{{ [awx_ops_sops_credential, 'awx-guest-ssh'] + ([awx_ops_op_connect_credential] if item.0.op_connect else []) }}"
+    credentials: >-
+      {{ [awx_ops_sops_credential, 'awx-guest-ssh']
+         + ([awx_ops_op_connect_credential] if item.0.op_connect else [])
+         + ([awx_ops_known_hosts_credential | default('infra-cd-known-hosts')]
+            if (awx_enforce_host_key_checking | default(false) | bool) else []) }}
     become_enabled: "{{ item.0.become }}"
     limit: "{{ '__limit_required__' if item.0.ask_limit else '' }}"
     extra_vars:
@@ -179,12 +199,32 @@
   loop_control:
     label: "{{ item.0.name }}-{{ item.1.name }}"
 
+# --- workflow job templates (CODE-171) ---------------------------------------
+# Check-before-apply enforcement on the AWX controller for every non-admin-only
+# operational role: sync (infra-cd) -> <role>-check -> Approval Node (1800s) ->
+# <role>-apply. Admin-only roles stay direct job templates restricted to admins.
+
+- name: Ensure operational check-before-apply workflow job templates exist
+  ansible.builtin.include_tasks: provision_workflow.yml
+  loop: "{{ awx_ops_playbooks | selectattr('operators_execute') | list }}"
+  loop_control:
+    loop_var: awx_wf
+    label: "{{ awx_wf.name }}-workflow"
+  vars:
+    awx_wf_org: "{{ awx_ops_org }}"
+    awx_wf_project: "{{ awx_ops_project }}"
+    awx_wf_error_notif: "{{ awx_ops_error_notification }}"
+    awx_wf_approval_timeout: 1800
+
 # --- access ------------------------------------------------------------------
-# Admin-only templates (k3s-embedded-registry-*, teleport-server-*,
-# pve-host-netmon-*, pve-monitoring-*, iredapd-*, falco-*) actively
-# revoke Execute grants from operator teams listed in awx_ops_revoked_teams
-# and verify via the AWX REST API that zero team or direct user Execute grants
-# remain. RBAC grants for other teams/users are otherwise additive.
+# Operators receive Execute on non-admin-only *-check and *-workflow templates
+# only. Direct Execute on ALL *-apply templates AND all admin-only templates
+# (k3s-embedded-registry-*, teleport-server-*, pve-host-netmon-*,
+# pve-monitoring-*, iredapd-*, falco-*) is actively revoked from
+# awx_ops_revoked_teams and verified via the AWX REST API (zero team, zero
+# direct user, and clean single-page access_list). Approval Nodes are approved
+# by AWX org/workflow admins (or an explicit approval role — never an operators
+# team).
 
 - name: Ensure the Infrastructure operators team exists
   awx.awx.team:
@@ -192,30 +232,29 @@
     organization: "{{ awx_ops_org }}"
     state: present
 
-- name: Grant Infrastructure operators Execute on non-admin-only templates
+- name: Grant Infrastructure operators Execute on non-admin-only check templates
   awx.awx.role:
     team: "{{ awx_ops_team }}"
+    lookup_organization: "{{ awx_ops_org }}"
     role: execute
     job_templates:
-      - "{{ item.0.name }}-{{ item.1 }}"
+      - "{{ item.name }}-check"
     state: present
-  loop: "{{ awx_ops_playbooks | selectattr('operators_execute') | list | product(['check', 'apply']) | list }}"
+  loop: "{{ awx_ops_playbooks | selectattr('operators_execute') | list }}"
   loop_control:
-    label: "{{ item.0.name }}-{{ item.1 }}"
+    label: "{{ item.name }}-check"
 
-- name: Revoke operator teams Execute on admin-only templates
+- name: Grant Infrastructure operators Execute on non-admin-only workflows
   awx.awx.role:
-    team: "{{ item.0 }}"
+    team: "{{ awx_ops_team }}"
+    lookup_organization: "{{ awx_ops_org }}"
     role: execute
-    job_templates:
-      - "{{ item.1.0.name }}-{{ item.1.1 }}"
-    state: absent
-  loop: >-
-    {{ awx_ops_revoked_teams | default([awx_ops_team])
-       | product(awx_ops_playbooks | rejectattr('operators_execute') | list | product(['check', 'apply']) | list)
-       | list }}
+    workflows:
+      - "{{ item.name }}-workflow"
+    state: present
+  loop: "{{ awx_ops_playbooks | selectattr('operators_execute') | list }}"
   loop_control:
-    label: "{{ item.0 }} -> {{ item.1.0.name }}-{{ item.1.1 }}"
+    label: "{{ item.name }}-workflow"
 
 - name: Normalize AWX controller base URL for REST API checks
   ansible.builtin.set_fact:
@@ -223,11 +262,15 @@
       {{ (awx_controller_host if (awx_controller_host is match('^https?://'))
          else ('https://' ~ awx_controller_host)) | regex_replace('/+$', '') }}
 
-- name: Verify admin-only templates have no non-admin Execute grants
+- name: Enforce AWX job security settings (ALLOW_JINJA_IN_EXTRA_VARS=never)
+  ansible.builtin.import_tasks: enforce_job_settings.yml
+  vars:
+    awx_settings_controller_url: "{{ awx_ops_controller_url }}"
+    awx_settings_validate_certs: "{{ awx_controller_validate_certs | default(true) | bool }}"
+
+- name: Query existing teams in organization before revoking operator grants
   ansible.builtin.uri:
-    url: >-
-      {{ awx_ops_controller_url }}/api/v2/job_templates/?name={{
-      (item.0.name ~ '-' ~ item.1) | urlencode }}&organization__name={{ awx_ops_org | urlencode }}
+    url: "{{ awx_ops_controller_url }}/api/v2/teams/?organization__name={{ awx_ops_org | urlencode }}&page_size=200"
     method: GET
     url_username: "{{ awx_controller_username }}"
     url_password: "{{ awx_controller_password }}"
@@ -235,202 +278,95 @@
     validate_certs: "{{ awx_controller_validate_certs | default(true) | bool }}"
     return_content: true
     status_code: 200
-  loop: "{{ awx_ops_playbooks | rejectattr('operators_execute') | list | product(['check', 'apply']) | list }}"
-  loop_control:
-    label: "{{ item.0.name }}-{{ item.1 }}"
-  register: awx_ops_admin_tpl_lookup
+  register: awx_ops_org_teams
   changed_when: false
   check_mode: false
   no_log: true
 
-- name: Assert each admin-only template lookup returned one template with an execute role
+- name: Assert organization teams response is single-page
   ansible.builtin.assert:
     that:
-      - item.json.results | default([]) | length == 1
-      - item.json.results[0].summary_fields.object_roles.execute_role.id is defined
+      - awx_ops_org_teams.json is mapping
+      - "'results' in awx_ops_org_teams.json"
+      - awx_ops_org_teams.json.results is sequence
+      - awx_ops_org_teams.json.results is not string
+      - "'next' in awx_ops_org_teams.json"
+      - awx_ops_org_teams.json.next is none
     fail_msg: >-
-      Could not uniquely resolve admin-only template {{ item.item.0.name }}-{{ item.item.1 }}
-      and its execute role in AWX.
+      Organization teams response for '{{ awx_ops_org }}' is malformed or
+      paginated (>200 teams); failing closed.
     quiet: true
-  loop: "{{ awx_ops_admin_tpl_lookup.results }}"
-  loop_control:
-    label: "{{ item.item.0.name }}-{{ item.item.1 }}"
 
-- name: Query teams holding Execute on admin-only templates
-  ansible.builtin.uri:
-    url: "{{ awx_ops_controller_url }}/api/v2/roles/{{ item.json.results[0].summary_fields.object_roles.execute_role.id }}/teams/"
-    method: GET
-    url_username: "{{ awx_controller_username }}"
-    url_password: "{{ awx_controller_password }}"
-    force_basic_auth: true
-    validate_certs: "{{ awx_controller_validate_certs | default(true) | bool }}"
-    return_content: true
-    status_code: 200
-  loop: "{{ awx_ops_admin_tpl_lookup.results }}"
-  loop_control:
-    label: "{{ item.item.0.name }}-{{ item.item.1 }}"
-  register: awx_ops_admin_tpl_teams
-  changed_when: false
-  check_mode: false
-  no_log: true
+- name: Compute existing revoked teams in organization
+  ansible.builtin.set_fact:
+    awx_ops_existing_revoked_teams: >-
+      {{ awx_ops_org_teams.json.results
+         | map(attribute='name')
+         | intersect(awx_ops_revoked_teams | default([awx_ops_team]))
+         | list }}
 
-- name: Query users holding direct Execute on admin-only templates
-  ansible.builtin.uri:
-    url: "{{ awx_ops_controller_url }}/api/v2/roles/{{ item.json.results[0].summary_fields.object_roles.execute_role.id }}/users/"
-    method: GET
-    url_username: "{{ awx_controller_username }}"
-    url_password: "{{ awx_controller_password }}"
-    force_basic_auth: true
-    validate_certs: "{{ awx_controller_validate_certs | default(true) | bool }}"
-    return_content: true
-    status_code: 200
-  loop: "{{ awx_ops_admin_tpl_lookup.results }}"
-  loop_control:
-    label: "{{ item.item.0.name }}-{{ item.item.1 }}"
-  register: awx_ops_admin_tpl_users
-  changed_when: false
-  check_mode: false
-  no_log: true
-
-- name: Assert admin-only templates have zero team Execute grants
-  ansible.builtin.assert:
-    that: (item.json.count | default(-1) | int) == 0
-    fail_msg: >-
-      Admin-only template {{ item.item.item.0.name }}-{{ item.item.item.1 }} still has
-      {{ item.json.count | default('unknown') }} team Execute grant(s). Remove them in AWX.
-    quiet: true
-  loop: "{{ awx_ops_admin_tpl_teams.results }}"
-  loop_control:
-    label: "{{ item.item.item.0.name }}-{{ item.item.item.1 }}"
-
-- name: Assert admin-only templates have zero direct user Execute grants
-  ansible.builtin.assert:
-    that: (item.json.count | default(-1) | int) == 0
-    fail_msg: >-
-      Admin-only template {{ item.item.item.0.name }}-{{ item.item.item.1 }} still has
-      {{ item.json.count | default('unknown') }} direct user Execute grant(s). Remove them in AWX.
-    quiet: true
-  loop: "{{ awx_ops_admin_tpl_users.results }}"
-  loop_control:
-    label: "{{ item.item.item.0.name }}-{{ item.item.item.1 }}"
-
-# Effective-access check (direct + inherited via org/team roles). Fails closed
-# if access_list spans more than one page or any non-superuser outside
-# awx_ops_allowed_admin_users holds Execute or Admin.
-- name: Query effective access_list on admin-only templates
-  ansible.builtin.uri:
-    url: >-
-      {{ awx_ops_controller_url }}/api/v2/job_templates/{{
-      item.json.results[0].id }}/access_list/?page_size=200
-    method: GET
-    url_username: "{{ awx_controller_username }}"
-    url_password: "{{ awx_controller_password }}"
-    force_basic_auth: true
-    validate_certs: "{{ awx_controller_validate_certs | default(true) | bool }}"
-    return_content: true
-    status_code: 200
-  loop: "{{ awx_ops_admin_tpl_lookup.results }}"
-  loop_control:
-    label: "{{ item.item.0.name }}-{{ item.item.1 }}"
-  register: awx_ops_admin_tpl_access
-  changed_when: false
-  check_mode: false
-  no_log: true
-
-- name: Assert admin-only template access_list has valid single-page structure
-  ansible.builtin.assert:
-    that:
-      - item.json is defined
-      - item.json is mapping
-      - "'results' in item.json"
-      - item.json.results is iterable
-      - item.json.results is not string
-      - item.json.results is not mapping
-      - "'next' in item.json"
-      - item.json.next is none
-      - >-
-        (item.json.results
-         | rejectattr('username', 'defined') | list | length == 0)
-      - >-
-        (item.json.results
-         | rejectattr('is_superuser', 'defined') | list | length == 0)
-      - >-
-        (item.json.results
-         | rejectattr('summary_fields', 'defined') | list | length == 0)
-      - >-
-        (item.json.results
-         | selectattr('summary_fields', 'mapping') | list | length == item.json.results | length)
-      - >-
-        (item.json.results
-         | rejectattr('summary_fields.direct_access', 'defined') | list | length == 0)
-      - >-
-        (item.json.results
-         | rejectattr('summary_fields.indirect_access', 'defined') | list | length == 0)
-      - >-
-        (item.json.results | map(attribute='summary_fields.direct_access')
-         | reject('sequence') | list | length == 0)
-      - >-
-        (item.json.results | map(attribute='summary_fields.direct_access')
-         | select('string') | list | length == 0)
-      - >-
-        (item.json.results | map(attribute='summary_fields.indirect_access')
-         | reject('sequence') | list | length == 0)
-      - >-
-        (item.json.results | map(attribute='summary_fields.indirect_access')
-         | select('string') | list | length == 0)
-      - >-
-        (item.json.results | map(attribute='summary_fields.direct_access') | flatten
-         | rejectattr('role.name', 'defined') | list | length == 0)
-      - >-
-        (item.json.results | map(attribute='summary_fields.indirect_access') | flatten
-         | rejectattr('role.name', 'defined') | list | length == 0)
-    fail_msg: >-
-      access_list response for admin-only template {{ item.item.item.0.name }}-{{ item.item.item.1 }}
-      is malformed, missing required results/access arrays, or paginated (>200 users); failing closed.
-    quiet: true
-  loop: "{{ awx_ops_admin_tpl_access.results }}"
-  loop_control:
-    label: "{{ item.item.item.0.name }}-{{ item.item.item.1 }}"
-
-- name: Assert no unexpected non-superuser has effective Execute/Admin on admin-only templates
-  ansible.builtin.assert:
-    that: >-
-      (
-        item.json.results
-        | rejectattr('is_superuser', 'equalto', true)
-        | rejectattr('username', 'in', awx_ops_allowed_admin_users | default([]))
-        | map(attribute='summary_fields.direct_access')
-        | flatten
-        | map(attribute='role.name')
-        | select('in', ['Execute', 'Admin'])
-        | list | length == 0
-      )
-      and (
-        item.json.results
-        | rejectattr('is_superuser', 'equalto', true)
-        | rejectattr('username', 'in', awx_ops_allowed_admin_users | default([]))
-        | map(attribute='summary_fields.indirect_access')
-        | flatten
-        | map(attribute='role.name')
-        | select('in', ['Execute', 'Admin'])
-        | list | length == 0
-      )
-    fail_msg: >-
-      Admin-only template {{ item.item.item.0.name }}-{{ item.item.item.1 }} grants effective
-      Execute or Admin access to at least one non-superuser outside awx_ops_allowed_admin_users.
-      Review its Access tab (direct and inherited org/team grants) in AWX.
-    quiet: true
-  loop: "{{ awx_ops_admin_tpl_access.results }}"
-  loop_control:
-    label: "{{ item.item.item.0.name }}-{{ item.item.item.1 }}"
-
-- name: Put the listed users in the Infrastructure operators team
+- name: Revoke operator teams approval role on operational workflows
   awx.awx.role:
-    user: "{{ item }}"
-    target_team: "{{ awx_ops_team }}"
-    role: member
-    state: present
-  loop: "{{ awx_ops_operator_users }}"
+    team: "{{ item.0 }}"
+    lookup_organization: "{{ awx_ops_org }}"
+    role: approval
+    workflows:
+      - "{{ item.1.name }}-workflow"
+    state: absent
+  loop: >-
+    {{ awx_ops_existing_revoked_teams
+       | product(awx_ops_playbooks | selectattr('operators_execute') | list)
+       | list }}
+  loop_control:
+    label: "{{ item.0 }} -> {{ item.1.name }}-workflow"
+
+- name: Define restricted operational job templates (all apply and admin-only templates)
+  ansible.builtin.set_fact:
+    awx_ops_restricted_templates: >-
+      {{ (awx_ops_playbooks | map(attribute='name') | map('regex_replace', '$', '-apply') | list)
+         + (awx_ops_playbooks | rejectattr('operators_execute') | map(attribute='name') | map('regex_replace', '$', '-check') | list) }}
+
+- name: Revoke operator teams Execute on all apply and admin-only templates
+  awx.awx.role:
+    team: "{{ item.0 }}"
+    lookup_organization: "{{ awx_ops_org }}"
+    role: execute
+    job_templates:
+      - "{{ item.1 }}"
+    state: absent
+  loop: >-
+    {{ awx_ops_existing_revoked_teams
+       | product(awx_ops_restricted_templates)
+       | list }}
+  loop_control:
+    label: "{{ item.0 }} -> {{ item.1 }}"
+
+- name: Reconcile Infrastructure operators team membership
+  ansible.builtin.import_tasks: reconcile_team_members.yml
+  vars:
+    awx_reconcile_controller_url: "{{ awx_ops_controller_url }}"
+    awx_reconcile_org: "{{ awx_ops_org }}"
+    awx_reconcile_team: "{{ awx_ops_team }}"
+    awx_reconcile_expected_users: "{{ awx_ops_operator_users }}"
+    awx_reconcile_validate_certs: "{{ awx_controller_validate_certs | default(true) | bool }}"
+
+- name: Verify all apply and admin-only templates have no non-admin Execute grants
+  ansible.builtin.import_tasks: verify_restricted_templates.yml
+  vars:
+    awx_verify_controller_url: "{{ awx_ops_controller_url }}"
+    awx_verify_org: "{{ awx_ops_org }}"
+    awx_verify_templates: "{{ awx_ops_restricted_templates }}"
+    awx_verify_allowed_admin_users: "{{ awx_ops_allowed_admin_users | default([]) }}"
+    awx_verify_validate_certs: "{{ awx_controller_validate_certs | default(true) | bool }}"
+
+- name: Verify no unexpected non-superuser holds approval or admin on operational workflows
+  ansible.builtin.import_tasks: verify_workflow_approval.yml
+  vars:
+    awx_wf_verify_controller_url: "{{ awx_ops_controller_url }}"
+    awx_wf_verify_org: "{{ awx_ops_org }}"
+    awx_wf_verify_workflows: "{{ awx_ops_playbooks | selectattr('operators_execute') | map(attribute='name') | map('regex_replace', '$', '-workflow') | list }}"
+    awx_wf_verify_allowed_admin_users: "{{ awx_ops_allowed_admin_users | default([]) }}"
+    awx_wf_verify_validate_certs: "{{ awx_controller_validate_certs | default(true) | bool }}"
 
 - name: Give the listed users read-only access to the organization
   awx.awx.role:

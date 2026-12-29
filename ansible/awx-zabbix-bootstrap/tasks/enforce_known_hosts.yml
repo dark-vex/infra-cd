@@ -1,0 +1,68 @@
+---
+# Validates and provisions the optional AWX `infra-cd-known-hosts` credential
+# when awx_enforce_host_key_checking is true (CODE-179).
+#
+# Expected inputs:
+#   awx_kh_org              AWX organization name
+#   awx_kh_credential_name  Credential name (default: infra-cd-known-hosts)
+#   awx_kh_update_secrets   Boolean controlling secret overwrite
+#   awx_known_hosts_content Raw OpenSSH known_hosts text (passed via SOPS / mode-600 extra-vars)
+
+- name: Refuse a missing, empty, or private-key known_hosts payload
+  ansible.builtin.assert:
+    that:
+      - awx_known_hosts_content is defined
+      - awx_known_hosts_content is string
+      - awx_known_hosts_content | trim | length > 0
+      - "'PRIVATE KEY' not in awx_known_hosts_content"
+    fail_msg: >-
+      awx_enforce_host_key_checking is true, so awx_known_hosts_content must be
+      provided as a non-empty OpenSSH known_hosts payload (never a private key).
+    quiet: true
+
+- name: Refuse malformed known_hosts entries
+  ansible.builtin.assert:
+    that: >-
+      item is match(awx_kh_line_pattern)
+    fail_msg: >-
+      awx_known_hosts_content contains a malformed known_hosts line; expected
+      '<host-or-hash> <ssh-key-type> <base64>'.
+    quiet: true
+  vars:
+    awx_kh_key_types: >-
+      ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp[0-9]+|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com
+    awx_kh_line_pattern: "^[^\\s#][^\\s]*\\s+({{ awx_kh_key_types | trim }})\\s+[A-Za-z0-9+/=]+(\\s.*)?\\Z"
+  loop: >-
+    {{ awx_known_hosts_content.splitlines()
+       | map('trim')
+       | reject('equalto', '')
+       | reject('match', '^#')
+       | list }}
+  loop_control:
+    label: known_hosts entry
+  no_log: true
+
+- name: Ensure at least one valid known_hosts entry exists
+  ansible.builtin.assert:
+    that: >-
+      (awx_known_hosts_content.splitlines()
+       | map('trim')
+       | reject('equalto', '')
+       | reject('match', '^#')
+       | list | length) > 0
+    fail_msg: >-
+      awx_known_hosts_content contains only blank lines or comments.
+    quiet: true
+
+- name: Ensure the SSH known_hosts credential exists
+  awx.awx.credential:
+    name: "{{ awx_kh_credential_name }}"
+    organization: "{{ awx_kh_org }}"
+    credential_type: "{{ awx_kh_credential_name }}"
+    inputs:
+      known_hosts: "{{ (awx_known_hosts_content | trim) ~ awx_kh_nl }}"
+    update_secrets: "{{ awx_kh_update_secrets | default(false) | bool }}"
+    state: present
+  vars:
+    awx_kh_nl: "\n"
+  no_log: true
