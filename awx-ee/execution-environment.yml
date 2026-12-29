@@ -13,6 +13,11 @@
 # (same approach as docker/agents/ansible/Dockerfile).
 version: 3
 
+build_arg_defaults:
+  # Refuse implicit Galaxy resolution: every required collection (and runtime
+  # transitive dep) is pinned by GitHub commit SHA in requirements.yml.
+  ANSIBLE_GALAXY_CLI_COLLECTION_OPTS: "--no-deps"
+
 images:
   base_image:
     # Bumped by Renovate (custom regex manager in .renovate/customManagers.json5).
@@ -41,6 +46,10 @@ dependencies:
   system: bindep.txt
 
 additional_build_steps:
+  # git-core is needed only in the throwaway galaxy build stage to clone
+  # type: git collections from GitHub; it is not installed in the final image.
+  prepend_galaxy:
+    - RUN dnf install -y git-core && dnf clean all
   append_final:
     - ENV ANSIBLE_VARS_ENABLED=host_group_vars,community.sops.sops
     # The real setting name is ANSIBLE_INVENTORY_UNPARSED_FAILED (ini key

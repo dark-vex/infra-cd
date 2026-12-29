@@ -1,17 +1,41 @@
 ---
-# Pinned to the versions the workstation runs, so AWX output matches a local run.
-# awx.awx is only for ansible/awx-*-bootstrap (run by hand, but the same EE keeps
-# one toolchain).
+# Pinned by GitHub commit SHA (type: git) rather than Ansible Galaxy so builds
+# do not depend on galaxy.ansible.com (offline/breached Dec 2026) and every
+# collection source is immutable. Installed with --no-deps in
+# execution-environment.yml, so required runtime transitive dependencies
+# (ansible.utils for ansible.netcommon/ipaddr, ansible.posix for
+# authorized_key, and community.library_inventory_filtering_v1 for
+# community.general) are pinned explicitly here; unused community.zabbix
+# optional deps (Windows/MySQL/PG) are intentionally omitted.
+#
+# Note: ansible/awx keeps `version: 0.0.1-devel` in awx_collection/galaxy.yml
+# (release substitution happens at Galaxy tarball build time), so version
+# warnings from awx.awx are expected while installing from git.
 collections:
-  - name: community.zabbix
-    version: 4.4.0
-  - name: ansible.netcommon
-    version: 8.8.1
-  - name: netbox.netbox
-    version: 3.24.0
-  - name: community.sops
-    version: 2.5.2
-  - name: community.general
-    version: 14.1.0
-  - name: awx.awx
-    version: 24.6.1
+  - name: https://github.com/ansible-collections/community.zabbix.git
+    type: git
+    version: 614abc9deca015693e8c217584e41f68a1485b13  # 4.4.0
+  - name: https://github.com/ansible-collections/ansible.netcommon.git
+    type: git
+    version: 7ac21f9a01c04d76bf6a1d16fcd1a4f8dec3c4de  # v8.8.1
+  - name: https://github.com/ansible-collections/ansible.utils.git
+    type: git
+    version: 1f3e1bdfe2ba8904d397222dd6f90911d6f2402b  # v6.1.1
+  - name: https://github.com/ansible-collections/ansible.posix.git
+    type: git
+    version: e98d9a0756458be1ac710988498000973889075c  # 2.2.2
+  - name: https://github.com/netbox-community/ansible_modules.git
+    type: git
+    version: 8b58fa01f5871c64708c6ceb11a0b22f8f08b85f  # v3.24.0
+  - name: https://github.com/ansible-collections/community.sops.git
+    type: git
+    version: 1fafe5529a53e5900db9995b5b5ef60fd944d9b7  # 2.5.2
+  - name: https://github.com/ansible-collections/community.general.git
+    type: git
+    version: cc761228a823927e5e9e85a6d8b0683aa0269ddd  # 14.1.0
+  - name: https://github.com/ansible-collections/community.library_inventory_filtering.git
+    type: git
+    version: 5f70dd8678885157cb186e8b64382a30cab3e12f  # 1.1.5
+  - name: https://github.com/ansible/awx.git#/awx_collection
+    type: git
+    version: 94e5795dfc37b95c576d61f3e3b4e936c021548c  # 24.6.1
