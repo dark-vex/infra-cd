@@ -15,12 +15,12 @@ different for them. Everything that touches a private key is done by the owner o
    | Area | Rule | Files | Recipients now | Recipients at the end |
    |---|---|---|---|---|
    | `ansible-conn` | `ansible/.*\.sops\.(yaml\|yml\|json)$` | 3 | the owner key `O` | the new owner key `N` |
-   | `ansible-zabbix` | the folded `age: >-` rule for the Zabbix files | 6 | `O` and the AWX key `W` | `N` and the new AWX key `V` |
+   | `ansible-zabbix` | the folded `age: >-` rule for the Zabbix files | 7 | `O` and the AWX key `W` | `N` and the new AWX key `V` |
    | `ansible-ops` | the per-role rule for the `host_vars` the AWX ops templates read (CODE-170; ten roles, listed in the rule) | 20 | `O` and the AWX ops key `P` | `N` and `P` |
 
    The 3 `ansible-conn` and the 20 `ansible-ops` files are connection data (`ansible_host`, users, service maps,
    an endpoint, one email list); the ops ones are the files an AWX ops template must decrypt, so the AWX ops key `P`
-   is a recipient there (`P` is never rotated by this runbook: it is a "kept" key of the area). The 6 Zabbix files hold
+   is a recipient there (`P` is never rotated by this runbook: it is a "kept" key of the area). The 7 Zabbix files hold
    real secrets (the Zabbix Super Admin API token and the TLS-PSK master) and server addresses.
 3. **Four keys, two of them new.** `O` and `W` are the old ones; `N` is ONE new owner key for both areas;
    `V` is the new AWX key. One new owner key, not one per family: every consumer on the workstation, and the
@@ -45,8 +45,8 @@ different for them. Everything that touches a private key is done by the owner o
 
 ## Decisions the owner already made, and ones still open
 
-- **Made (2026-12-13):** the Zabbix TLS-PSK master and the Super Admin API token are NOT rotated for now. The six
-  files are re-keyed like the others and their values stay. Be clear about what that means: a re-key makes
+- **Made (2026-12-13):** the Zabbix TLS-PSK master and the Super Admin API token are NOT rotated for now. Those
+  files (six at the time; seven since `sites_ddlns-nbg.sops.yaml`) are re-keyed like the others and their values stay. Be clear about what that means: a re-key makes
   the files unreadable to the old keys *from now on*, it does not un-expose the old ciphertext in git history,
   so anyone holding `O` or `W` can still read the API token and, since every host's PSK is derived as
   `sha256(master ":" name)`, every host PSK. The re-key is the prerequisite of rotating them, not a substitute.

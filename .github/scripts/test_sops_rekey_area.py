@@ -66,9 +66,9 @@ class TestRealRepository(unittest.TestCase):
         self.assertTrue(c and all(re.match(r"ansible/[a-z0-9-]+(/[a-z0-9-]+)?/host_vars/[A-Za-z0-9-]+\.sops\.yaml$", p) for p in c), c)
         self.assertEqual(a | b | c, regular, "an ansible SOPS file maps to no area: update scripts/sops-rekey-area.py and the runbook")
 
-    def test_the_zabbix_area_is_the_six_files_of_the_narrow_rule(self):
+    def test_the_zabbix_area_is_the_seven_files_of_the_narrow_rule(self):
         z = self.files("ansible-zabbix")
-        self.assertEqual(len(z), 6, z)
+        self.assertEqual(len(z), 7, z)
         self.assertTrue(all(p.startswith(("ansible/zabbix-agent/", "ansible/zabbix-hosts/")) for p in z))
 
     def test_symlink_aliases_are_never_in_an_area(self):
