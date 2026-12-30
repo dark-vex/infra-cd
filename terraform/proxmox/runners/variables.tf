@@ -225,13 +225,13 @@ variable "image_datastore_id" {
 variable "ubuntu_image_url" {
   description = "Ubuntu 24.04 cloud image (dated release)."
   type        = string
-  default     = "https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-amd64.img"
+  default     = "https://cloud-images.ubuntu.com/releases/noble/release-20261213/ubuntu-24.04-server-cloudimg-amd64.img"
 }
 
 variable "ubuntu_image_sha256" {
   description = "SHA-256 of ubuntu_image_url, from the release's SHA256SUMS."
   type        = string
-  default     = "04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94"
+  default     = "ce8aacfc51dca2628edf87901336f21d0443bb9961d8523e727f33d76c2c77e2"
 }
 
 # Optional: where Terraform reaches each Proxmox host from THIS workstation, when that is not
