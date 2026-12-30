@@ -1,7 +1,7 @@
 ansible_host: ENC[AES256_GCM,data:qXUxK86j/VqzTz036sGL5g==,iv:CklVf6gKSAPvBYNh7btbhk1WuC2htfLQ+g4XZryKTfU=,tag:gpblCrXTMi2r/v1qNb+2qw==,type:str]
 ansible_httpapi_port: ENC[AES256_GCM,data:oPC0,iv:0bCEvHoRt712k0fw3hLHaJVgL5kJGG0u4VUL55wmHsQ=,tag:cmMc8zDC+LBmz9uYs2efrg==,type:int]
 ansible_zabbix_url_path: ""
-ansible_zabbix_auth_key: ENC[AES256_GCM,data:lkCGxf33PUIJYGbEP9YC5F6LVxwfo7kJmoMTkhDGav5otPqAPC3QDgqeJob78fCvKMLRPOuqKVKKIAQvedIJ6w==,iv:5Z5sTxdxofrZT1JL4TLvqwKxPki42uotvmrz2XXqIc0=,tag:qTuhJtIrC+aGPdnjzSlevA==,type:str]
+ansible_zabbix_auth_key: ENC[AES256_GCM,data:05QRpFPwKBopgpxWBWqclUseCXVR2eZHgUHXh17x6gRgKVi/S0jM3xeVrnP0fKrIcBN3NDVA8duKIsh6+5bTbA==,iv:AVbAn8H8EYOJ9fmeTGuUamTgjL8qVWWYXZfuNqoI48Y=,tag:Yf6wKZ+Z2DolBuY4JMV1lg==,type:str]
 zabbix_hosts_service_checks:
     - label: ENC[AES256_GCM,data:AYcgAeM6Zoc=,iv:KVyyQ23y4ED4JnPHFgN9rvbIfV2u6e2RX19EaIEmZOs=,tag:3l1kbc/VWQuQYD3jT+j1Vw==,type:str]
       host: ENC[AES256_GCM,data:KFSoPwknqhAL2mO3Yt/pYr52fB94,iv:q1BbPqOfTYRfEY5ryWBVeyyBnAUo/vQTeUFMCa3FQqE=,tag:XrvsCvRH9QT4pMDjtPNdaw==,type:str]
@@ -85,7 +85,7 @@ sops:
             ++CCv3gI6I4LmGfN7rm91cuTXsSZWRhmk/fkx0iXzWzzjbcYVqr1yQ==
             -----END AGE ENCRYPTED FILE-----
           recipient: age1cfwym5xepw6z9p80rssg7ejt877u323hq8k6wgpsekrpayhz2ycqd7xje3
-    lastmodified: "2026-12-27T08:40:54Z"
-    mac: ENC[AES256_GCM,data:1uACBtfXabQ8K9lP9NV87x2YsmMBiz24isQvQZ87LkQ/4m5thlz9FmJ5z07JmbYpAOHfmQx2gUnjX+ebiiGgTGrs4oNQ+UhZgIrBYxYxpVFjis/gSjBNStpxRbCUHcToRlQJqaEURwnOogr9j1m0CL0wRWu7LEqJkFea3Hg3I4o=,iv:DuSzJs7lp7gWIUV2MqawZeYlI7hEhJaeW5YeUNakvQI=,tag:wrV/fmD2enk6t62T9E3VhQ==,type:str]
+    lastmodified: "2026-12-30T12:49:24Z"
+    mac: ENC[AES256_GCM,data:vbSxuitXVtMz5XLXh/xfokjfh3UzQEGc6QAYmICJEgyUMdUSAwJfDA/E3cr1pGZinNfUEaHM9l6gg2cojwa9ZjJ4O926BwlHzJbFY71qEH77fTzoTVi2xh0Xemnbk6a5pTHVuaCZ3lMOyobEzElAEAZXuUDTcU9rLBjml79yG10=,iv:ti8p0/vDnxAeLDDm6Mx5omVt7GvS/R/0FJ/odCXsGXk=,tag:ytYIbLkmYqf6/Xi0gvR+yw==,type:str]
     unencrypted_suffix: _unencrypted
     version: 3.13.3
