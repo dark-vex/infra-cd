@@ -127,7 +127,7 @@ resource "netbox_virtual_machine" "oci_kubearm" {
 }
 
 resource "netbox_virtual_machine" "oci_teleport" {
-  name         = "teleport"
+  name         = local.ips.vm_names.oci_teleport
   cluster_id   = netbox_cluster.oci_zrh.id
   role_id      = netbox_device_role.vps.id
   status       = "active"
