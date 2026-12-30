@@ -21,20 +21,33 @@ scale sets deployed on `kubenuc` (`clusters/kubenuc/apps/arc-runners/`).
   runs (CODE-187; details in `ansible/github-runner/README.md`). `job-guard-test.sh` checks it
   in the smoke test.
 
-Merging a change under this directory changes the live runners: the build pushes the same
-version tag and both scale sets pull it with `imagePullPolicy: Always`. Roll back by reverting
-the commit, which rebuilds the image.
+Merging a change under this directory does **not** change the live runners: see "Rolling out an
+image" below.
+
+## Rolling out an image
+
+Both scale sets pin `tag@sha256:<digest>` in
+`clusters/kubenuc/apps/arc-runners/manifests/release-*.yml` (CODE-188). Every build on `main`
+pushes over the version tag, so a tag alone would let a re-run of an older build replace the
+image the pods pull. A change therefore takes two merges:
+
+1. Merge the change here. `build-arc-runner.yml` pushes the image and prints its digest in the
+   job summary.
+2. Put that digest in **both** release files. Renovate can propose this; check that its digest
+   is the one in the summary of the **latest** build, because a re-run of an older build moves
+   the tag back.
+
+Until step 2 is merged the runners stay on the old image, and every check is green. Roll back by
+reverting step 2; nothing is rebuilt. Do not delete untagged versions of the package in GHCR
+without checking that the release files do not pin one of them.
 
 ## Base image updates
 
 The base image tag and digest in `Dockerfile` are pinned and tracked by
 Renovate's built-in `dockerfile` manager. When updating the runner version,
-also update the image tag referenced in
-`clusters/kubenuc/apps/arc-runners/manifests/release-*.yml`. Both releases set
-`imagePullPolicy: Always` so nodes do not serve stale cached layers while on a
-mutable version tag; after anonymous pull is verified, you can optionally pin
-the verified `image:tag@sha256:<digest>` from `build-arc-runner.yml`'s job
-summary (tracked by `.renovate/customManagers.json5`).
+also update the tag **and** digest in the two release files (see "Rolling out an
+image"). GitHub stops giving jobs to a runner that falls too far behind, so do
+not leave step 2 open.
 
 ## First publish to GHCR (bootstrap order)
 
