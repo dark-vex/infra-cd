@@ -1,5 +1,9 @@
 # SeaweedFS LXC deployment
 
+> **Not deployed.** The two LXCs were decommissioned and the inventory has no hosts. The role
+> starts every service on all interfaces with **no authentication**: add authentication or a
+> host firewall allowlist before deploying it again.
+
 This playbook installs SeaweedFS on the two Proxmox LXC containers created by Terraform:
 
 - `seaweedfs-rabbit` on `rabbit-01-psp`

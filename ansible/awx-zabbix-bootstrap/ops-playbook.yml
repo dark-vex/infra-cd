@@ -134,12 +134,6 @@
         op_connect: true
         operators_execute: true
         timeout: 1800
-      - name: seaweedfs
-        become: true
-        ask_limit: true
-        op_connect: false
-        operators_execute: true
-        timeout: 1800
       - name: netbird-peer
         become: true
         ask_limit: true

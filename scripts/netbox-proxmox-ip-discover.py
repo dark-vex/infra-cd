@@ -119,10 +119,9 @@ DHCP_GUESTS_RABBIT = [
     (101, "qemu", "vms.debian_desktop", "rabbit-01-psp", "eth"),
     (100, "qemu", "vms.sophosxg_vm", "rabbit-01-psp", "Port"),
     (103, "qemu", "vms.docker_vm", "rabbit-01-psp", "eth"),
-    # LXCs on rabbit-01-psp
+    # LXCs on rabbit-01-psp: none use DHCP.
     # Note: mon-bgy (VMID 808) was decommissioned in CODE-32; VMID 808 is now
     # static-IP rabbit_netbird_bgy_lxc (CODE-123) and must stay excluded.
-    (809, "lxc", "vms.seaweedfs_rabbit_lxc", "rabbit-01-psp", "eth"),
 ]
 
 DHCP_GUESTS_BIO = [
@@ -133,8 +132,6 @@ DHCP_GUESTS_BIO = [
     (7003, "qemu", "vms.pelican_game", "hpelvisor", "eth"),
     (702, "qemu", "vms.sensor_ubuntu24", "hpelvisor", "eth"),
     (7000, "qemu", "vms.amp_game", "hpelvisor", "eth"),
-    # LXCs on hpelvisor
-    (704, "lxc", "vms.seaweedfs_hpelvisor", "hpelvisor", "eth"),
 ]
 
 

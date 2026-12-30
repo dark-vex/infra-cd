@@ -547,21 +547,6 @@ resource "netbox_ip_address" "dcknuc_eth0" {
   device_interface_id = netbox_device_interface.dcknuc_eth0.id
 }
 
-# ── SeaweedFS — closes part of the primary-ips.tf SCOPE GAP ─────────────────
-# Real IPs sourced from ansible/seaweedfs/inventory.yml, not guessed.
-
-resource "netbox_ip_address" "rabbit_seaweedfs_lxc_eth0" {
-  ip_address                   = local.ips.vms.seaweedfs_rabbit_lxc
-  status                       = "active"
-  virtual_machine_interface_id = netbox_virtual_machine_interface.rabbit_seaweedfs_lxc_eth0.id
-}
-
-resource "netbox_ip_address" "hpelvisor_seaweedfs_lxc_eth0" {
-  ip_address                   = local.ips.vms.seaweedfs_hpelvisor
-  status                       = "active"
-  virtual_machine_interface_id = netbox_virtual_machine_interface.hpelvisor_seaweedfs_lxc_eth0.id
-}
-
 # ── NetBird routing peer at BGY (CODE-123, terraform/proxmox/rabbit/netbird-lxc.tf) ──
 # Static dual-homed LXC: eth0 on LAN (vmbr1, default route), eth1 on DMZ (vmbr2).
 
