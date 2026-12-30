@@ -28,6 +28,7 @@
     # autoregistration to PSK-only (CODE-178) without touching SOPS.
     - name: Point autoregistration at the test vector master and derivation file
       ansible.builtin.set_fact:
+        zabbix_hosts_autoregistration_enable: true
         zabbix_agent_tls_psk_master: "{{ tls_vector_master }}"
         zabbix_hosts_tls_derivation_file: "{{ playbook_dir }}/../../../zabbix-agent/vars/tls_derivation.yml"
 

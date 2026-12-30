@@ -10,9 +10,11 @@
 #
 # Credentials, master, and derived PSK values stay on stdin with no_log: true; stdout
 # emits only sanitized integer/boolean status fields.
-# Note: Zabbix API autoregistration PSK fields are write-only, so initial adoption
+# Note: Zabbix API autoregistration PSK fields are write-only, and Zabbix 7.0 restricts
+# autoregistration.* to Super Admin (off by default since CODE-179), so initial adoption
 # onto an already-PSK instance or any master/generation rotation MUST pass
-# -e zabbix_hosts_autoregistration_force_rekey=true.
+# -e zabbix_hosts_autoregistration_enable=true -e zabbix_hosts_autoregistration_force_rekey=true
+# from a workstation with a Super Admin token.
 - name: Refuse malformed autoregistration control inputs
   ansible.builtin.assert:
     that:

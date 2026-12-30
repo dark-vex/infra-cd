@@ -109,7 +109,7 @@ Audited from `tasks/` and `files/` across both roles (excluding `molecule/` test
    - Explicitly **excluded** (denied by allowlist): `hostgroup.create`, `user.*`, `role.*`, `token.*`, `script.*`, `action.*`, `configuration.*`, `proxy.update`, `autoregistration.update`.
    - Verify with `zabbix-hosts-check` and confirm the "API user can see at least one host" guard passes.
 2. **Workstation-only Super Admin token (stored in owner Private vault, never in AWX SOPS):**
-   - Used solely for `hostgroup.create` (new site groups), `autoregistration.update` (`CODE-178`), and `proxy.update` (`zabbix_hosts_proxy_psk_enable`).
+   - Used solely for `hostgroup.create` (new site groups), `autoregistration.get` / `autoregistration.update` (`CODE-178`, passing `-e zabbix_hosts_autoregistration_enable=true`), and `proxy.update` (`zabbix_hosts_proxy_psk_enable`).
 
 ### Emergency Rotation Procedure (AWX Age Key Leak)
 
@@ -124,7 +124,7 @@ If either AWX age key (`infra-cd-sops` for Zabbix or `infra-cd-sops-ops` for ope
    - **Zabbix AWX key:**
      1. Revoke the Zabbix API token and issue a new one; update `ansible/zabbix-hosts/host_vars/zabbix_server.sops.yaml`.
      2. Rotate the TLS-PSK master (`ansible/zabbix-agent/secrets/tls-psk.sops.yaml`), bump `zabbix_agent_tls_generation` in `ansible/zabbix-agent/vars/tls_derivation.yml`, and roll out every PSK host safely (`agent mixed` → host record `tls_connect=1` → push new key/identity/tag → `agent psk`; never rotate one side alone on a PSK-only host).
-     3. Rotate autoregistration PSK with `-e zabbix_hosts_autoregistration_force_rekey=true`.
+     3. Rotate autoregistration PSK from a workstation (with the Super Admin token) via `-e zabbix_hosts_autoregistration_enable=true -e zabbix_hosts_autoregistration_force_rekey=true`.
    - **Ops AWX key:**
      1. Rotate `op-token-awx` in 1Password Connect (`CODE-22`).
      2. Rotate any service credentials stored inside ops `host_vars/*.sops.yaml` files and review git history / access logs for affected hosts.

@@ -167,15 +167,17 @@ zabbix_hosts_service_checks: []
 zabbix_hosts_identity_trigger_enable: true
 zabbix_hosts_identity_trigger_priority: 4
 
-# --- Global autoregistration TLS settings (CODE-178) ------------------------------------
-# Locks Zabbix global autoregistration to PSK-only (tls_accept=2) using a domain-separated
-# key and identity derived from zabbix_agent_tls_psk_master (never shared with any host).
-# Routine runs inspect autoregistration.get first and never decrypt tls-psk.sops.yaml when
-# tls_accept already matches desired (a pending update decrypts it, including in --check).
+# --- Global autoregistration TLS settings (CODE-178, CODE-179) --------------------------
+# Off by default (CODE-179): Zabbix 7.0 restricts autoregistration.get and
+# autoregistration.update to Super Admin, whereas routine AWX syncs use the least-privilege
+# `AWX Host Automation` Admin token. Pass -e zabbix_hosts_autoregistration_enable=true
+# from a workstation with a Super Admin token when adopting or rotating autoregistration
+# PSK (which uses a domain-separated key and identity derived from
+# zabbix_agent_tls_psk_master, never shared with any host).
 # Because Zabbix PSK fields are write-only, initial adoption onto an already-PSK instance
-# and every master or generation rotation MUST pass
+# and every master or generation rotation MUST also pass
 # -e zabbix_hosts_autoregistration_force_rekey=true.
-zabbix_hosts_autoregistration_enable: true
+zabbix_hosts_autoregistration_enable: false
 zabbix_hosts_autoregistration_tls_accept: 2
 zabbix_hosts_autoregistration_force_rekey: false
 
