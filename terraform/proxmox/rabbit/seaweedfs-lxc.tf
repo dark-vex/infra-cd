@@ -1,42 +1,10 @@
-module "rabbit_seaweedfs_lxc" {
-  source = "github.com/dark-vex/terraform-proxmox-lxc?ref=49277d5e2d4eb8a5f3173e02965170aecde6711a" # v2.0.0
-  providers = {
-    proxmox = proxmox.rabbit
+# Decommission the SeaweedFS test container (VM 809): nothing uses it, and it accepted requests
+# without authentication. The module sets prevent_destroy; `removed` destroys it because the
+# resource is no longer declared.
+removed {
+  from = module.rabbit_seaweedfs_lxc.proxmox_virtual_environment_container.this
+
+  lifecycle {
+    destroy = true
   }
-
-  hostname    = local.rabbit_secrets.lxc.seaweedfs_rabbit_lxc
-  vmid        = 809
-  node_name   = "rabbit-01-psp"
-  description = "SeaweedFS storage node - replication 100"
-
-  cpu_cores      = 2
-  memory         = 2048
-  swap           = 0
-  disk_size      = 100
-  disk_datastore = "data-ssd2"
-
-  template_file_id = proxmox_download_file.rabbit_ubuntu_24_04_lxc.id
-  os_type          = "ubuntu"
-
-  network_interfaces = {
-    eth0 = {
-      bridge       = "vmbr1"
-      ipv4_address = "dhcp"
-    }
-  }
-
-  console = {}
-
-  ssh_keys = [
-    local.ssh_public_key,
-    local.ssh_public_key_new
-  ]
-  unprivileged = true
-
-  started       = true
-  start_on_boot = true
-
-  manage_user_account = true
-
-  tags = ["automation", "lxc", "seaweedfs", "storage", "replication-100"]
 }
