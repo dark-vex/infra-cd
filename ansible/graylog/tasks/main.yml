@@ -165,11 +165,14 @@
   diff: false
   notify: Restart alloy
 
-- name: Reset Alloy CUSTOM_ARGS to package default
+- name: Set Alloy CUSTOM_ARGS
   ansible.builtin.lineinfile:
     path: /etc/default/alloy
     regexp: '^CUSTOM_ARGS='
-    line: 'CUSTOM_ARGS=""'
+    line: >-
+      CUSTOM_ARGS="{{ ('--server.http.listen-addr=' ~ (alloy_http_listen_addr | default('', true)))
+                      if ((alloy_http_listen_addr | default('', true)) | length > 0)
+                      else '' }}"
     create: true
     owner: root
     group: alloy

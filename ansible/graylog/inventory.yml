@@ -51,6 +51,9 @@ all:
           # to Graylog's internal address as haproxy1) live in
           # host_vars/mail2-bio.sops.yaml.
           graylog_expected_hostname: mail2
+          # Mailcow's dovecot container binds 127.0.0.1:12345 (DOVEADM_PORT),
+          # colliding with Alloy's default HTTP listen address.
+          alloy_http_listen_addr: "127.0.0.1:12346"
           graylog_docker_sources:
             - name: postfix
               container: mailcowdockerized-postfix-mailcow-1
