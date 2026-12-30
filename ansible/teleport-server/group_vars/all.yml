@@ -4,5 +4,5 @@
 # server's version). Renovate does not track apt packages, so version
 # bumps here are manual.
 #
-# Confirmed live via `rpm -qa | grep teleport` -> teleport-18.10.0-1.x86_64.
-teleport_version: "18.10.0"
+# Confirmed live 2026-12-30 via `tctl inventory ls`: Auth/Proxy runs v19.1.0.
+teleport_version: "19.1.0"

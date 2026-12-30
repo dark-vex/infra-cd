@@ -12,7 +12,7 @@
     # from molecule/default/
     teleport_templates_dir: "{{ playbook_dir }}/../../templates"
     # Matches the confirmed live Auth server version — see group_vars/all.yml
-    teleport_version: "18.10.0"
+    teleport_version: "19.1.0"
     # Stub values — template renders but no real Teleport cluster is
     # contacted, and no live box is touched
     teleport_fqdn: "teleport.example.test"

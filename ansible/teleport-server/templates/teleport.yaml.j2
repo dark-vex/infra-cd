@@ -11,7 +11,9 @@ teleport:
   diag_addr: ""
 auth_service:
   enabled: "yes"
-  listen_addr: 0.0.0.0:3025
+  # Local only: agents and remote clients use the proxy on 443; proxy, SSH and tctl on this host
+  # reach auth over localhost.
+  listen_addr: 127.0.0.1:3025
   cluster_name: {{ teleport_fqdn }}
 ssh_service:
   enabled: "yes"
@@ -38,8 +40,6 @@ proxy_service:
   # optional: set a different public address for kubernetes access
   #kube_public_addr: kube.example.com:3026
 
+# Off: every Kubernetes cluster is served by its own teleport-kube-agent (clusters/*/apps/teleport-agent).
 kubernetes_service:
-  enabled: yes
-  listen_addr: 0.0.0.0:3027
-  # replace this path with the actual path for your generated kubeconfig
-  kubeconfig_file: "/etc/teleport-config/kubeconfig"
+  enabled: "no"

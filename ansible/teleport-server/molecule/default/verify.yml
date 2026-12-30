@@ -49,6 +49,21 @@
         - kubernetes_service
       changed_when: false
 
+    - name: Read the rendered Teleport config
+      ansible.builtin.slurp:
+        src: /etc/teleport.yaml
+      register: teleport_rendered
+
+    - name: Assert the listeners stay restricted
+      ansible.builtin.assert:
+        that:
+          - cfg.auth_service.listen_addr == "127.0.0.1:3025"
+          - cfg.kubernetes_service.enabled == "no"
+          - cfg.proxy_service.kube_listen_addr == "0.0.0.0:3026"
+        fail_msg: "auth must listen on localhost only, kubernetes_service must be off, the proxy kube port must stay"
+      vars:
+        cfg: "{{ teleport_rendered.content | b64decode | from_yaml }}"
+
     - name: Check teleport service is enabled
       ansible.builtin.systemd:
         name: teleport
