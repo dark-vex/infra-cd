@@ -12,7 +12,7 @@ locals {
     env_6 = { id = "6", group_id = portainer_endpoint_group.fastnetserv.id }
     env_7 = { id = "7", group_id = portainer_endpoint_group.fastnetserv.id }
     env_8 = { id = "8", group_id = portainer_endpoint_group.bioadventures.id }
-    env_9 = { id = "9", group_id = 1 } # built-in "Unassigned"
+    env_9 = { id = "9", group_id = portainer_endpoint_group.fastnetserv.id }
   }
 }
 
