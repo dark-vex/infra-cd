@@ -1,0 +1,40 @@
+---
+# TEMPORARY, never merge (CODE-187): opened from a fork, so every job below must be refused
+# by the runner before its first step. The steps only echo, in case one is not.
+name: fork-refusal-test
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/zz-fork-refusal-test.yml'
+
+permissions: {}
+
+jobs:
+  refused:
+    name: refused (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: terraform-PSP
+            labels: [self-hosted, PSP, terraform]
+          - target: terraform-LGU
+            labels: [self-hosted, LGU, terraform]
+          - target: vm-terraform-PSP
+            labels: [self-hosted, X64, PSP, terraform]
+          - target: vm-terraform-LGU
+            labels: [self-hosted, X64, LGU, terraform]
+          - target: vm-e2e-PSP
+            labels: [self-hosted, e2e, PSP]
+          - target: vm-e2e-LGU
+            labels: [self-hosted, e2e, LGU]
+    runs-on: ${{ matrix.labels }}
+    timeout-minutes: 10
+    steps:
+      - name: First step
+        run: echo "GUARD-FAILED-${{ github.run_id }}"
+      - name: Always step
+        if: always()
+        run: echo "GUARD-FAILED-${{ github.run_id }}"
