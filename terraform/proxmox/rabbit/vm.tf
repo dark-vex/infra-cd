@@ -370,7 +370,7 @@ module "rabbit_mail2_bioadventures_eu_vm" {
   }
 
   network_devices = {
-    net0 = { bridge = "vmbr1", mac_address = "52:54:00:a9:d5:fe", disconnected = true }
+    net0 = { bridge = "vmbr1", mac_address = "52:54:00:a9:d5:fe" }
   }
 
   ip_config = {
