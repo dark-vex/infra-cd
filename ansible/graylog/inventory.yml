@@ -45,6 +45,34 @@ all:
             - name: mail
               path: /var/log/mail.log
               service: mail
+        mail2-bio:
+          # Bioadventures Mailcow Docker host (VM 1001 on rabbit-01-psp, CODE-184).
+          # ansible_host and graylog_otlp_endpoint_override (same PSP vmbr1 route
+          # to Graylog's internal address as haproxy1) live in
+          # host_vars/mail2-bio.sops.yaml.
+          graylog_expected_hostname: mail2
+          graylog_docker_sources:
+            - name: postfix
+              container: mailcowdockerized-postfix-mailcow-1
+              service: postfix
+            - name: dovecot
+              container: mailcowdockerized-dovecot-mailcow-1
+              service: dovecot
+            - name: rspamd
+              container: mailcowdockerized-rspamd-mailcow-1
+              service: rspamd
+            - name: netfilter
+              container: mailcowdockerized-netfilter-mailcow-1
+              service: netfilter
+            - name: sogo
+              container: mailcowdockerized-sogo-mailcow-1
+              service: sogo
+            - name: watchdog
+              container: mailcowdockerized-watchdog-mailcow-1
+              service: watchdog
+            - name: acme
+              container: mailcowdockerized-acme-mailcow-1
+              service: acme
         web1-bio:
           # Bioadventures web/ISPConfig master host running SOGo webmail (CODE-172).
           # ansible_host and graylog_otlp_endpoint_override (same BIO site route
