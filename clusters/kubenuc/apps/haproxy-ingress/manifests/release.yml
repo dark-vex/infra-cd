@@ -48,10 +48,11 @@ spec:
       # returns itself). Each file must fit in tune.bufsize (16 KiB).
       - --configmap-errorfiles=haproxy-ingress/error-files
       service:
-        # Keep the statistics/metrics port (1024) off the LoadBalancer; it is
-        # still scraped on the pod address.
+        # Keep the statistics/metrics (1024) and admin/pprof (6060) ports off
+        # the LoadBalancer; metrics are still scraped on the pod address.
         enablePorts:
           stat: false
+          admin: false
         type: LoadBalancer
         externalTrafficPolicy: "Local"
         tcpPorts:
