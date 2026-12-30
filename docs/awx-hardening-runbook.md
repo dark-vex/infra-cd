@@ -81,7 +81,7 @@ When `awx_enforce_host_key_checking: true` is enabled, AWX mounts the SOPS-encry
 
 ### Exact API Methods Called by `ansible/zabbix-hosts` & `ansible/zabbix-agent`
 
-Audited from `tasks/` and `files/` across both roles (excluding `molecule/` test fixtures):
+Audited from `tasks/`, `files/`, and the `community.zabbix` modules (`zabbix_host_info`, `zabbix_host`, `zabbix_group`) across both roles (excluding `molecule/` test fixtures):
 
 | Method | Called By | Needed for Routine AWX Sync (`zabbix-hosts-*`)? | Privilege Level |
 |---|---|---|---|
@@ -89,11 +89,12 @@ Audited from `tasks/` and `files/` across both roles (excluding `molecule/` test
 | `user.login` / `user.logout` | `rename`, `proxy*`, `reconcile_*.py` | Only if password auth fallback is used | User (avoid; use Bearer API token) |
 | `hostgroup.get` | `zabbix_group` module, `reconcile_router_ha.py` | Yes | Admin (scoped to managed host groups) |
 | `hostgroup.create` | `zabbix_group` module (new site groups only) | **No** (pre-provision groups separately) | **Super Admin** (Zabbix 7.0 restricts `hostgroup.create` to Super Admin) |
-| `template.get` | `reconcile_service_checks.py` | Yes (when `service_checks` configured) | Admin (read on linked templates) |
+| `template.get` | `zabbix_host` module, `reconcile_service_checks.py` | Yes | Admin (read on linked templates) |
 | `host.get` | `zabbix_host_info`, `rename`, `proxy*`, `tls`, `reconcile_*.py` | Yes | Admin (read/write on managed host groups) |
 | `host.create` | `zabbix_host` module | Yes | Admin |
-| `host.update` | `rename`, `tls_host`, `proxy` | Yes (TLS/rename) | Admin |
+| `host.update` | `zabbix_host` module, `rename`, `tls_host`, `proxy` | Yes (TLS/rename) | Admin |
 | `host.massadd` / `host.massremove` | `reconcile_service_checks.py` | Yes (when `service_checks` configured) | Admin |
+| `hostinterface.get` | `zabbix_host_info`, `zabbix_host` modules | Yes | Admin (read on managed host groups) |
 | `item.get` / `item.create` / `item.update` | `reconcile_service_checks.py`, `reconcile_router_ha.py` | Yes (when checks/router HA configured) | Admin |
 | `httptest.get` / `httptest.create` / `httptest.update` | `reconcile_service_checks.py` | Yes (when web scenarios configured) | Admin |
 | `trigger.get` / `trigger.create` / `trigger.update` | `reconcile_service_checks.py`, `reconcile_identity_triggers.py`, `reconcile_router_ha.py` | Yes | Admin |
@@ -105,7 +106,7 @@ Audited from `tasks/` and `files/` across both roles (excluding `molecule/` test
 1. **`AWX Host Automation` (User type: Admin, API token stored in `zabbix_server.sops.yaml`):**
    - Host groups: Read-write on the NetBox-managed guest groups only (pre-create any new site host groups with the Super Admin account first — Zabbix 7.0 restricts `hostgroup.create` to Super Admin).
    - API access: **Allow list** containing only:
-     `apiinfo.version`, `hostgroup.get`, `template.get`, `host.get`, `host.create`, `host.update`, `host.massadd`, `host.massremove`, `item.get`, `item.create`, `item.update`, `httptest.get`, `httptest.create`, `httptest.update`, `trigger.get`, `trigger.create`, `trigger.update`, `proxy.get`.
+     `apiinfo.version`, `hostgroup.get`, `template.get`, `host.get`, `host.create`, `host.update`, `host.massadd`, `host.massremove`, `hostinterface.get`, `item.get`, `item.create`, `item.update`, `httptest.get`, `httptest.create`, `httptest.update`, `trigger.get`, `trigger.create`, `trigger.update`, `proxy.get`.
    - Explicitly **excluded** (denied by allowlist): `hostgroup.create`, `user.*`, `role.*`, `token.*`, `script.*`, `action.*`, `configuration.*`, `proxy.update`, `autoregistration.update`.
    - Verify with `zabbix-hosts-check` and confirm the "API user can see at least one host" guard passes.
 2. **Workstation-only Super Admin token (stored in owner Private vault, never in AWX SOPS):**
