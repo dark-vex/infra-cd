@@ -286,6 +286,17 @@
     fail_msg: "zabbix_hosts_autoregistration_enable must be true or false."
     quiet: true
 
+- name: Refuse autoregistration force_rekey when autoregistration is disabled
+  ansible.builtin.assert:
+    that:
+      - (zabbix_hosts_autoregistration_force_rekey | string | lower) == 'false'
+        or (zabbix_hosts_autoregistration_enable | bool)
+    fail_msg: >-
+      zabbix_hosts_autoregistration_force_rekey=true requires
+      -e zabbix_hosts_autoregistration_enable=true (with a workstation Super Admin token);
+      nothing was changed.
+    quiet: true
+
 - name: Reconcile global Zabbix autoregistration TLS settings (CODE-178)
   ansible.builtin.include_tasks: autoregistration.yml
   when: zabbix_hosts_autoregistration_enable | bool
