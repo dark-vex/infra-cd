@@ -3,19 +3,4 @@ all:
     seaweedfs:
       vars:
         ansible_user: "{{ seaweedfs_ansible_user }}"
-      hosts:
-        seaweedfs-rabbit:
-          # ansible_host is in host_vars/seaweedfs-rabbit.sops.yaml (SOPS-encrypted)
-          # Pinned explicitly: AWX sorts imported inventory groups alphabetically,
-          # so relying on groups['seaweedfs'] | first would flip the master.
-          seaweedfs_is_master: true
-          seaweedfs_ip: "{{ ansible_host }}"
-          seaweedfs_data_center: bgy
-          seaweedfs_rack: rabbit
-
-        seaweedfs-hpelvisor:
-          # ansible_host is in host_vars/seaweedfs-hpelvisor.sops.yaml (SOPS-encrypted)
-          seaweedfs_is_master: false
-          seaweedfs_ip: "{{ ansible_host }}"
-          seaweedfs_data_center: lug
-          seaweedfs_rack: hpelvisor
+      hosts: {}

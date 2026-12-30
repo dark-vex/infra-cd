@@ -40,60 +40,6 @@ resource "netbox_service" "rabbit_haproxy1_lxc_https" {
   tags               = [netbox_tag.tf_managed.slug]
 }
 
-resource "netbox_service" "rabbit_seaweedfs_lxc_master" {
-  name               = "seaweedfs-master"
-  protocol           = "tcp"
-  ports              = [9333]
-  virtual_machine_id = netbox_virtual_machine.rabbit_seaweedfs_lxc.id
-  description        = "CODE-109: repo (ansible/seaweedfs)"
-  tags               = [netbox_tag.tf_managed.slug]
-}
-
-resource "netbox_service" "rabbit_seaweedfs_lxc_volume" {
-  name               = "seaweedfs-volume"
-  protocol           = "tcp"
-  ports              = [8080]
-  virtual_machine_id = netbox_virtual_machine.rabbit_seaweedfs_lxc.id
-  description        = "CODE-109: repo (ansible/seaweedfs)"
-  tags               = [netbox_tag.tf_managed.slug]
-}
-
-resource "netbox_service" "rabbit_seaweedfs_lxc_filer" {
-  name               = "seaweedfs-filer"
-  protocol           = "tcp"
-  ports              = [8888]
-  virtual_machine_id = netbox_virtual_machine.rabbit_seaweedfs_lxc.id
-  description        = "CODE-109: repo (ansible/seaweedfs)"
-  tags               = [netbox_tag.tf_managed.slug]
-}
-
-resource "netbox_service" "rabbit_seaweedfs_lxc_admin" {
-  name               = "seaweedfs-admin"
-  protocol           = "tcp"
-  ports              = [23646]
-  virtual_machine_id = netbox_virtual_machine.rabbit_seaweedfs_lxc.id
-  description        = "CODE-109: repo (ansible/seaweedfs)"
-  tags               = [netbox_tag.tf_managed.slug]
-}
-
-resource "netbox_service" "hpelvisor_seaweedfs_lxc_volume" {
-  name               = "seaweedfs-volume"
-  protocol           = "tcp"
-  ports              = [8080]
-  virtual_machine_id = netbox_virtual_machine.hpelvisor_seaweedfs_lxc.id
-  description        = "CODE-109: repo (ansible/seaweedfs), no master/admin on non-first hosts"
-  tags               = [netbox_tag.tf_managed.slug]
-}
-
-resource "netbox_service" "hpelvisor_seaweedfs_lxc_filer" {
-  name               = "seaweedfs-filer"
-  protocol           = "tcp"
-  ports              = [8888]
-  virtual_machine_id = netbox_virtual_machine.hpelvisor_seaweedfs_lxc.id
-  description        = "CODE-109: repo (ansible/seaweedfs), no master/admin on non-first hosts"
-  tags               = [netbox_tag.tf_managed.slug]
-}
-
 resource "netbox_service" "rabbit_graylog_lxc_syslog" {
   name               = "syslog"
   protocol           = "tcp"
@@ -301,28 +247,6 @@ resource "netbox_service" "hpelvisor_prod_k3s_master_kube_apiserver" {
   ports              = [6443]
   virtual_machine_id = netbox_virtual_machine.hpelvisor_prod_k3s_master.id
   description        = "CODE-118: live kubernetes Endpoints"
-  tags               = [netbox_tag.tf_managed.slug]
-}
-
-# CODE-118: SeaweedFS gRPC ports as documented in ansible/seaweedfs/README.md
-# (master and admin run only on the first inventory host). The volume and
-# filer gRPC ports are not documented in the repo, so they are not modelled.
-
-resource "netbox_service" "rabbit_seaweedfs_lxc_master_grpc" {
-  name               = "seaweedfs-master-grpc"
-  protocol           = "tcp"
-  ports              = [19333]
-  virtual_machine_id = netbox_virtual_machine.rabbit_seaweedfs_lxc.id
-  description        = "CODE-118: repo (ansible/seaweedfs README)"
-  tags               = [netbox_tag.tf_managed.slug]
-}
-
-resource "netbox_service" "rabbit_seaweedfs_lxc_admin_grpc" {
-  name               = "seaweedfs-admin-grpc"
-  protocol           = "tcp"
-  ports              = [33646]
-  virtual_machine_id = netbox_virtual_machine.rabbit_seaweedfs_lxc.id
-  description        = "CODE-118: repo (ansible/seaweedfs README)"
   tags               = [netbox_tag.tf_managed.slug]
 }
 

@@ -46,7 +46,7 @@ class _FakeHTTPResponse:
 
 class TestSopsSetAndValidation(unittest.TestCase):
     def test_validate_sops_key_valid(self):
-        self.assertEqual(mod.validate_sops_key("vms.seaweedfs_rabbit_lxc"), ["vms", "seaweedfs_rabbit_lxc"])
+        self.assertEqual(mod.validate_sops_key("vms.sensor_debian12"), ["vms", "sensor_debian12"])
         self.assertEqual(mod.validate_sops_key("devices.rabbit-01_psp"), ["devices", "rabbit-01_psp"])
 
     def test_validate_sops_key_rejects_invalid(self):
@@ -421,7 +421,7 @@ class TestCheckMode(unittest.TestCase):
         return rc, stdout.getvalue(), stderr.getvalue(), summary
 
     def _assert_no_leaks(self, text: str, *secrets: str):
-        scrubbed = text.replace("vms.seaweedfs_hpelvisor", "")
+        scrubbed = text
         for s in (
             self.SAMPLE_HOST,
             "secret-pve.internal.invalid",
@@ -438,18 +438,18 @@ class TestCheckMode(unittest.TestCase):
         sops_payload = {
             "vms": {
                 "rtmp1_vm": "198.51.100.10/24",
-                "seaweedfs_rabbit_lxc": "198.51.100.20/24",
+                "docker_vm": "198.51.100.20/24",
             }
         }
         live_map = {
             ("qemu", "rabbit-01-psp", 601): "198.51.100.10/24",
-            ("lxc", "rabbit-01-psp", 809): "198.51.100.20/24",
+            ("qemu", "rabbit-01-psp", 103): "198.51.100.20/24",
         }
         rc, out, err, summary = self._run_cli_check(argv=[], sops_payload=sops_payload, live_map=live_map)
         self.assertEqual(rc, 0)
         self.assertEqual(err, "")
         self.assertIn("vms.rtmp1_vm: match", out)
-        self.assertIn("vms.seaweedfs_rabbit_lxc: match", out)
+        self.assertIn("vms.docker_vm: match", out)
         self.assertIn("vms.debian_desktop: unreachable", out)
         self._assert_no_leaks(out + summary, "198.51.100.10", "198.51.100.20")
         self.assertNotIn("drift:", summary)
@@ -578,9 +578,8 @@ class TestStaticGuestExclusionsAndWorkflowAllowlist(unittest.TestCase):
         psp_keys = {k for _, _, k, _, _ in mod.DHCP_GUESTS_RABBIT}
         bio_keys = {k for _, _, k, _, _ in mod.DHCP_GUESTS_BIO}
 
-        wf_without_keys = wf.replace("vms.seaweedfs_hpelvisor", "").replace(r"vms\.seaweedfs_hpelvisor", "")
         for node in ("rabbit-01-psp", "gozzi-pve", "hpelvisor"):
-            self.assertNotIn(node, wf_without_keys, f"Workflow must not expose node name {node}")
+            self.assertNotIn(node, wf, f"Workflow must not expose node name {node}")
 
         grep_matches = re.findall(r"grep -E '\^\(drift\|missing\|unreachable\): \(([^)]+)\)\$'", wf)
         self.assertEqual(len(grep_matches), 2)

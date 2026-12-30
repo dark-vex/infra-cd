@@ -308,7 +308,7 @@ resource "netbox_virtual_machine_interface" "rabbit_k3s_mitm_eth0" {
 }
 
 # ── Bergamo LXCs — rabbit-01-psp cluster ─────────────────────────────────────
-# 11 LXCs managed in terraform/proxmox/rabbit/{lxc,seaweedfs-lxc,netbird-lxc}.tf
+# 10 LXCs managed in terraform/proxmox/rabbit/{lxc,netbird-lxc}.tf
 
 resource "netbox_virtual_machine" "rabbit_satisfactory_shared_lxc" {
   name         = local.ips.vm_names.satisfactory_shared_lxc
@@ -454,24 +454,6 @@ resource "netbox_virtual_machine" "rabbit_rtmp1_lxc" {
 
 resource "netbox_virtual_machine_interface" "rabbit_rtmp1_lxc_eth0" {
   virtual_machine_id = netbox_virtual_machine.rabbit_rtmp1_lxc.id
-  name               = "eth0"
-}
-
-resource "netbox_virtual_machine" "rabbit_seaweedfs_lxc" {
-  name         = local.ips.vm_names.seaweedfs_rabbit_lxc
-  cluster_id   = netbox_cluster.rabbit_01_psp.id
-  role_id      = netbox_device_role.container.id
-  platform_id  = netbox_platform.ubuntu.id
-  status       = "active"
-  vcpus        = 2
-  memory_mb    = 4096
-  disk_size_mb = 102400
-  tags         = [netbox_tag.tf_managed.slug, netbox_tag.dhcp.slug]
-  site_id      = netbox_site.bgy.id
-}
-
-resource "netbox_virtual_machine_interface" "rabbit_seaweedfs_lxc_eth0" {
-  virtual_machine_id = netbox_virtual_machine.rabbit_seaweedfs_lxc.id
   name               = "eth0"
 }
 
@@ -926,7 +908,7 @@ resource "netbox_virtual_machine_interface" "hpelvisor_ubuntu_desktop_eth0" {
 }
 
 # ── Bio Rack LXCs — hpelvisor cluster ────────────────────────────────────────
-# 3 LXCs: gitlab, dolibarr (hpelvisor-generated.tf) + seaweedfs (seaweedfs-lxc.tf)
+# 2 LXCs: gitlab, dolibarr (hpelvisor-generated.tf)
 
 resource "netbox_virtual_machine" "hpelvisor_gitlab_lxc" {
   name         = local.ips.vm_names.gitlab
@@ -961,24 +943,6 @@ resource "netbox_virtual_machine" "hpelvisor_dolibarr_test_lxc" {
 
 resource "netbox_virtual_machine_interface" "hpelvisor_dolibarr_test_lxc_eth0" {
   virtual_machine_id = netbox_virtual_machine.hpelvisor_dolibarr_test_lxc.id
-  name               = "eth0"
-}
-
-resource "netbox_virtual_machine" "hpelvisor_seaweedfs_lxc" {
-  name         = local.ips.vm_names.seaweedfs_hpelvisor
-  cluster_id   = netbox_cluster.hpelvisor.id
-  role_id      = netbox_device_role.container.id
-  platform_id  = netbox_platform.ubuntu.id
-  status       = "active"
-  vcpus        = 2
-  memory_mb    = 4096
-  disk_size_mb = 102400
-  tags         = [netbox_tag.tf_managed.slug, netbox_tag.dhcp.slug]
-  site_id      = netbox_site.lgu.id
-}
-
-resource "netbox_virtual_machine_interface" "hpelvisor_seaweedfs_lxc_eth0" {
-  virtual_machine_id = netbox_virtual_machine.hpelvisor_seaweedfs_lxc.id
   name               = "eth0"
 }
 

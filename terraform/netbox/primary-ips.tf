@@ -29,10 +29,6 @@
 # They are no longer targeted by the discovery script. The stopped guests
 # (web1 BGY, rtmp1, mon-lug, dolibarr-test) and test-mail followed, and squid
 # now has its address on the running VM (the LXC takes over later, see ipam.tf).
-#
-# seaweedfs_rabbit_lxc and seaweedfs_hpelvisor were closed out below —
-# their real IPs were already sitting in local.ips.vms unused; sourced
-# from ansible/seaweedfs/inventory.yml, not guessed.
 
 resource "netbox_primary_ip" "rabbit_runner_vm" {
   ip_address_id      = netbox_ip_address.rabbit_runner_vm.id
@@ -109,16 +105,6 @@ resource "netbox_primary_ip" "gozzi_mail1" {
 resource "netbox_primary_ip" "hpelvisor_gitlab_lxc" {
   ip_address_id      = netbox_ip_address.hpelvisor_gitlab.id
   virtual_machine_id = netbox_virtual_machine.hpelvisor_gitlab_lxc.id
-}
-
-resource "netbox_primary_ip" "rabbit_seaweedfs_lxc" {
-  ip_address_id      = netbox_ip_address.rabbit_seaweedfs_lxc_eth0.id
-  virtual_machine_id = netbox_virtual_machine.rabbit_seaweedfs_lxc.id
-}
-
-resource "netbox_primary_ip" "hpelvisor_seaweedfs_lxc" {
-  ip_address_id      = netbox_ip_address.hpelvisor_seaweedfs_lxc_eth0.id
-  virtual_machine_id = netbox_virtual_machine.hpelvisor_seaweedfs_lxc.id
 }
 
 resource "netbox_primary_ip" "gozzi_web1" {
