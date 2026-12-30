@@ -18,9 +18,24 @@ platforms:
     tmpfs:
       - /run
       - /tmp
+  # Same image, but like the live box it already has teleport-yum.repo (see prepare.yml).
+  - name: teleport-server-existing-repo
+    groups:
+      - existing_repo
+    image: geerlingguy/docker-rockylinux9-ansible:latest
+    pre_build_image: true
+    privileged: true
+    command: /usr/lib/systemd/systemd
+    cgroupns_mode: host
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+    tmpfs:
+      - /run
+      - /tmp
 provisioner:
   name: ansible
   playbooks:
+    prepare: prepare.yml
     converge: converge.yml
 verifier:
   name: ansible

@@ -11,10 +11,15 @@
 # ansible.builtin.package is used instead of ansible.builtin.dnf/yum so
 # this also runs correctly in Molecule's rockylinux9 test container.
 
-- name: Check for existing Teleport YUM repo file
+# Both names define the [teleport] repo id, so a second file would clash with the first.
+# The live box was set up with teleport-yum.repo.
+- name: Check for existing Teleport YUM repo files
   ansible.builtin.stat:
-    path: /etc/yum.repos.d/teleport.repo
-  register: teleport_repo_file
+    path: "/etc/yum.repos.d/{{ item }}"
+  loop:
+    - teleport.repo
+    - teleport-yum.repo
+  register: teleport_repo_files
 
 - name: Add Teleport's YUM repository
   ansible.builtin.get_url:
@@ -29,7 +34,7 @@
     url: "https://yum.releases.teleport.dev/rhel/{{ ansible_facts['distribution_major_version'] }}/Teleport/{{ ansible_facts['architecture'] }}/stable/v{{ teleport_version.split('.')[0] }}/teleport.repo" # noqa: yaml[line-length]
     dest: /etc/yum.repos.d/teleport.repo
     mode: "0644"
-  when: not teleport_repo_file.stat.exists
+  when: teleport_repo_files.results | selectattr('stat.exists') | list | length == 0
   # Only fetched when absent: the live box already has package management
   # working via *some* existing repo config (not captured from the box —
   # only the RPM package version and the stock unit were), and this task

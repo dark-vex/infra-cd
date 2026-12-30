@@ -5,15 +5,20 @@
   gather_facts: false
 
   tasks:
-    - name: Check Teleport YUM repo file exists
+    - name: Check the Teleport YUM repo files
       ansible.builtin.stat:
-        path: /etc/yum.repos.d/teleport.repo
-      register: teleport_repo
+        path: "/etc/yum.repos.d/{{ item }}"
+      loop:
+        - teleport.repo
+        - teleport-yum.repo
+      register: teleport_repos
 
-    - name: Assert Teleport YUM repo file is present
+    - name: Assert exactly the expected Teleport repo file is present
       ansible.builtin.assert:
-        that: teleport_repo.stat.exists
-        fail_msg: "/etc/yum.repos.d/teleport.repo not found"
+        that:
+          - teleport_repos.results[0].stat.exists == ('existing_repo' not in group_names)
+          - teleport_repos.results[1].stat.exists == ('existing_repo' in group_names)
+        fail_msg: "teleport.repo must be added only when teleport-yum.repo is absent"
 
     - name: Check teleport package is installed
       ansible.builtin.package_facts:
