@@ -17,5 +17,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY --chown=root:root --chmod=0755 node-launcher.sh /usr/local/bin/node
 
+# Refuses jobs from forks before any step runs (CODE-187). Script and variable stay together in
+# the image: a variable pointing at a missing file would fail every job.
+COPY --chown=root:root --chmod=0755 job-guard.sh /usr/local/lib/github-runner/job-guard.sh
+ENV ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/lib/github-runner/job-guard.sh
+
 WORKDIR /home/runner
 USER 1001:1001

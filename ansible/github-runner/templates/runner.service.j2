@@ -24,7 +24,7 @@ TimeoutStartSec=20min
 ExecStartPre=-+{{ github_runner_reset_script }}
 Environment=ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/lib/github-runner/e2e-job-started.sh
 {% else %}
-Environment=ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/lib/github-runner/job-hook.sh
+Environment=ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/lib/github-runner/terraform-job-started.sh
 {% endif %}
 Environment=ACTIONS_RUNNER_HOOK_JOB_COMPLETED=/usr/local/lib/github-runner/job-hook.sh
 {% if github_runner_profile == 'terraform' %}

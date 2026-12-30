@@ -17,6 +17,14 @@ scale sets deployed on `kubenuc` (`clusters/kubenuc/apps/arc-runners/`).
 - Runs as numeric `USER 1001:1001` so Kubernetes `runAsNonRoot: true` accepts
   the image directly without non-numeric username errors.
 
+- Bakes in `job-guard.sh` as the job-started hook, refusing jobs from forks before any step
+  runs (CODE-187; details in `ansible/github-runner/README.md`). `job-guard-test.sh` checks it
+  in the smoke test.
+
+Merging a change under this directory changes the live runners: the build pushes the same
+version tag and both scale sets pull it with `imagePullPolicy: Always`. Roll back by reverting
+the commit, which rebuilds the image.
+
 ## Base image updates
 
 The base image tag and digest in `Dockerfile` are pinned and tracked by

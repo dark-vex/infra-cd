@@ -47,7 +47,7 @@ jobs:
       - name: Smoke test
         run: |
           docker run --rm \
-            -v "$PWD/docker/arc-runner/smoke-test.sh:/smoke/smoke-test.sh:ro" \
+            -v "$PWD/docker/arc-runner:/smoke:ro" \
             --entrypoint sh infra-cd-arc-runner:ci /smoke/smoke-test.sh
 
   # The only job with a token that can push, and it never runs for a pull request.
@@ -85,7 +85,7 @@ jobs:
       - name: Smoke test
         run: |
           docker run --rm \
-            -v "$PWD/docker/arc-runner/smoke-test.sh:/smoke/smoke-test.sh:ro" \
+            -v "$PWD/docker/arc-runner:/smoke:ro" \
             --entrypoint sh infra-cd-arc-runner:ci /smoke/smoke-test.sh
 
       - name: Log in to GHCR
