@@ -1,0 +1,14 @@
+---
+# Gives one instance a Teleport repo under the live box's file name, so converge must not add
+# teleport.repo next to it.
+- name: Prepare a host that already has a Teleport repo
+  hosts: existing_repo
+  become: true
+  gather_facts: true
+
+  tasks:
+    - name: Add the Teleport repository as teleport-yum.repo
+      ansible.builtin.get_url:
+        url: "https://yum.releases.teleport.dev/rhel/{{ ansible_facts['distribution_major_version'] }}/Teleport/{{ ansible_facts['architecture'] }}/stable/v19/teleport.repo" # noqa: yaml[line-length]
+        dest: /etc/yum.repos.d/teleport-yum.repo
+        mode: "0644"
