@@ -203,3 +203,13 @@ spec:
           secretKeyRef:
             name: sso-secrets
             key: PGPASSWORD
+      # First-instance web admin password for empty-DB bootstrap (CODE-186).
+      # Chart 10.5.0 passes .Values.env to zitadel-setup via zitadel.dbEnv.
+      # Fail-closed (optional: false) so a fresh setup can never silently
+      # fall back to the upstream default password; does not alter an
+      # already-initialized instance.
+      - name: ZITADEL_FIRSTINSTANCE_ORG_HUMAN_PASSWORD
+        valueFrom:
+          secretKeyRef:
+            name: zitadel-db-credentials
+            key: ZITADEL_FIRSTINSTANCE_ORG_HUMAN_PASSWORD
