@@ -53,6 +53,8 @@ services:
     container_name: infra-cd-ansible
     volumes:
       - ../../ansible:/workspace/ansible:ro
+      # ansible/github-runner installs job-guard.sh from here (CODE-187).
+      - ../../docker/arc-runner:/workspace/docker/arc-runner:ro
       - /var/run/docker.sock:/var/run/docker.sock
       - ${SSH_AUTH_SOCK:-/dev/null}:/ssh-agent
       - ~/.ssh:/root/.ssh:ro

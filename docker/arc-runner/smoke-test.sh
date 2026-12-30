@@ -30,4 +30,10 @@ git --version
 unzip -v >/dev/null
 python3 -c 'import json, hashlib'
 
+guard=/usr/local/lib/github-runner/job-guard.sh
+test "${ACTIONS_RUNNER_HOOK_JOB_STARTED:-}" = "$guard" || { echo "job-started hook not set to $guard" >&2; exit 1; }
+test -x "$guard" || { echo "$guard is not executable" >&2; exit 1; }
+test ! -w "$guard" || { echo "$guard must not be writable by the runner user" >&2; exit 1; }
+"$(dirname "$0")/job-guard-test.sh" "$guard"
+
 echo "smoke test OK"

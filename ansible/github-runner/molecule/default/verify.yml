@@ -18,6 +18,123 @@
           - "'GITHUB_RUNNER_TOKEN' in playbook_text"
           - "'lookup(' in playbook_text"
 
+# --- the fork guard (CODE-187), on both profiles ----------------------------------------
+- name: Verify that jobs from forks are refused
+  hosts: all
+  become: true
+  gather_facts: false
+  vars_files:
+    - ../../vars/main.yml
+  vars:
+    profile: "{{ hostvars[inventory_hostname]['github_runner_profile'] | default('terraform') }}"
+    started_hook: "/usr/local/lib/github-runner/{{ profile }}-job-started.sh"
+    guard: /usr/local/lib/github-runner/job-guard.sh
+  tasks:
+    - name: Look at the guard
+      ansible.builtin.stat:
+        path: "{{ guard }}"
+      register: guard_stat
+
+    - name: It is root-owned, so a job cannot edit it without root
+      ansible.builtin.assert:
+        that:
+          - guard_stat.stat.pw_name == 'root'
+          - guard_stat.stat.mode == '0755'
+
+    - name: Copy the behaviour test
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../../../docker/arc-runner/job-guard-test.sh"
+        dest: /var/tmp/job-guard-test.sh
+        mode: "0755"
+
+    - name: Make a stand-in for the runner's worker
+      ansible.builtin.copy:
+        src: /bin/bash
+        dest: /var/tmp/Runner.Worker
+        remote_src: true
+        mode: "0755"
+
+    - name: The guard passes its behaviour test as the runner user
+      ansible.builtin.command: "/var/tmp/job-guard-test.sh {{ guard }}"
+      become: true
+      become_user: "{{ github_runner_user }}"
+      changed_when: false
+
+    - name: Write a fork pull request payload
+      ansible.builtin.copy:
+        dest: /var/tmp/fork-event.json
+        content: '{"repository":{"id":1},"pull_request":{"head":{"repo":{"id":2,"full_name":"other/repo"}}}}'
+        mode: "0644"
+
+    # A plain non-zero exit would leave the "worker" alive to run `if: always()` steps.
+    - name: The start hook kills the worker for a fork pull request
+      ansible.builtin.command:
+        argv:
+          - /var/tmp/Runner.Worker
+          - -c
+          - 'bash --noprofile --norc -e -o pipefail "$0"; : >/var/tmp/steps-ran'
+          - "{{ started_hook }}"
+      become: true
+      become_user: "{{ github_runner_user }}"
+      environment:
+        GITHUB_EVENT_NAME: pull_request
+        GITHUB_EVENT_PATH: /var/tmp/fork-event.json
+        GITHUB_REPOSITORY: "{{ github_runner_repo }}"
+      register: fork_job
+      changed_when: false
+      failed_when: fork_job.rc not in [-9, 137]
+
+    - name: See whether a step would have run
+      ansible.builtin.stat:
+        path: /var/tmp/steps-ran
+      register: steps_ran
+
+    - name: No step would have run
+      ansible.builtin.assert:
+        that:
+          - not steps_ran.stat.exists
+          - "'Refused by the runner' in fork_job.stdout"
+
+    - name: Write the payload of one of the repository's own jobs
+      ansible.builtin.copy:
+        dest: /var/tmp/own-event.json
+        content: '{"repository":{"id":1}}'
+        mode: "0644"
+
+    - name: The start hook lets the repository's own job through
+      ansible.builtin.command:
+        argv:
+          - timeout
+          - "300"
+          - /var/tmp/Runner.Worker
+          - -c
+          - 'bash --noprofile --norc -e -o pipefail "$0"; s=$?; : >/var/tmp/steps-ran; exit $s'
+          - "{{ started_hook }}"
+      become: true
+      become_user: "{{ github_runner_user }}"
+      environment:
+        GITHUB_EVENT_NAME: push
+        GITHUB_EVENT_PATH: /var/tmp/own-event.json
+        GITHUB_REPOSITORY: "{{ github_runner_repo }}"
+      changed_when: false
+
+    - name: Its steps would have run
+      ansible.builtin.stat:
+        path: /var/tmp/steps-ran
+      register: own_steps
+      failed_when: not own_steps.stat.exists
+
+    - name: Remove the test files
+      ansible.builtin.file:
+        path: "/var/tmp/{{ item }}"
+        state: absent
+      loop:
+        - job-guard-test.sh
+        - Runner.Worker
+        - fork-event.json
+        - own-event.json
+        - steps-ran
+
 - name: Verify the runner host
   hosts: all
   become: true
@@ -30,7 +147,7 @@
     arch: "{{ github_runner_arch_map[ansible_facts['architecture']] }}"
     tarball: "/var/tmp/{{ github_runner_archive }}"
     unit_path: "/etc/systemd/system/{{ github_runner_unit }}"
-    started_hook: "{{ 'e2e-job-started.sh' if profile == 'e2e' else 'job-hook.sh' }}"
+    started_hook: "{{ 'e2e-job-started.sh' if profile == 'e2e' else 'terraform-job-started.sh' }}"
   tasks:
     - name: Read the account, its groups and the sudo rules
       ansible.builtin.command: "{{ item }}"
@@ -435,7 +552,24 @@
     - ../../vars/main.yml
   vars:
     github_runner_name: "{{ inventory_hostname }}"
+    own_job:
+      GITHUB_EVENT_NAME: workflow_dispatch
+      GITHUB_EVENT_PATH: /var/tmp/own-event.json
+      GITHUB_REPOSITORY: "{{ github_runner_repo }}"
   tasks:
+    - name: Write the payload of one of the repository's own jobs
+      ansible.builtin.copy:
+        dest: /var/tmp/own-event.json
+        content: '{"repository":{"id":1}}'
+        mode: "0644"
+
+    - name: Make a stand-in for the runner's worker
+      ansible.builtin.copy:
+        src: /bin/bash
+        dest: /var/tmp/Runner.Worker
+        remote_src: true
+        mode: "0755"
+
     - name: Look for docker and the prerequisite packages
       ansible.builtin.package_facts:
         manager: apt
@@ -503,6 +637,7 @@
       ansible.builtin.command: /usr/bin/bash --noprofile --norc -e -o pipefail /usr/local/lib/github-runner/e2e-job-started.sh
       become: true
       become_user: "{{ github_runner_user }}"
+      environment: "{{ own_job }}"
       changed_when: false
 
     - name: The hook (as the runner user, through sudo) also exits 0
@@ -552,13 +687,19 @@
             touch /var/lib/kubelet/keep/x
             chattr +i /var/lib/kubelet/keep/x
           changed_when: false
-        - name: The start hook exits non-zero and names the path
-          ansible.builtin.command: /usr/bin/bash --noprofile --norc -e -o pipefail /usr/local/lib/github-runner/e2e-job-started.sh
+        - name: The start hook kills the worker and names the path
+          ansible.builtin.command:
+            argv:
+              - /var/tmp/Runner.Worker
+              - -c
+              - 'bash --noprofile --norc -e -o pipefail "$0"; : >/var/tmp/steps-ran'
+              - /usr/local/lib/github-runner/e2e-job-started.sh
           become: true
           become_user: "{{ github_runner_user }}"
+          environment: "{{ own_job }}"
           register: closed
           changed_when: false
-          failed_when: closed.rc != 1 or '/var/lib/kubelet' not in closed.stderr
+          failed_when: closed.rc not in [-9, 137] or '/var/lib/kubelet' not in closed.stderr
       always:
         - name: Remove the immutable file
           ansible.builtin.shell: chattr -i /var/lib/kubelet/keep/x; rm -rf /var/lib/kubelet
@@ -578,13 +719,19 @@
           register: proc_reset
           changed_when: false
           failed_when: "proc_reset.rc != 1 or 'process still running' not in proc_reset.stderr"
-        - name: The start hook exits 1 as well
-          ansible.builtin.command: /usr/bin/bash --noprofile --norc -e -o pipefail /usr/local/lib/github-runner/e2e-job-started.sh
+        - name: The start hook kills the worker as well
+          ansible.builtin.command:
+            argv:
+              - /var/tmp/Runner.Worker
+              - -c
+              - 'bash --noprofile --norc -e -o pipefail "$0"; : >/var/tmp/steps-ran'
+              - /usr/local/lib/github-runner/e2e-job-started.sh
           become: true
           become_user: "{{ github_runner_user }}"
+          environment: "{{ own_job }}"
           register: proc_hook
           changed_when: false
-          failed_when: proc_hook.rc != 1
+          failed_when: proc_hook.rc not in [-9, 137]
       always:
         - name: Stop the fake process
           ansible.builtin.systemd:

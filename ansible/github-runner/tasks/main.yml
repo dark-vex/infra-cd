@@ -362,6 +362,15 @@
 
 # Owned by root so the account running jobs cannot edit the script. It is a cleanup for
 # accidents, not a boundary against a malicious job (see the playbook header).
+# The same file the ARC image bakes in (docker/arc-runner/): one guard for both runner kinds.
+- name: Install the guard that refuses jobs from forks
+  ansible.builtin.copy:
+    src: "{{ github_runner_templates_dir }}/../../../docker/arc-runner/job-guard.sh"
+    dest: /usr/local/lib/github-runner/job-guard.sh
+    owner: root
+    group: root
+    mode: "0755"
+
 - name: Install the job hook that deletes credentials and secret-bearing leftovers
   ansible.builtin.template:
     src: "{{ github_runner_templates_dir }}/job-hook.sh.j2"
@@ -390,6 +399,21 @@
     owner: root
     group: root
     mode: "0755"
+  when: github_runner_profile == 'e2e'
+
+- name: Install the start hook (terraform profile)
+  ansible.builtin.template:
+    src: "{{ github_runner_templates_dir }}/terraform-job-started.sh.j2"
+    dest: /usr/local/lib/github-runner/terraform-job-started.sh
+    owner: root
+    group: root
+    mode: "0755"
+  when: github_runner_profile == 'terraform'
+
+- name: Remove the terraform start hook (e2e profile)
+  ansible.builtin.file:
+    path: /usr/local/lib/github-runner/terraform-job-started.sh
+    state: absent
   when: github_runner_profile == 'e2e'
 
 - name: Remove the e2e host reset script and start hook (terraform profile)

@@ -1,0 +1,7 @@
+#!/bin/bash
+# {{ ansible_managed }}
+# terraform profile: ACTIONS_RUNNER_HOOK_JOB_STARTED. The guard runs first: it stops the runner's
+# worker for a job from a fork. Then the normal job hook (credential cleanup, best effort).
+/usr/local/lib/github-runner/job-guard.sh || exit 1
+/usr/local/lib/github-runner/job-hook.sh || true
+exit 0

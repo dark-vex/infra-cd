@@ -83,6 +83,26 @@ In GitHub (Settings, Actions, Runners) the runner is online with the labels `sel
 `Linux`, `X64`, `terraform` and your extra labels. The first job it runs should also be a
 no-op that proves `~/.terraformrc` is absent at its start.
 
+## Fork pull requests are refused (CODE-187)
+
+The job-started hook runs `job-guard.sh` (`docker/arc-runner/`, the same file the ARC image
+bakes in) before any step. It allows `push`, `schedule`, `workflow_dispatch` and pull requests
+whose head is this repository; anything else, or an unreadable payload, is refused by **killing
+`Runner.Worker`**. A non-zero exit would not do: steps marked `if: always()` still run after a
+failed hook. If the worker cannot be killed, the hook never returns. A refused job fails with a
+worker-crash error; the reason is in the VM's journal (`journalctl -t job-guard`) or the ARC
+pod log. A new event type on a self-hosted workflow has to be added to the guard first.
+
+A VM is unguarded until the role has been run on it again.
+
+Limits: the runner downloads the job's actions before any hook (nothing in them runs, and the
+next job deletes them), and a hook that cannot start at all (missing file, full disk) only
+fails its step, so `if: always()` steps still run.
+
+It reduces the risk, it is not a boundary: a job that already got through runs as the account
+that owns the runner (and has root on `e2e`). Keep the repository's fork approval set to all
+external contributors.
+
 ## Profiles
 
 | Profile | Use | Privileges |
@@ -145,7 +165,7 @@ For the dedicated e2e VMs (`terraform/proxmox/runners/`, "e2e runners"). Run
   (`ExecStartPre=-+`, 20 min timeout), so a reboot after a crash does not leave k3s up with the last job's
   secrets. The JOB_STARTED hook of this profile (`e2e-job-started.sh`) **fails closed**: if
   sudo is missing or any k3s/kubelet/CNI/OpenEBS path or `~/.kube` is still there after the
-  reset, it exits non-zero and the runner fails that job instead of running it next to the
+  reset, it kills the runner's worker and the job fails instead of running next to the
   leftovers (a stuck runner is the intended result; fix the host). The completion hook stays
   best effort. The files are root-owned, but an e2e job has root through sudo, so this is
   cleanup and a tripwire, not a boundary. It runs `k3s-killall.sh` /
