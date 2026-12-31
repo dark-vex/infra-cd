@@ -58,6 +58,8 @@ Replace `authentik Admins` on the Terraform service account with a dedicated rol
 
 > **Scope & secret-visibility note:** Global model permissions apply to **every existing and future object** of the granted model types — not only the 8 Terraform-managed objects above. In addition, `change_oauth2provider` permits reading OAuth2 `client_secret` values on confidential providers. Removing `authentik Admins` still meaningfully narrows access (no admin, RBAC, user/group, token, blueprint, stage, policy, or certificate private-key access), but it is **model-scoped**, not strictly limited to the 8 managed objects. If tighter isolation is needed later, consider object-level permissions for existing objects (keeping `add_*` model-level only where creation via Terraform is needed).
 
+**Proven by a live apply:** `change_oauth2provider` (2026-12-31). The other `change_*` and `add_*` pairs are still unproven.
+
 ### Optional `delete_*` Permissions (Omit at Initial Cutover)
 
 All 8 managed resources currently declare `lifecycle { prevent_destroy = true }`. Because Terraform's `prevent_destroy` does **not** prevent direct deletion through the Authentik API, omit these three codenames during initial cutover and grant them temporarily only during a planned resource removal:
