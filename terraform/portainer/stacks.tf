@@ -125,6 +125,16 @@ locals {
       env       = "env_6"
       source_id = tonumber(portainer_gitops_source.compose.id)
     }
+    "env-9/pangolin" = {
+      env       = "env_9"
+      source_id = tonumber(portainer_gitops_source.compose.id)
+      path      = "stacks/env-9/pangolin/compose.yaml"
+      env_item  = "Portainer-Stack-env9-pangolin"
+      env_vars = [
+        "GEOIPUPDATE_ACCOUNT_ID",
+        "GEOIPUPDATE_LICENSE_KEY",
+      ]
+    }
   }
 
   stacks_to_import = { for k, v in local.stacks : k => v if try(v.stack_id, null) != null }
