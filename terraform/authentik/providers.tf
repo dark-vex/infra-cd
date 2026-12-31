@@ -55,10 +55,11 @@ resource "authentik_provider_oauth2" "netbird" {
   include_claims_in_id_token = true
   issuer_mode                = "per_provider"
   logout_method              = "backchannel"
-  # Order matters: the last live entry is a regex match, the others strict.
+  # Exact matches only: a pattern without a host boundary also matches other
+  # hosts. List every callback in full in netbird_redirect_uris.
   allowed_redirect_uris = [
-    for i, u in local.authentik_urls.netbird_redirect_uris : {
-      matching_mode     = i == 2 ? "regex" : "strict"
+    for u in local.authentik_urls.netbird_redirect_uris : {
+      matching_mode     = "strict"
       redirect_uri_type = "authorization"
       url               = u
     }
