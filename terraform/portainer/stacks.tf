@@ -147,6 +147,30 @@ locals {
         "TRAEFIK_DASHBOARD_HOST",
       ]
     }
+    "env-9/zabbix" = {
+      env       = "env_9"
+      source_id = tonumber(portainer_gitops_source.compose.id)
+      path      = "stacks/env-9/zabbix/compose.yaml"
+      env_item  = "Portainer-Stack-env9-zabbix"
+      env_vars = [
+        "BACKUP_MYSQL_PASSWORD",
+        "BACKUP_MYSQL_USER",
+        "MYSQL_PASSWORD",
+        "MYSQL_ROOT_PASSWORD",
+        "MYSQL_USER",
+        "MYSQLDUMP_DATABASE",
+        "S3_ACCESS_KEY_ID",
+        "S3_BUCKET",
+        "S3_PREFIX",
+        "S3_REGION",
+        "S3_SECRET_ACCESS_KEY",
+        "SCHEDULE",
+        "ZABBIX_SERVER_ALLOW_LIST",
+        "ZABBIX_WEB_ALLOW_LIST",
+        "ZABBIX_WEB_HOST",
+        "ZABBIX_WEB_HOST_SECONDARY",
+      ]
+    }
   }
 
   stacks_to_import = { for k, v in local.stacks : k => v if try(v.stack_id, null) != null }
