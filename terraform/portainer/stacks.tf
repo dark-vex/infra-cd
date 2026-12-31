@@ -171,6 +171,58 @@ locals {
         "ZABBIX_WEB_HOST_SECONDARY",
       ]
     }
+    "env-9/netbird" = {
+      env       = "env_9"
+      source_id = tonumber(portainer_gitops_source.compose.id)
+      path      = "stacks/env-9/netbird/compose.yaml"
+      env_item  = "Portainer-Stack-env9-netbird"
+      env_vars = [
+        "AUTH_AUDIENCE",
+        "AUTH_AUTHORITY",
+        "AUTH_CLIENT_ID",
+        "AUTH_REDIRECT_URI",
+        "AUTH_SILENT_REDIRECT_URI",
+        "AUTH_SUPPORTED_SCOPES",
+        "LETSENCRYPT_DOMAIN",
+        "NB_AUTH_SECRET",
+        "NB_PROXY_ACME_CERTIFICATES",
+        "NB_PROXY_ACME_CHALLENGE_TYPE",
+        "NB_PROXY_ADDRESS",
+        "NB_PROXY_ALLOW_INSECURE",
+        "NB_PROXY_CERTIFICATE_DIRECTORY",
+        "NB_PROXY_DOMAIN",
+        "NB_PROXY_MANAGEMENT_ADDRESS",
+        "NB_PROXY_PROXY_PROTOCOL",
+        "NB_PROXY_TOKEN",
+        "NETBIRD_DOMAIN",
+        "NETBIRD_MGMT_API_ENDPOINT",
+        "NETBIRD_MGMT_GRPC_API_ENDPOINT",
+        "NGINX_SSL_PORT",
+        "POSTGRES_PASSWORD",
+        "POSTGRES_USER",
+        "USE_AUTH0",
+        "ZITADEL_DATABASE_POSTGRES_ADMIN_PASSWORD",
+        "ZITADEL_DATABASE_POSTGRES_ADMIN_SSL_MODE",
+        "ZITADEL_DATABASE_POSTGRES_ADMIN_USERNAME",
+        "ZITADEL_DATABASE_POSTGRES_DATABASE",
+        "ZITADEL_DATABASE_POSTGRES_HOST",
+        "ZITADEL_DATABASE_POSTGRES_PORT",
+        "ZITADEL_DATABASE_POSTGRES_USER_PASSWORD",
+        "ZITADEL_DATABASE_POSTGRES_USER_SSL_MODE",
+        "ZITADEL_DATABASE_POSTGRES_USER_USERNAME",
+        "ZITADEL_EXTERNALDOMAIN",
+        "ZITADEL_EXTERNALPORT",
+        "ZITADEL_EXTERNALSECURE",
+        "ZITADEL_FIRSTINSTANCE_ORG_MACHINE_MACHINE_NAME",
+        "ZITADEL_FIRSTINSTANCE_ORG_MACHINE_MACHINE_USERNAME",
+        "ZITADEL_FIRSTINSTANCE_ORG_MACHINE_PAT_EXPIRATIONDATE",
+        "ZITADEL_FIRSTINSTANCE_ORG_MACHINE_PAT_SCOPES",
+        "ZITADEL_FIRSTINSTANCE_PATPATH",
+        "ZITADEL_LOG_LEVEL",
+        "ZITADEL_MASTERKEY",
+        "ZITADEL_TLS_ENABLED",
+      ]
+    }
   }
 
   stacks_to_import = { for k, v in local.stacks : k => v if try(v.stack_id, null) != null }
