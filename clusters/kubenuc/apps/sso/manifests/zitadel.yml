@@ -156,6 +156,11 @@ spec:
             MaxIdleConns: 10
             MaxConnLifetime: 30m
             MaxConnIdleTime: 5m
+        # Nothing scrapes /debug/metrics, so keep the exporter off (any value
+        # but "otel" does). The key is deprecated and goes away in Zitadel v5,
+        # where "none" is the default.
+        Metrics:
+          Type: none
     # env below (zitadel-db-credentials, sso-secrets) and masterkeySecretName
     # above (zitadel-master-secrets) are only read at container startup -
     # without this, rotating any of these 1Password-synced secrets never
