@@ -135,6 +135,18 @@ locals {
         "GEOIPUPDATE_LICENSE_KEY",
       ]
     }
+    "env-9/reverseproxy" = {
+      env       = "env_9"
+      source_id = tonumber(portainer_gitops_source.compose.id)
+      path      = "stacks/env-9/reverseproxy/compose.yaml"
+      env_item  = "Portainer-Stack-env9-reverseproxy"
+      env_vars = [
+        "PANGOLIN_WILDCARD_DOMAIN_REGEX",
+        "TRAEFIK_ACME_EMAIL",
+        "TRAEFIK_BASIC_AUTH_USERS",
+        "TRAEFIK_DASHBOARD_HOST",
+      ]
+    }
   }
 
   stacks_to_import = { for k, v in local.stacks : k => v if try(v.stack_id, null) != null }
