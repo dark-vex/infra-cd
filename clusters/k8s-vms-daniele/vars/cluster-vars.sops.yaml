@@ -19,7 +19,6 @@ stringData:
     GRAFANA_LOKI_URL: ENC[AES256_GCM,data:m4b44pZGzd/icpPxkeOsGCb+u3N5kiuoBvAvSlxSidT754zY8EQuljAB08ZBioX1o0Q=,iv:f+7Dy5qL5qPPjygP228XLKLDvvxrQmDIV5xyFln6X1g=,tag:kbtuR84ID8PR2GWj2J4FRw==,type:str]
     GRAFANA_LOKI_HOST: ENC[AES256_GCM,data:Eg/VJrN1m5NtEx9OR2bKl+PC4KsiZ4NetfNFrnmCKe9I,iv:QjiBzfwTEADboo/o4PzkV4FjnBORcRnj5Xmiod1yBzs=,tag:cfgaLZuxiE458cZdTNIHhg==,type:str]
     AWX_HOST: ENC[AES256_GCM,data:5EyBiNFGiQhCp4xz7HngKa6wNAE2qAM=,iv:Wzi5QuNgmGoHEi8qibwSRhOg7/vldFZazl7EHMI8yrg=,tag:y0o+m2U3a4DJT6D1fosEmA==,type:str]
-    AWX_TEST_HOST: ENC[AES256_GCM,data:IHXrTYU2bullKDNKXD/pd0WjUxNaVjDp,iv:Q3//fOkePxSpngcxC+CUcs6nyRLd6+8/HKKUIlAsVfE=,tag:RID6FvUSxYnAVZQ/a0bdJg==,type:str]
     TELEPORT_HOST: ENC[AES256_GCM,data:TM+L2mBYse/avpM3E9J4tGNO,iv:GZ4B2CJJEgUlm0Ml5fB+XBAVeFAZiPDXsQBuaQdY5n0=,tag:FBQeWfv/zaGwZ4TuM5YdwA==,type:str]
     CLOUDFLARE_DOMAIN: ENC[AES256_GCM,data:439mXHzI97HV,iv:5ARkY8V3m1kfb+NSMy3zvp7+OAuz8GaX6bdToeDQY7c=,tag:NnRmcSec8urgWAzZo43E3Q==,type:str]
     FASTNETSERV_DOMAIN: ENC[AES256_GCM,data:4KzYGjWWphhcFHX0YDY+,iv:CgjxPbk/ai2pPZSr3xWdwNlDU/1itW+PK4WIxELTkKA=,tag:1U0xklIPLq/h0tU/EdCrKw==,type:str]
@@ -43,6 +42,6 @@ sops:
             -----END AGE ENCRYPTED FILE-----
           recipient: age1tr9d2uad8s3dfk06mvjjk7k8ed5er7mf6xg6w2mc8344y7nyld5s8tary2
     encrypted_regex: ^(data|stringData)$
-    lastmodified: "2026-12-20T18:20:45Z"
-    mac: ENC[AES256_GCM,data:gpmLgWIi9hpybokbkj0hIYE4GU8YKh+XhLS0m4PbDpWQqklUW2NEap5LlDWu3muLZvQt4z80xdm4CEKXG4EfQH+oT4F3Vk6zpO7ddeBZrOMnH1J8vQRPtT5ezwgNxX7RKWPIs9nBZlc3Ps5KH+619qcjMhIzAHlX41LJ8e/sdqY=,iv:TyyaWaC9hpK2gLLmv2YXTdGW6VN1+vzll805vs410KA=,tag:7dSW14goquPM8l7Lq1fZyg==,type:str]
+    lastmodified: "2026-12-31T11:30:56Z"
+    mac: ENC[AES256_GCM,data:1jfklEaIMCVtiM2/NQkwQZyk/YGBkdeI+thOmuPLbtYZByThrqVP3yGCSvqPagCL6Ccm3LLrMBKvfbZiudZNY+E8dqgvI1U7cmRkFMBgNlSvGF59oshmAJGxnsqn+ZCjZ0r0wx6vHJlWrDzd0Wvq1yGDe+lELkU9DSVHXx0spdg=,iv:lMQ6wXqkPowgFxv7HeZYU01GGn+pGTpQjuWyCrJtmoE=,tag:fRAwImETVH6iD3pZqtkpmg==,type:str]
     version: 3.13.3
