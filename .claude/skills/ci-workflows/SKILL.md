@@ -6,7 +6,7 @@ paths: .github/workflows/**, terraform/**
 
 # CI Workflows Skill
 
-Use this skill when creating or modifying GitHub Actions workflows. Complex CI decisions (e.g. matrix strategy, environment promotion gates) use Claude Code directly; boilerplate uses the Terraform/Kubernetes agents.
+Use this skill when creating or modifying GitHub Actions workflows.
 
 ## Terraform CI workflow pattern
 

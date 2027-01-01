@@ -1,6 +1,6 @@
 ---
 name: terraform-operations
-description: Terraform operations for infra-cd — create new stacks, reference modules, set up CI workflows, update Renovate config. Hands long plan/validate/checkov runs to terraform-agent.
+description: Terraform operations for infra-cd — create new stacks, reference modules, set up CI workflows, update Renovate config. Local checks run on the host; plans and applies run in CI.
 paths: terraform/**
 ---
 
@@ -15,7 +15,7 @@ Use this skill when creating new Terraform environments, writing modules, or set
 - Setting up a GitHub Actions CI workflow for a new environment
 - Importing existing infrastructure into Terraform state
 - Updating `.renovate/terraform.json5` for new provider/environment coverage
-- Running `terraform fmt`, `validate`, `plan` via the agent
+- Running `terraform fmt -check`, `validate`, `tflint` and `checkov` locally before a PR
 
 ## Directory convention
 
@@ -137,26 +137,26 @@ Terraform rules live in `.renovate/terraform.json5` (extended from `renovate.jso
 CI enforces `terraform fmt -check`. Always format before committing:
 
 ```bash
-terraform fmt "terraform/{env}"   # on the host: the agent container mounts terraform/ read-only
+terraform fmt "terraform/{env}"
 ```
 
-## Agent delegation
+## Local checks
 
-`terraform-agent` (Agent tool, `subagent_type: terraform-agent`) runs these commands in its container. Hand it a run when the output is long and you only need the result (a full `plan`, a `checkov` scan); run a single `fmt` or `validate` yourself. Brief it once, tell it to report and stop if credentials are missing rather than look for others, and don't redo its work.
+Run these on the host from the repo root; real plans and applies run in CI (they need the S3 backend role and 1Password Connect):
 
 ```bash
-cd docker/agents && docker compose up -d terraform-agent
+terraform fmt -check -recursive "terraform/{env}"
 
-# Validate a new environment
-docker compose exec terraform-agent sh -c \
-  "cd /workspace/terraform/{env} && terraform init && terraform validate"
+# Validate without touching the backend or rewriting the committed lock file
+terraform -chdir="terraform/{env}" init -backend=false -lockfile=readonly
+terraform -chdir="terraform/{env}" validate
 
-# Security scan
-docker compose exec terraform-agent checkov -d /workspace/terraform/{env} --quiet
-
-# Generate HCL via Ollama (for boilerplate)
-# Provide environment variables: AWS credentials (for S3 backend), TF_VAR_onepassword_token, TF_VAR_onepassword_endpoint
+# Lint and security scan, if installed
+tflint --chdir="terraform/{env}"
+checkov -d "terraform/{env}" --quiet
 ```
+
+If a check needs credentials you don't have, report that and stop; don't look for substitute credentials.
 
 ## Verification checklist
 
