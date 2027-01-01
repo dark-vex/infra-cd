@@ -42,13 +42,12 @@ Credentials:
 
     1Password Connect (--from-1password, for scheduled CI or local runs):
         OP_ENDPOINT, OP_TOKEN
-        Reads each node's `hostname` and `Terraform` section `api_token` from
+        Reads each node's `hostname` and `Drift` section `api_token` from
         the existing 1Password items referenced by terraform/proxmox/*/data.tf
-        (fail-closed on missing, blank, or duplicate Terraform/api_token).
-        Note: this currently reuses the same Proxmox item/token used by
-        Terraform workflows (no new GitHub secrets); moving drift checks to a
-        dedicated read-only (PVEAuditor) Proxmox token is tracked as a
-        recommended owner follow-up.
+        (fail-closed on missing, blank, or duplicate Drift/api_token — never
+        falls back to Terraform/api_token). Uses dedicated read-only
+        `netbox-drift@pve!drift` tokens (`NetBoxIPDrift` role: VM.Audit +
+        VM.GuestAgent.Audit on /vms, CODE-165).
 
     SOPS decryption:
         SOPS_AGE_KEY is required for manual writes (non---dry-run, non---check).
@@ -203,8 +202,8 @@ def parse_1password_proxmox_item(item: dict) -> Tuple[str, str, str]:
     """Extract (host, token_id, token_secret) from a 1Password Connect item payload.
 
     Fails closed on missing, blank, duplicate, or ambiguous hostname, sections,
-    or Terraform/api_token entries. Error messages never include secret values,
-    tokens, or hostnames.
+    or Drift/api_token entries (never falls back to Terraform/api_token). Error
+    messages never include secret values, tokens, or hostnames.
     """
     if not isinstance(item, dict):
         raise ValueError("1Password item payload is not a JSON object")
@@ -258,11 +257,11 @@ def parse_1password_proxmox_item(item: dict) -> Tuple[str, str, str]:
             raise ValueError("1Password item has duplicate section ids")
         section_labels_by_id[sid] = s.get("label")
 
-    tf_section_ids = {
-        sid for sid, label in section_labels_by_id.items() if label == "Terraform"
+    drift_section_ids = {
+        sid for sid, label in section_labels_by_id.items() if label == "Drift"
     }
-    if len(tf_section_ids) > 1:
-        raise ValueError("1Password item has multiple Terraform sections")
+    if len(drift_section_ids) > 1:
+        raise ValueError("1Password item has multiple Drift sections")
 
     token_fields = []
     for f in field_list:
@@ -275,31 +274,31 @@ def parse_1password_proxmox_item(item: dict) -> Tuple[str, str, str]:
         sec_label = sec.get("label")
         if sec_id in section_labels_by_id and sec_label is not None and sec_label != section_labels_by_id[sec_id]:
             raise ValueError("1Password item has conflicting section label reference")
-        if tf_section_ids:
-            if sec_id in tf_section_ids:
+        if drift_section_ids:
+            if sec_id in drift_section_ids:
                 token_fields.append(f)
-            elif sec_label == "Terraform" and sec_id not in section_labels_by_id:
-                raise ValueError("1Password item has conflicting Terraform section reference")
+            elif sec_label == "Drift" and sec_id not in section_labels_by_id:
+                raise ValueError("1Password item has conflicting Drift section reference")
         else:
             # Support minimal Connect payloads that carry section.label without top-level sections.
-            if sec_label == "Terraform" and sec_id not in section_labels_by_id:
+            if sec_label == "Drift" and sec_id not in section_labels_by_id:
                 token_fields.append(f)
 
     if len(token_fields) == 0:
-        raise ValueError("1Password item is missing Terraform/api_token field")
+        raise ValueError("1Password item is missing Drift/api_token field")
     if len(token_fields) > 1:
-        raise ValueError("1Password item has duplicate Terraform/api_token fields")
+        raise ValueError("1Password item has duplicate Drift/api_token fields")
 
     raw_token = token_fields[0].get("value")
     if not isinstance(raw_token, str) or not raw_token.strip():
-        raise ValueError("1Password item has blank Terraform/api_token field")
+        raise ValueError("1Password item has blank Drift/api_token field")
 
     token_value = raw_token.strip()
     token_id, sep, token_secret = token_value.partition("=")
     token_id = token_id.strip()
     token_secret = token_secret.strip()
     if not sep or not token_id or not token_secret:
-        raise ValueError("1Password item Terraform/api_token must be in id=secret format")
+        raise ValueError("1Password item Drift/api_token must be in id=secret format")
 
     return host, token_id, token_secret
 
@@ -731,7 +730,7 @@ def main() -> int:
     parser.add_argument(
         "--from-1password",
         action="store_true",
-        help="Fetch Proxmox hostname and Terraform/api_token from 1Password Connect (OP_ENDPOINT, OP_TOKEN)",
+        help="Fetch Proxmox hostname and Drift/api_token from 1Password Connect (OP_ENDPOINT, OP_TOKEN)",
     )
     parser.add_argument(
         "--summary-file",
