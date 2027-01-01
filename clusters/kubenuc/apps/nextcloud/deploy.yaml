@@ -24,7 +24,6 @@ spec:
     - name: openebs
     - name: nextcloud-secrets
     - name: postgresql-db
-    - name: s3
   interval: 15m
   sourceRef:
     kind: GitRepository
