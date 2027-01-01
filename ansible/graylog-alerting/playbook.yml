@@ -13,9 +13,10 @@
 #     (field `password`, vault `k8s_secrets`), belonging to the
 #     `graylog-alerting` service account with the least-privilege
 #     `graylog-alerting-automation` custom role (CODE-165).
-#   - Slack webhook: the `infra-slack` webhook item of terraform/grafana/alerting.tf
-#     (field `address`). It is only (re)written when the notification is created
-#     or `graylog_alerting_update_webhook=true`.
+#   - Slack webhook: dedicated 1Password item `slack-url-graylog` (field
+#     `address`, vault `k8s_secrets`, split from `slack-url` in CODE-165). It is
+#     only (re)written when the notification is created or
+#     `graylog_alerting_update_webhook=true`.
 #
 # FIRST real run: `--check --diff`, review, then ask before dropping --check.
 # Before the first live run, create ONE disabled event definition and ONE Slack
