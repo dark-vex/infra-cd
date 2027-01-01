@@ -98,7 +98,7 @@ resource "netbox_virtual_machine" "rabbit_squid_vm" {
   vcpus        = 2
   memory_mb    = 2048
   disk_size_mb = 32768
-  tags         = [netbox_tag.tf_managed.slug, netbox_tag.dhcp.slug]
+  tags         = [netbox_tag.tf_managed.slug, netbox_tag.dhcp.slug, netbox_tag.dhcp_reserved.slug]
   site_id      = netbox_site.bgy.id
 }
 
@@ -229,7 +229,7 @@ resource "netbox_virtual_machine" "rabbit_psp_e2e_runner_vm" {
   vcpus        = 12
   memory_mb    = 12288
   disk_size_mb = 256000
-  tags         = [netbox_tag.tf_managed.slug, netbox_tag.dhcp.slug, netbox_tag.ip_discovery_pending.slug]
+  tags         = [netbox_tag.tf_managed.slug, netbox_tag.dhcp.slug, netbox_tag.dhcp_reserved.slug]
   site_id      = netbox_site.bgy.id
 }
 
@@ -481,6 +481,30 @@ resource "netbox_virtual_machine_interface" "rabbit_netbird_bgy_lxc_eth1" {
   name               = "eth1"
 }
 
+# Proxmox monitoring LXC for BGY (CODE-174, terraform/proxmox/rabbit/pve-monitoring-lxc.tf, VMID 810)
+resource "netbox_virtual_machine" "rabbit_pve_monitoring_lxc" {
+  name         = local.ips.vm_names.pve_monitoring
+  cluster_id   = netbox_cluster.rabbit_01_psp.id
+  role_id      = netbox_device_role.container.id
+  platform_id  = netbox_platform.ubuntu.id
+  status       = "active"
+  vcpus        = 1
+  memory_mb    = 512
+  disk_size_mb = 4096
+  tags         = [netbox_tag.tf_managed.slug]
+  site_id      = netbox_site.bgy.id
+}
+
+resource "netbox_virtual_machine_interface" "rabbit_pve_monitoring_lxc_eth0" {
+  virtual_machine_id = netbox_virtual_machine.rabbit_pve_monitoring_lxc.id
+  name               = "eth0"
+}
+
+resource "netbox_virtual_machine_interface" "rabbit_pve_monitoring_lxc_eth1" {
+  virtual_machine_id = netbox_virtual_machine.rabbit_pve_monitoring_lxc.id
+  name               = "eth1"
+}
+
 # ── Bio Rack VMs — gozzi-pve cluster ─────────────────────────────────────────
 # 8 VMs managed in terraform/proxmox/gozzi-hpelvisor/gozzi_pve-generated.tf
 
@@ -598,7 +622,7 @@ resource "netbox_virtual_machine" "gozzi_dolibarr" {
   vcpus        = 2
   memory_mb    = 2048
   disk_size_mb = 32768
-  tags         = [netbox_tag.tf_managed.slug]
+  tags         = [netbox_tag.tf_managed.slug, netbox_tag.dhcp_reserved.slug]
   site_id      = netbox_site.lgu.id
 }
 
@@ -616,7 +640,7 @@ resource "netbox_virtual_machine" "gozzi_mail1" {
   vcpus        = 2
   memory_mb    = 8192
   disk_size_mb = 92160 # 20+70 GB
-  tags         = [netbox_tag.tf_managed.slug, netbox_tag.zabbix_active_checks.slug]
+  tags         = [netbox_tag.tf_managed.slug, netbox_tag.zabbix_active_checks.slug, netbox_tag.dhcp_reserved.slug]
   site_id      = netbox_site.lgu.id
 }
 
@@ -639,7 +663,7 @@ resource "netbox_virtual_machine" "gozzi_web1" {
   vcpus        = 4
   memory_mb    = 8192
   disk_size_mb = 348160 # 40+300 GB
-  tags         = [netbox_tag.tf_managed.slug]
+  tags         = [netbox_tag.tf_managed.slug, netbox_tag.dhcp_reserved.slug]
   site_id      = netbox_site.lgu.id
 }
 
@@ -775,7 +799,7 @@ resource "netbox_virtual_machine" "hpelvisor_gen8_e2e_runner" {
   vcpus        = 16
   memory_mb    = 16400
   disk_size_mb = 256000
-  tags         = [netbox_tag.tf_managed.slug, netbox_tag.dhcp.slug, netbox_tag.ip_discovery_pending.slug]
+  tags         = [netbox_tag.tf_managed.slug, netbox_tag.dhcp.slug, netbox_tag.dhcp_reserved.slug]
   site_id      = netbox_site.lgu.id
 }
 
@@ -789,7 +813,7 @@ resource "netbox_virtual_machine" "hpelvisor_sensor_debian12" {
   cluster_id   = netbox_cluster.hpelvisor.id
   role_id      = netbox_device_role.vps.id
   platform_id  = netbox_platform.debian.id
-  status       = "active"
+  status       = "offline"
   vcpus        = 4
   memory_mb    = 4096
   disk_size_mb = 51200
@@ -829,7 +853,7 @@ resource "netbox_virtual_machine" "hpelvisor_openstack" {
   vcpus        = 4
   memory_mb    = 16454
   disk_size_mb = 318464
-  tags         = [netbox_tag.tf_managed.slug, netbox_tag.ip_discovery_pending.slug]
+  tags         = [netbox_tag.tf_managed.slug, netbox_tag.dhcp.slug, netbox_tag.dhcp_reserved.slug]
   site_id      = netbox_site.lgu.id
 }
 
@@ -861,11 +885,11 @@ resource "netbox_virtual_machine" "hpelvisor_sensor_ubuntu24" {
   cluster_id   = netbox_cluster.hpelvisor.id
   role_id      = netbox_device_role.vps.id
   platform_id  = netbox_platform.ubuntu.id
-  status       = "active"
+  status       = "offline"
   vcpus        = 4
   memory_mb    = 8192
   disk_size_mb = 44032
-  tags         = [netbox_tag.tf_managed.slug, netbox_tag.dhcp.slug]
+  tags         = [netbox_tag.tf_managed.slug, netbox_tag.dhcp.slug, netbox_tag.dhcp_reserved.slug]
   site_id      = netbox_site.lgu.id
 }
 
@@ -1326,6 +1350,36 @@ resource "netbox_mac_address" "hpelvisor_pbs_gen8_lxc_eth1" {
 resource "netbox_mac_address" "hpelvisor_pbs_gen8_vm_net0" {
   mac_address                  = "BC:24:11:AC:7B:CC"
   virtual_machine_interface_id = netbox_virtual_machine_interface.hpelvisor_pbs_gen8_vm_net0.id
+}
+
+resource "netbox_mac_address" "gozzi_mon_lug_lxc_eth0" {
+  mac_address                  = "BC:24:11:93:E9:D2"
+  virtual_machine_interface_id = netbox_virtual_machine_interface.gozzi_mon_lug_lxc_eth0.id
+}
+
+resource "netbox_mac_address" "hpelvisor_netbird_lgu_2_lxc_eth0" {
+  mac_address                  = "BC:24:11:50:2F:36"
+  virtual_machine_interface_id = netbox_virtual_machine_interface.hpelvisor_netbird_lgu_2_lxc_eth0.id
+}
+
+resource "netbox_mac_address" "rabbit_netbird_bgy_lxc_eth0" {
+  mac_address                  = "BC:24:11:F5:D5:BC"
+  virtual_machine_interface_id = netbox_virtual_machine_interface.rabbit_netbird_bgy_lxc_eth0.id
+}
+
+resource "netbox_mac_address" "rabbit_netbird_bgy_lxc_eth1" {
+  mac_address                  = "BC:24:11:8C:32:57"
+  virtual_machine_interface_id = netbox_virtual_machine_interface.rabbit_netbird_bgy_lxc_eth1.id
+}
+
+resource "netbox_mac_address" "rabbit_pve_monitoring_lxc_eth0" {
+  mac_address                  = "BC:24:11:70:64:12"
+  virtual_machine_interface_id = netbox_virtual_machine_interface.rabbit_pve_monitoring_lxc_eth0.id
+}
+
+resource "netbox_mac_address" "rabbit_pve_monitoring_lxc_eth1" {
+  mac_address                  = "BC:24:11:EE:26:D5"
+  virtual_machine_interface_id = netbox_virtual_machine_interface.rabbit_pve_monitoring_lxc_eth1.id
 }
 
 resource "netbox_mac_address" "hpelvisor_pbs_gen8_vm_net1" {

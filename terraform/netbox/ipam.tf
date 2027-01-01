@@ -562,6 +562,38 @@ resource "netbox_ip_address" "rabbit_netbird_bgy_lxc_eth1" {
   virtual_machine_interface_id = netbox_virtual_machine_interface.rabbit_netbird_bgy_lxc_eth1.id
 }
 
+# ── Fixed DHCP reservations & monitoring LXC reconciled (CODE-177) ──────────
+
+resource "netbox_ip_address" "rabbit_psp_e2e_runner_vm" {
+  ip_address                   = local.ips.vms.psp_e2e_runner
+  status                       = "active"
+  virtual_machine_interface_id = netbox_virtual_machine_interface.rabbit_psp_e2e_runner_vm_eth0.id
+}
+
+resource "netbox_ip_address" "hpelvisor_gen8_e2e_runner" {
+  ip_address                   = local.ips.vms.gen8_e2e_runner
+  status                       = "active"
+  virtual_machine_interface_id = netbox_virtual_machine_interface.hpelvisor_gen8_e2e_runner_eth0.id
+}
+
+resource "netbox_ip_address" "hpelvisor_sensor_ubuntu24" {
+  ip_address                   = local.ips.vms.sensor_ubuntu24
+  status                       = "active"
+  virtual_machine_interface_id = netbox_virtual_machine_interface.hpelvisor_sensor_ubuntu24_eth0.id
+}
+
+resource "netbox_ip_address" "hpelvisor_openstack" {
+  ip_address                   = local.ips.vms.openstack
+  status                       = "active"
+  virtual_machine_interface_id = netbox_virtual_machine_interface.hpelvisor_openstack_eth0.id
+}
+
+resource "netbox_ip_address" "rabbit_pve_monitoring_lxc" {
+  ip_address                   = local.ips.vms.pve_monitoring_lan
+  status                       = "active"
+  virtual_machine_interface_id = netbox_virtual_machine_interface.rabbit_pve_monitoring_lxc_eth0.id
+}
+
 # ── CN15KPF2KW (Aruba 1930 switch, Balerna) ──────────────────────────────────
 
 resource "netbox_ip_address" "cn15kpf2kw_mgmt" {
