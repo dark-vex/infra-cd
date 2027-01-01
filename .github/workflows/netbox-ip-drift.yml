@@ -18,7 +18,7 @@ name: "NetBox DHCP IP Drift Detection"
 #   — never IPs, CIDRs, hostnames, node names, URLs, or tokens.
 #
 # Required secrets in environment `terraform-prod` (all pre-existing; zero new):
-# - OP_TOKEN: 1Password Connect bearer token
+# - OP_TOKEN_DRIFT: dedicated 1Password Connect bearer token for unattended cron drift checks
 # - OP_ENDPOINT: 1Password Connect server URL
 # - SOPS_AGE_KEY_NETBOX: age private key for terraform/netbox/secrets.sops.yaml
 
@@ -78,7 +78,7 @@ jobs:
         id: check
         shell: bash
         env:
-          OP_TOKEN: ${{ secrets.OP_TOKEN }}
+          OP_TOKEN: ${{ secrets.OP_TOKEN_DRIFT }}
           OP_ENDPOINT: ${{ secrets.OP_ENDPOINT }}
           SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY_NETBOX }}
         run: |
@@ -148,7 +148,7 @@ jobs:
         id: check
         shell: bash
         env:
-          OP_TOKEN: ${{ secrets.OP_TOKEN }}
+          OP_TOKEN: ${{ secrets.OP_TOKEN_DRIFT }}
           OP_ENDPOINT: ${{ secrets.OP_ENDPOINT }}
           SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY_NETBOX }}
         run: |
