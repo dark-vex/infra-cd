@@ -59,7 +59,7 @@ jobs:
         id: drift
         shell: bash
         env:
-          TF_VAR_onepassword_token: '${{ secrets.OP_TOKEN }}'
+          TF_VAR_onepassword_token: '${{ secrets.OP_TOKEN_DRIFT }}'
           TF_VAR_onepassword_endpoint: '${{ secrets.OP_ENDPOINT }}'
         # Always exits 0 so the issue step runs; the last step fails the job.
         # Only resource addresses, actions and changed attribute NAMES are
