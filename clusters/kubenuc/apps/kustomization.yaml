@@ -49,7 +49,6 @@ resources:
   - postgresql/deploy.yaml
   - postgresql/namespace.yml
   - reloader/deploy.yaml
-  - s3/deploy.yaml
   - sso/deploy.yaml
   - sso/namespace.yml
   - system-upgrade-controller/deploy.yaml

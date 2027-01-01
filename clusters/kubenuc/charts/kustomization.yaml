@@ -24,7 +24,6 @@ resources:
   - openebs.yml
   - portainer.yml
   - reloader.yml
-  - seaweedfs.yml
   - velero.yml
   - wiz.yml
   - zalando.yml
