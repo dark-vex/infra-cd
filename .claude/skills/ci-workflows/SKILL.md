@@ -16,11 +16,11 @@ All Terraform workflows follow the same pattern. Copy from `.github/workflows/te
 
 | Parameter | Location | Example |
 |---|---|---|
-| `on.push.paths` | trigger | `terraform/netbird/**` |
-| `on.pull_request.paths` | trigger | `terraform/netbird/**` |
-| `env.TF_WORKING_DIR` | env | `terraform/netbird` |
+| `on.push.paths` | trigger | `terraform/<stack>/**` |
+| `on.pull_request.paths` | trigger | `terraform/<stack>/**` |
+| `env.TF_WORKING_DIR` | env | `terraform/<stack>` |
 | `runs-on` | jobs | see runner table below |
-| Workflow filename | file name | `terraform-netbird.yml` |
+| Workflow filename | file name | `terraform-<stack>.yml` |
 
 ### Runner selection
 
