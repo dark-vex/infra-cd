@@ -26,8 +26,9 @@
 #     SOPS files in .sops.yaml) lives in the owner's Private 1Password vault, which
 #     Connect cannot read, so the playbook has no default `op read` lookup;
 #   - the AWX admin password (item awx_admin, used only by
-#     the AWX bootstrap playbooks) and the 1Password item "NetBox API token" (a
-#     Login): the token is its password, and the FULL URL (with https://) must be in
+#     the AWX bootstrap playbooks) and the 1Password item "NetBox API token - AWX" (a
+#     dedicated read-only Login split from Terraform's "NetBox API token" in CODE-165):
+#     the token is its password, and the FULL URL (with https://) must be in
 #     a custom TEXT field named url_ansible (Add more, Text). A "website" entry is not
 #     a field and the lookup cannot read it; leave the existing "url" entry alone,
 #     Terraform reads it;
@@ -120,7 +121,7 @@
     # AWX credential lives in a custom TEXT field named url_ansible (Add more, Text),
     # not in a website entry. Do not touch the existing "url" website entry: Terraform
     # reads it. The token is the item's password.
-    zabbix_awx_op_netbox_item: NetBox API token
+    zabbix_awx_op_netbox_item: NetBox API token - AWX
     zabbix_awx_op_netbox_url_field: url_ansible
     zabbix_awx_op_netbox_token_field: password
     zabbix_awx_netbox_url: >-

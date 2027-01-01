@@ -61,7 +61,7 @@ Apply these rules for every command or interactive session referenced below:
 | 13 | Portainer Harbor Robot (`"Portainer-Registry-Harbor"`) | CODE-138 | `terraform/portainer` | None in repo | Medium (needs `apply`; image pulls until apply) | Todo |
 | 14 | Portainer DockerHub Cred (`"Portainer-Registry-DockerHub"`) | CODE-138 | `terraform/portainer` | None in repo | Low (needs `apply`; anonymous rate limit fallback) | Todo |
 | 15 | Portainer GitOps PAT (`"Portainer-GitOps-Source"`) | CODE-138 | `terraform/portainer` | None in repo (separate from Forgejo mirror PAT) | Medium (needs `apply`; 16 stacks stop polling if revoked early) | Todo |
-| 16 | NetBox API Token (`"NetBox API token"`) | CODE-138 | `terraform/netbox` (HCP May 2026 only; now R2) | AWX `infra-cd-netbox`, `.mcp.json`, Ansible inventories, `docker/agents` | High (multi-consumer; AWX needs explicit flag) | Todo |
+| 16 | NetBox API Tokens (`"NetBox API token"` for TF; `"NetBox API token - AWX"` for AWX) | CODE-138 / 165 | `terraform/netbox` (HCP May 2026 only; now R2) | AWX `infra-cd-netbox` (dedicated RO item), `.mcp.json`, Ansible inventories, `docker/agents` | Medium–High (split TF/AWX; AWX needs explicit flag) | Split (AWX) |
 | 17 | Grafana Cloud SA Token | CODE-138 | `terraform/grafana` | None (MCP, Alloy, Ansible use separate tokens) | Low (overlap + `workflow_dispatch` proof) | Todo |
 | 18 | Proxmox API Tokens (`rabbit`, `gozzi`, `hpelvisor`) | CODE-138 | `terraform/proxmox/{rabbit,gozzi-hpelvisor,runners}` | None in repo (monitoring/MCP use separate tokens) | High (hypervisor API; rotate 1 host at a time) | Todo |
 | 19 | Proxmox Host Root Passwords (`rabbit`, `gozzi`, `hpelvisor`, `ec200`) | CODE-138 | `terraform/proxmox/{rabbit,gozzi-hpelvisor,runners}` (+ removed `ec200`) | Break-glass host SSH & web UI | Critical (SSH lock-out risk; plans cannot prove SSH) | Todo |
@@ -300,20 +300,21 @@ Work top-to-bottom. Each wave groups credentials by exposure urgency, blast radi
 7. **Order and blast radius:** Wave 2. Medium blast radius: revoking the old PAT before `terraform apply` breaks 30m GitOps polling for all 16 Portainer stacks (running containers keep running).
 8. **Done = revoke the old one:** Delete the old fine-grained PAT in GitHub → **Settings → Developer settings → Fine-grained tokens** and confirm it no longer appears in active tokens (revocation is immediate; if also testing `401/403` via CLI, pass the token via stdin per *Handling a Credential Safely*).
 
-### 16. NetBox API Token (`"NetBox API token"`)
-1. **What & ticket:** NetBox Cloud API token with write access (`CODE-138`). Note exposure nuance: `terraform/netbox/` was only on HCP between 2026-05-02 (#1362) and 2026-05-15 (#1404) before moving to Cloudflare R2, so HCP only holds the token if it has not been rotated since May 2026. Rotate anyway to close both the May HCP window and any old-runner exposure.
-2. **Where it is read:** The item read at `terraform/netbox/data.tf:6-9` (titled `"NetBox API token"` per `ansible/awx-zabbix-bootstrap/playbook.yml:107`), fields `url` (`terraform/netbox/provider.tf:7`) and `password` (`provider.tf:8`). Workflow: `.github/workflows/terraform-netbox.yml`.
-3. **All other consumers (CRITICAL — shared item):**
-   - **AWX credential `infra-cd-netbox`:** `ansible/awx-zabbix-bootstrap/playbook.yml:107-117` and `tasks/main.yml:168-177` read fields `url_ansible` and `password` from the same `"NetBox API token"` item to inject `NETBOX_API`/`NETBOX_TOKEN` into `zabbix-hosts` and `zabbix-agent` AWX jobs. **Gotcha:** `zabbix_awx_update_secrets` defaults to `false`, so AWX keeps the old token unless re-run with `-e zabbix_awx_update_secrets=true`.
-   - **Operator shell `NETBOX_TOKEN` (verify if same token):** consumed by `.mcp.json:18-25`, `docker/agents/docker-compose.yml:90-91`, `ansible/zabbix-hosts/netbox.yml`, `ansible/graylog-cert-renewal/netbox.yml:46-47`, and `ansible/zabbix-agent/playbook.yml:6`.
-4. **How to rotate at the vendor:** NetBox UI → **User menu → API Tokens** (or Admin → Authentication → API Tokens) → **Add a token** (Write enabled; verified against NetBox docs — multiple tokens per user supported for full overlap). **v2 token check:** NetBox 4.7 defaults to v2 tokens (`nbt_<key>.<secret>`, `Authorization: Bearer`); before committing to v2, test locally with `terraform plan` that `e-breuninger/netbox ~> 6.0` sends `Bearer` cleanly — if not, issue a v1 token (`Authorization: Token`).
+### 16. NetBox API Tokens (`"NetBox API token"` and `"NetBox API token - AWX"`)
+1. **What & ticket:** NetBox Cloud API token with write access for Terraform (`CODE-138`), split from AWX's dedicated read-only token `"NetBox API token - AWX"` (`CODE-165`). Note exposure nuance: `terraform/netbox/` was only on HCP between 2026-05-02 (#1362) and 2026-05-15 (#1404) before moving to Cloudflare R2, so HCP only holds the token if it has not been rotated since May 2026. Rotate anyway to close both the May HCP window and any old-runner exposure.
+2. **Where they are read:**
+   - **Terraform (`"NetBox API token"`):** `terraform/netbox/data.tf:6-9`, fields `url` (`terraform/netbox/provider.tf:7`) and `password` (`provider.tf:8`). Workflow: `.github/workflows/terraform-netbox.yml`.
+   - **AWX credential `infra-cd-netbox` (`"NetBox API token - AWX"`, dedicated read-only):** `ansible/awx-zabbix-bootstrap/playbook.yml:123-133` and `tasks/main.yml:168-177` read fields `url_ansible` and `password` to inject `NETBOX_API`/`NETBOX_TOKEN` into `zabbix-hosts` and `zabbix-agent` AWX jobs. **Gotcha:** `zabbix_awx_update_secrets` defaults to `false`, so AWX keeps the old token unless re-run with `-e zabbix_awx_update_secrets=true`.
+3. **All other consumers:**
+   - **Operator shell `NETBOX_TOKEN` (verify if distinct from `"NetBox API token"`):** consumed by `.mcp.json:18-25`, `docker/agents/docker-compose.yml:90-91`, `ansible/zabbix-hosts/netbox.yml`, `ansible/graylog-cert-renewal/netbox.yml:46-47`, and `ansible/zabbix-agent/playbook.yml:6`.
+4. **How to rotate at the vendor:** NetBox UI → **User menu → API Tokens** (or Admin → Authentication → API Tokens) → **Add a token** (Write enabled for Terraform, read-only for AWX; verified against NetBox docs — multiple tokens per user supported for full overlap). **v2 token check:** NetBox 4.7 defaults to v2 tokens (`nbt_<key>.<secret>`, `Authorization: Bearer`); before committing to v2, test locally with `terraform plan` that `e-breuninger/netbox ~> 6.0` sends `Bearer` cleanly — if not, issue a v1 token (`Authorization: Token`).
 5. **Where the new value goes:**
-   1. Update **only `password`** in `"NetBox API token"` (preserve `url` and `url_ansible`).
-   2. Restart 1Password Connect.
-   3. Re-run `ansible-playbook` for `ansible/awx-zabbix-bootstrap/` with `-e zabbix_awx_update_secrets=true`.
-   4. Update operator shell `NETBOX_TOKEN` / `docker/agents` environment if sharing this token.
-6. **Proof it works:** (a) Trigger a PR plan on `.github/workflows/terraform-netbox.yml` → **`No changes`**; (b) launch one AWX `zabbix-hosts` job in check mode and confirm NetBox inventory sync succeeds; (c) test a read-only NetBox MCP query.
-7. **Order and blast radius:** Wave 2. High blast radius because it feeds Terraform, AWX Zabbix sync, Ansible dynamic inventories, and MCP. Keep the old token valid until all three proofs pass.
+   1. Update **only `password`** in the relevant item (`"NetBox API token"` for Terraform, or `"NetBox API token - AWX"` for AWX; preserve `url` and `url_ansible`).
+   2. Restart 1Password Connect (required for Terraform).
+   3. If rotating AWX, re-run `ansible-playbook` for `ansible/awx-zabbix-bootstrap/` with `-e zabbix_awx_update_secrets=true`.
+   4. Update operator shell `NETBOX_TOKEN` / `docker/agents` environment if sharing the Terraform token.
+6. **Proof it works:** (a) Trigger a PR plan on `.github/workflows/terraform-netbox.yml` → **`No changes`**; (b) launch one AWX `zabbix-hosts-check` job and confirm NetBox inventory sync succeeds; (c) test a read-only NetBox MCP query.
+7. **Order and blast radius:** Wave 2 / CODE-165 Wave 1A. Terraform and AWX now rotate independently; keep the old token valid until the rotated consumer's proof passes.
 8. **Done = revoke the old one:** Delete the old token in NetBox → **API Tokens** and confirm it no longer appears in the token list (revocation is immediate; if also testing `401/403` against `/api/status/`, feed the authorization header via stdin per *Handling a Credential Safely*).
 
 ### 17. Grafana Cloud Service Account Token
