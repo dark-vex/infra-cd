@@ -45,7 +45,7 @@ Apply these rules for every command or interactive session referenced below:
 
 | # | Credential | Ticket | Stack(s) | Other Consumers (Repo) | Blast Radius | Status |
 |---|---|---|---|---|---|---|
-| 1 | Cloudflare API Token (`CLOUDFLARE_API_TOKEN`) | CODE-137 / 138 | `terraform/DNS`, `terraform/cloudflare-tunnel` | None (separate 1P items for K8s `external-dns`/tunnels) | High (DNS + tunnel ingress; **IOC seen from Azure**) | Todo |
+| 1 | Cloudflare API Tokens (`CLOUDFLARE_API_TOKEN_DNS`, `CLOUDFLARE_API_TOKEN_TUNNEL`) | CODE-137 / 138 / 165 | `terraform/DNS`, `terraform/cloudflare-tunnel` (split per stack) | None (separate 1P items for K8s `external-dns`/tunnels) | High (DNS + tunnel ingress; **IOC seen from Azure**) | Todo |
 | 2 | Hetzner Cloud API Token | CODE-137 | `terraform/hetzner` | None in repo | Low (TF plans only; server has delete protection) | Todo |
 | 3 | OCI API Key — Primary Tenancy (`"OCI API Key"`) | CODE-137 | `terraform/oci/{k8s-armchair,teleport,test_vpn}` | None in repo | Medium (3 stacks share 1 item; fingerprint binding) | Todo |
 | 4 | OCI API Key — AMS Tenancy | CODE-137 | `terraform/oci/ams_vpn` | None in repo | Low (1 stack; fingerprint binding) | Todo |
@@ -113,20 +113,23 @@ Work top-to-bottom. Each wave groups credentials by exposure urgency, blast radi
 
 ## CODE-137 — Cloud & VPS Credentials (P0)
 
-### 1. Cloudflare API Token (`CLOUDFLARE_API_TOKEN`)
-1. **What & ticket:** Cloudflare API token (`Terraform`) authenticating Terraform DNS and Tunnel configuration (`CODE-137` / `CODE-138`; seen from Azure ranges, recorded on CODE-141 and in the 2026-12-15 version of `docs/code139-owner-checklist.md` in git history). Note: env-var tokens are not written into Terraform state; the exposure path here was HCP Terraform workspace variables / remote runs.
-2. **Where it is read:** GitHub Actions secret `CLOUDFLARE_API_TOKEN` injected into `terraform/DNS/provider.tf:35-37` (`terraform-dns.yml:76,153`) and `terraform/cloudflare-tunnel/provider.tf:28-30` (`terraform-cloudflare-tunnel.yml:74,151`). Not stored in 1Password.
-3. **All other consumers:** None in the repo share this GitHub secret. Separate Cloudflare credentials exist in 1Password and clusters (verify they are distinct tokens in the Cloudflare dashboard):
+### 1. Cloudflare API Tokens (`CLOUDFLARE_API_TOKEN_DNS`, `CLOUDFLARE_API_TOKEN_TUNNEL`)
+1. **What & ticket:** Split Cloudflare API tokens authenticating Terraform DNS and Tunnel configuration separately (`CODE-137` / `CODE-138` / `CODE-165`; legacy shared token seen from Azure ranges, recorded on CODE-141 and in the 2026-12-15 version of `docs/code139-owner-checklist.md` in git history). Note: env-var tokens are not written into Terraform state; the exposure path here was HCP Terraform workspace variables / remote runs.
+2. **Where they are read:** GitHub Environment `terraform-prod` secrets injected as env var `CLOUDFLARE_API_TOKEN`:
+   - `CLOUDFLARE_API_TOKEN_DNS` → `terraform/DNS/provider.tf:35-37` (`.github/workflows/terraform-dns.yml:93,143,222`), scoped to `Zone:DNS:Edit` + `Zone:Read`.
+   - `CLOUDFLARE_API_TOKEN_TUNNEL` → `terraform/cloudflare-tunnel/provider.tf:28-30` (`.github/workflows/terraform-cloudflare-tunnel.yml:91,141,220`), scoped to `Account:Cloudflare Tunnel:Edit`.
+   Not stored in 1Password. The legacy repo-level `CLOUDFLARE_API_TOKEN` secret is kept untouched during cutover and removed after both PR plans prove `No changes` and the split PR is merged.
+3. **All other consumers:** None in the repo share these GitHub secrets. Separate Cloudflare credentials exist in 1Password and clusters (all three 1P items were verified distinct on 2027-01-01; confirm `cert-manager` separately in the Cloudflare dashboard):
    - K8s `external-dns`: `OnePasswordItem`s `Cloudflare_kubenuc` (`clusters/kubenuc/apps/external-dns/secrets/cloudflare-api-token.yml:11`) and `Cloudflare_k8s-vms-daniele` (`clusters/k8s-vms-daniele/apps/external-dns/secrets/cloudflare-api-token.yml:11`).
    - K8s `cloudflared` tunnel tokens: `cloudflare-tunnel-kubenuc` and `cloudflare-tunnel-prod-k3s` (`clusters/*/apps/cloudflare/secrets/tunnel-token.yml:12`).
    - K8s `cert-manager`: references Secret `cloudflare-api-token-secret` (`clusters/*/apps/cert-manager/manifests/cluster-issuer.yml:14-17,32-35`) — **not provisioned in git** (check cluster / 1Password outside repo).
    - `Portainer-Stack-env7-acme-nas-certificate` (`CF_Token`, entry #23).
-   - Check outside the repo for local CLI/scripts using the `Terraform` token.
-4. **How to rotate at the vendor:** Cloudflare Dashboard → **My Profile → API Tokens** (or Account API Tokens, verified against Cloudflare docs). **Do not use "Roll"** (invalidates the old token immediately with zero overlap). Instead click **Create Token** to create a second token (overlapping) **copying the exact permission set of the existing `Terraform` token** (the external DNS/tunnel modules may require `Zone:Read` alongside `Zone:DNS:Edit` and `Account:Cloudflare Tunnel:Edit`; optionally split into two tokens later).
-5. **Where the new value goes:** Update the GitHub secret `CLOUDFLARE_API_TOKEN` (in `terraform-prod` environment — check if a repo-level copy also exists and delete it after confirming environment override).
-6. **Proof it works:** Trigger PR plans for both `.github/workflows/terraform-dns.yml` and `.github/workflows/terraform-cloudflare-tunnel.yml`; both must return **`No changes`**.
-7. **Order and blast radius:** **Wave 0 (highest priority — confirmed external use).** Creating a second token gives zero downtime; rollback is restoring the previous secret value before revocation.
-8. **Done = revoke the old one:** In Cloudflare **API Tokens**, click **Delete / Revoke** on the old `Terraform` token (`DELETE /user/tokens/{id}`). Confirm it disappears from active tokens and verify `GET /client/v4/user/tokens/verify` with the old token returns `401`/invalid.
+   - Check outside the repo for local CLI/scripts using the legacy `Terraform` token.
+4. **How to rotate at the vendor:** Cloudflare Dashboard → **My Profile → API Tokens** (or Account API Tokens, verified against Cloudflare docs). **Do not use "Roll"** (invalidates the old token immediately with zero overlap). Instead click **Create Token** to create a second token (overlapping) with only that stack's least-privilege permissions (`Zone:DNS:Edit` + `Zone:Read` for DNS; `Account:Cloudflare Tunnel:Edit` for Tunnel).
+5. **Where the new values go:** Update `CLOUDFLARE_API_TOKEN_DNS` and/or `CLOUDFLARE_API_TOKEN_TUNNEL` in GitHub Environment `terraform-prod` (remove the legacy repo-level `CLOUDFLARE_API_TOKEN` after cutover is verified and merged).
+6. **Proof it works:** Trigger PR plans (or `workflow_dispatch`) for both `.github/workflows/terraform-dns.yml` and `.github/workflows/terraform-cloudflare-tunnel.yml`; both must return **`No changes`**.
+7. **Order and blast radius:** **Wave 0 / Wave 1A (highest priority — confirmed external use).** Creating a second token gives zero downtime; rollback is restoring the previous secret value in `terraform-prod` before revocation.
+8. **Done = revoke the old one:** In Cloudflare **API Tokens**, click **Delete / Revoke** on the old token (`DELETE /user/tokens/{id}`). Confirm it disappears from active tokens and verify `GET /client/v4/user/tokens/verify` with the old token returns `401`/invalid.
 
 ### 2. Hetzner Cloud API Token
 1. **What & ticket:** Hetzner Cloud project API token (`CODE-137`).
