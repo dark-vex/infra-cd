@@ -212,6 +212,31 @@ resource "netbox_primary_ip" "rabbit_netbird_bgy_lxc" {
   virtual_machine_id = netbox_virtual_machine.rabbit_netbird_bgy_lxc.id
 }
 
+resource "netbox_primary_ip" "rabbit_psp_e2e_runner_vm" {
+  ip_address_id      = netbox_ip_address.rabbit_psp_e2e_runner_vm.id
+  virtual_machine_id = netbox_virtual_machine.rabbit_psp_e2e_runner_vm.id
+}
+
+resource "netbox_primary_ip" "hpelvisor_gen8_e2e_runner" {
+  ip_address_id      = netbox_ip_address.hpelvisor_gen8_e2e_runner.id
+  virtual_machine_id = netbox_virtual_machine.hpelvisor_gen8_e2e_runner.id
+}
+
+resource "netbox_primary_ip" "hpelvisor_sensor_ubuntu24" {
+  ip_address_id      = netbox_ip_address.hpelvisor_sensor_ubuntu24.id
+  virtual_machine_id = netbox_virtual_machine.hpelvisor_sensor_ubuntu24.id
+}
+
+resource "netbox_primary_ip" "hpelvisor_openstack" {
+  ip_address_id      = netbox_ip_address.hpelvisor_openstack.id
+  virtual_machine_id = netbox_virtual_machine.hpelvisor_openstack.id
+}
+
+resource "netbox_primary_ip" "rabbit_pve_monitoring_lxc" {
+  ip_address_id      = netbox_ip_address.rabbit_pve_monitoring_lxc.id
+  virtual_machine_id = netbox_virtual_machine.rabbit_pve_monitoring_lxc.id
+}
+
 # Hetzner mail2: cloud VPS with no private LAN NIC; its NetBird wt0 address is
 # set as primary so ansible/zabbix-hosts and ansible/zabbix-agent can monitor it
 # over the overlay (CODE-120).
