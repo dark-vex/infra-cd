@@ -11,10 +11,7 @@ This agent specializes in Kubernetes, Helm, and FluxCD operations for the infra-
 
 ## Available tools in the container
 
-- `kubectl` (v1.33.x)
-- `helm` (v3.17.x)
-- `flux` CLI (v2.7.5)
-- `kustomize` (v5.6.x)
+- `kubectl`, `helm`, `flux` CLI, `kustomize` (versions pinned as `ARG`s in `docker/agents/kubernetes/Dockerfile`)
 - `yq`, `jq`, `git`, `curl`
 
 ## How to invoke
@@ -38,12 +35,7 @@ docker compose exec kubernetes-agent kubectl get pods -A
 
 ## Workspace layout
 
-All cluster configs mounted read-only at `/workspace/clusters/`:
-- `/workspace/clusters/kubenuc/`
-- `/workspace/clusters/kubenuc-test/`
-- `/workspace/clusters/k8s-vms-daniele/`
-- `/workspace/clusters/k3s-prod-test/`
-- `/workspace/clusters/common/`
+All cluster configs mounted read-only at `/workspace/clusters/` — one directory per cluster (`kubenuc`, `kubenuc-test`, `k8s-vms-daniele`, `k3s-prod-test`, `k3s-rabbit`, `oc-ampere`).
 
 ## Kubernetes MCP (read-only, live cluster)
 
@@ -55,7 +47,7 @@ The `kubernetes-mcp-server` MCP is available for quick, read-only live-cluster l
 
 ## Observability routing
 
-For diagnosing a down/crashlooping/erroring/slow app, follow the `app-troubleshooting` skill's decision tree rather than improvising a log/metrics query order — it covers Graylog vs. Loki routing per cluster, Prometheus label-scoping (10K active-series budget), and the Flux-state correlation steps. This agent's role in that flow is the kubectl/kustomize/helm/flux fallback (`describe pod`, `get events`, `logs --previous`, `kustomize build`) when the pod never reached a log pipeline at all.
+For diagnosing a down/crashlooping/erroring/slow app, follow the `app-troubleshooting` skill's decision tree rather than improvising a log/metrics query order — it covers Graylog vs. Loki routing per cluster, Prometheus label-scoping (account-wide active-series cap), and the Flux-state correlation steps. This agent's role in that flow is the kubectl/kustomize/helm/flux fallback (`describe pod`, `get events`, `logs --previous`, `kustomize build`) when the pod never reached a log pipeline at all.
 
 ## Notes
 
