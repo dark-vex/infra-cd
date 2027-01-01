@@ -37,11 +37,9 @@ clusters/{cluster-name}/
   charts/
     kustomization.yaml        # Lists all HelmRepository/GitRepository files
     {repo-name}.yml
-  flux-system/
-    kustomization.yaml
-    gotk-components.yaml      # FluxCD controllers (managed by flux bootstrap)
-    gotk-sync.yaml            # GitRepository + Kustomization for flux-system
 ```
+
+A new cluster uses the Flux Operator (`flux-instance.yaml` with a `FluxInstance`), like `kubenuc`, `k3s-rabbit`, `k8s-vms-daniele` and `oc-ampere`. Only the legacy `kubenuc-test` and `k3s-prod-test` still carry a `flux-system/` directory from classic `flux bootstrap`.
 
 ## kubenuc-test overlay pattern
 
@@ -55,7 +53,7 @@ metadata:
   name: {app-name}
   namespace: flux-system
 spec:
-  interval: 5m
+  interval: 15m
   path: ./clusters/kubenuc/apps/{app}/manifests   # <-- points to kubenuc
   prune: true
   sourceRef:
@@ -115,16 +113,16 @@ For apps without storage or database needs, omit the preceding steps.
 
 | Cluster | Type | Purpose | Special notes |
 |---|---|---|---|
-| `kubenuc` | Bare metal | Primary production | 3 CP + 3 workers, HAProxy ingress |
+| `kubenuc` | VMs (Proxmox) | Primary production | 3 CP + 3 workers, HAProxy ingress |
 | `kubenuc-test` | Bare metal | Pre-production | Overlays kubenuc manifests, reduced resources |
-| `k3s-prod-test` | k3s | Production-like test | Independent manifests |
+| `k3s-prod-test` | k3s | Production-like test | Overlays `k8s-vms-daniele` manifests |
 | `k3s-rabbit` | k3s | Rabbit server cluster | Lightweight |
 | `k8s-vms-daniele` | VMs | Development | AWX, independent apps |
-| `oc-ampere` | k3s | ARM/Ampere OCI | Teleport agent only |
+| `oc-ampere` | k3s | ARM/Ampere OCI | 4 apps: `flux-operator`, `ngx-webhook`, `system-upgrade-controller`, `teleport-agent`; no 1Password Operator |
 
 ## Agent delegation
 
-Use kubernetes-agent to validate Kustomization builds. Prefer dispatching via the Agent tool (`subagent_type: kubernetes-agent`) over running these commands directly with Bash — it's the real Task-tool path the agent is defined for, not a manual fallback:
+`kubernetes-agent` (Agent tool, `subagent_type: kubernetes-agent`) runs these builds in its container. Hand it the all-clusters loop, whose output is long; run a single `kustomize build` yourself. Brief it once and don't redo its work:
 
 ```bash
 cd docker/agents && docker compose up -d kubernetes-agent
@@ -134,7 +132,7 @@ docker compose exec kubernetes-agent kustomize build \
   /workspace/clusters/{cluster-name}/apps/{app}/manifests
 
 # Check all clusters build cleanly
-for cluster in kubenuc kubenuc-test k3s-prod-test k3s-rabbit k8s-vms-daniele; do
+for cluster in kubenuc kubenuc-test k3s-prod-test k3s-rabbit k8s-vms-daniele oc-ampere; do
   echo "=== $cluster ==="
   docker compose exec kubernetes-agent kustomize build \
     /workspace/clusters/$cluster/apps 2>&1 | tail -3
@@ -146,7 +144,7 @@ done
 - [ ] All required files present in new cluster directory
 - [ ] `kustomize build` succeeds for modified cluster(s)
 - [ ] SOPS age key added to `.sops.yaml` for new clusters
-- [ ] FluxCD bootstrap completed on the actual cluster (`flux bootstrap`)
+- [ ] Flux Operator installed and the cluster's `FluxInstance` reconciled
 - [ ] `cluster-vars` Secret decryptable by cluster's age key
 - [ ] `dependsOn` chains are complete
 - [ ] kubenuc-test patches apply without errors if the app is mirrored

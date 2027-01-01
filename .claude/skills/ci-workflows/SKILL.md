@@ -26,11 +26,11 @@ All Terraform workflows follow the same pattern. Copy from `.github/workflows/te
 
 | Runner | Used for |
 |---|---|
-| `self-hosted` | Generic / Hetzner VPS / PSP (BGY) |
-| `LGU` | Gozzi-01 + hpelvisor (Lugano, Switzerland) |
-| `e2e` | Dedicated root-enabled VMs for the host-level k3s validation (`validate-kubenuc`, `validate-k8s-vms`); the Terraform runners do not carry it (CODE-146) |
+| `[self-hosted, PSP, terraform]` | Every Terraform stack except BIO (never a bare `self-hosted`) |
+| `[self-hosted, LGU, terraform]` | Gozzi-01 + hpelvisor (BIO, Lugano) |
+| `[self-hosted, e2e]` | Dedicated root-enabled VMs for the host-level k3s validation (`validate-kubenuc`, `validate-k8s-vms`); the Terraform runners do not carry it (CODE-146) |
 
-Choose based on network proximity to the managed infrastructure, or `self-hosted` for cloud providers with no locality requirement.
+Choose LGU only for stacks that must reach the LGU Proxmox nodes; everything else, cloud providers included, uses PSP.
 
 ### Workflow stages
 
@@ -96,8 +96,8 @@ steps:
 Reference: `.github/workflows/validate-kubenuc.yml`
 
 Key components:
-- Spins up a k3s cluster (v1.33.3+k3s1)
-- Installs FluxCD (v2.7.5) via `flux install`
+- Spins up a k3s cluster (version pinned by `INSTALL_K3S_VERSION` in the workflow)
+- Installs FluxCD via `flux install`
 - Applies cluster manifests
 - Runs Robot Framework E2E tests via `tests/robot/robot-test-job.yaml`
 - 2-hour timeout

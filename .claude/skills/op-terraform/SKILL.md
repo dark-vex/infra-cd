@@ -10,7 +10,7 @@ Use this skill whenever reading credentials from 1Password in Terraform (`data.t
 
 ## When to use
 
-- Adding a new `data "onepassword_item"` to source credentials
+- Adding a new `ephemeral "onepassword_item"` to source credentials (a `data` read only for the non-secret metadata items allowlisted in `terraform/CLAUDE.md`)
 - Accessing a specific custom field from an existing item
 - Troubleshooting provider auth errors or missing-attribute errors
 - Creating/managing 1Password items as Terraform resources
@@ -56,13 +56,13 @@ variable "onepassword_endpoint" {
 }
 ```
 
-In CI (`terraform-psp.yml` pattern):
+In CI (pattern in the `ci-workflows` skill):
 
 ```yaml
-run: terraform plan -var onepassword_token=$OP_TOKEN -var onepassword_endpoint=$OP_ENDPOINT
+run: terraform plan -no-color -lock-timeout=5m
 env:
-  OP_TOKEN: '${{ secrets.OP_TOKEN }}'
-  OP_ENDPOINT: '${{ secrets.OP_ENDPOINT }}'
+  TF_VAR_onepassword_token: ${{ secrets.OP_TOKEN }}
+  TF_VAR_onepassword_endpoint: ${{ secrets.OP_ENDPOINT }}
 ```
 
 ### Auth method 2 — Service Account
@@ -206,7 +206,7 @@ api_token = data.onepassword_item.example.api_token
 
 ## Resource: `onepassword_item`
 
-Use only when Terraform should own and create the 1Password item. For reading existing items always use the data source.
+Use only when Terraform should own and create the 1Password item. To read an existing item, use `ephemeral "onepassword_item"` for credentials (they never enter state; `scripts/check-tf-state-keys.py` fails on an unallowlisted `data.onepassword_item`), and the data source only for allowlisted non-secret metadata.
 
 ```hcl
 # Create an item with a section using section_map (preferred)
@@ -274,7 +274,7 @@ data "onepassword_item" "example" {
 - Vault UUIDs are hardcoded as `locals` in `data.tf` — not looked up by name
 - Provider always uses `connect_url` / `connect_token` (Connect Server) — never service account
 - `onepassword_token` and `onepassword_endpoint` variables are always in `variables.tf`
-- CI passes them via `-var` flags; `OP_TOKEN`/`OP_ENDPOINT` are set as env vars in the workflow step
+- CI passes them as `TF_VAR_onepassword_token` / `TF_VAR_onepassword_endpoint` from the `OP_TOKEN` / `OP_ENDPOINT` secrets
 - Items with **root-level custom fields** use `data "external"` + shell script against the Connect API
 - Items with **sectioned custom fields** use `section_map` lookup
 - No `onepassword_item` resources — all items are pre-created manually; Terraform only reads them
