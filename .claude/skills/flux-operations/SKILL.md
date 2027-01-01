@@ -1,6 +1,6 @@
 ---
 name: flux-operations
-description: FluxCD/GitOps operations for infra-cd — add/update apps, HelmRepositories, SOPS variable substitution, and dependency chains. Delegates YAML generation to kubernetes-agent with Ollama.
+description: FluxCD/GitOps operations for infra-cd — add/update apps, HelmRepositories, SOPS variable substitution, and dependency chains. Hands long kustomize builds to kubernetes-agent.
 paths: clusters/**
 ---
 
@@ -24,13 +24,15 @@ Use this skill when adding or modifying Kubernetes applications, Helm chart sour
 ```
 clusters/{cluster}/apps/{app-name}/
   deploy.yaml          # Flux Kustomization (namespace: flux-system)
+  namespace.yml        # Namespace (if needed) — at the app's top level, never under manifests/
   manifests/
     release.yml        # HelmRelease with chart sourceRef and values
-    namespace.yaml     # Namespace (if needed)
     backup.yml         # Optional: PostgreSQL backup CronJob
   secrets/             # 1Password-backed secrets
     secret-name.yml    # OnePasswordItem CRD
 ```
+
+On `kubenuc`, `k8s-vms-daniele`, `k3s-rabbit` and `oc-ampere`, add the app's `deploy.yaml` (and `namespace.yml`) to the cluster's `apps/kustomization.yaml`, or it is never applied. The full rules are in `clusters/CLAUDE.md` ("Add a new application to a cluster").
 
 ### deploy.yaml template (Flux Kustomization)
 
@@ -41,7 +43,7 @@ metadata:
   name: {app-name}
   namespace: flux-system
 spec:
-  interval: 5m
+  interval: 15m
   path: ./clusters/{cluster}/apps/{app-name}/manifests
   prune: true
   sourceRef:
@@ -66,7 +68,7 @@ metadata:
   name: {app-name}
   namespace: {app-namespace}
 spec:
-  interval: 5m
+  interval: 15m
   chart:
     spec:
       chart: {chart-name}
@@ -97,9 +99,8 @@ Use `openebs-hostpath` for all persistent volumes (the default storage class on 
 
 ### Sync intervals
 
-- Apps: `5m` (default, do not go below)
-- Charts: `15m`
-- Infrastructure (openebs, cert-manager): `15m`
+- `charts.yaml`: `5m`; `apps.yaml`: `10m`; per-app Kustomization and HelmRelease: `15m`
+- Never below `5m` without a documented reason (`clusters/CLAUDE.md`)
 
 ## SOPS variable substitution
 
@@ -109,7 +110,7 @@ Common variables: `${S3_API_HOST}`, `${S3_WEB_HOST}`, `${CLUSTER_DOMAIN}`.
 
 ## Agent delegation
 
-For YAML generation and kustomize validation, use the kubernetes-agent with Ollama. Prefer dispatching via the Agent tool (`subagent_type: kubernetes-agent`) over running these commands directly with Bash — it's the real Task-tool path the agent is defined for, not a manual fallback:
+`kubernetes-agent` (Agent tool, `subagent_type: kubernetes-agent`) runs these commands in its container. Hand it a build when the output is long and you only need the result (several apps or a whole cluster); run a single `kustomize build` yourself. Brief it once and don't redo its work:
 
 ```bash
 cd docker/agents && docker compose up -d kubernetes-agent

@@ -1,6 +1,6 @@
 ---
 name: terraform-operations
-description: Terraform operations for infra-cd — create new environments, write modules, set up CI workflows, update renovate config. Delegates HCL generation and validation to terraform-agent with Ollama.
+description: Terraform operations for infra-cd — create new stacks, reference modules, set up CI workflows, update Renovate config. Local checks run on the host; plans and applies run in CI.
 paths: terraform/**
 ---
 
@@ -11,11 +11,11 @@ Use this skill when creating new Terraform environments, writing modules, or set
 ## When to use
 
 - Creating a new Terraform environment directory
-- Writing or updating a reusable module under `terraform/modules/`
+- Adding or bumping a reference to a `dark-vex/terraform-*` module
 - Setting up a GitHub Actions CI workflow for a new environment
 - Importing existing infrastructure into Terraform state
-- Updating `renovate.json` for new provider/environment coverage
-- Running `terraform fmt`, `validate`, `plan` via the agent
+- Updating `.renovate/terraform.json5` for new provider/environment coverage
+- Running `terraform fmt -check`, `validate`, `tflint` and `checkov` locally before a PR
 
 ## Directory convention
 
@@ -24,9 +24,9 @@ Each environment follows this layout:
 ```
 terraform/{environment}/
   terraform.tf      # S3 backend + required_providers (always split from provider.tf)
-  provider.tf       # Provider configs (sourced from 1Password data sources)
+  provider.tf       # Provider configs (credentials from ephemeral 1Password reads)
   variables.tf      # onepassword_token, onepassword_endpoint, plus env-specific vars
-  data.tf           # 1Password data sources for credentials
+  data.tf           # ephemeral "onepassword_item" blocks for credentials
   main.tf           # Resources and module calls
   outputs.tf        # Exported values
 ```
@@ -59,20 +59,21 @@ terraform {
 ### 1Password secret pattern
 
 ```hcl
-# data.tf
-data "onepassword_item" "credentials" {
-  vault = "infra"
+# data.tf — ephemeral, so the credential never enters state (CODE-160/182;
+# scripts/check-tf-state-keys.py fails on an unallowlisted data.onepassword_item)
+ephemeral "onepassword_item" "credentials" {
+  vault = "<vault id, copied from an existing stack>"
   title = "My Service API Credentials"
 }
 
 # provider.tf
 provider "myservice" {
-  api_token = data.onepassword_item.credentials.credential
+  api_token = ephemeral.onepassword_item.credentials.credential
 }
 
 provider "onepassword" {
-  token    = var.onepassword_token
-  url      = var.onepassword_endpoint
+  connect_url   = var.onepassword_endpoint
+  connect_token = var.onepassword_token
 }
 
 # variables.tf
@@ -88,7 +89,7 @@ variable "onepassword_endpoint" {
 
 ### Module convention
 
-Reusable modules live under `terraform/modules/{module-name}/`:
+Reusable modules are standalone `dark-vex/terraform-*` repositories, referenced by commit SHA with a trailing `# vX.Y.Z` comment (format in `terraform/CLAUDE.md`); only `terraform/modules/oci-instance/` remains in this repo. A new module follows the same layout:
 - `main.tf` — resource with `lifecycle { prevent_destroy = true }`
 - `variables.tf` — typed, documented variables
 - `outputs.tf` — id, IPs, key identifiers
@@ -110,15 +111,15 @@ import {
 Copy from `.github/workflows/terraform.yml`. Adjust:
 - `on.push.paths` and `on.pull_request.paths` to match the new directory
 - `env.TF_WORKING_DIR` to the new directory
-- `runs-on` to the appropriate runner:
-  - `self-hosted` — generic / Hetzner / PSP (BGY)
-  - `LGU` — Gozzi-01 / hpelvisor (LUG, Switzerland)
+- `runs-on` to the full label set, never a bare `self-hosted`:
+  - `[self-hosted, PSP, terraform]` — every stack except BIO
+  - `[self-hosted, LGU, terraform]` — Gozzi-01 / hpelvisor (BIO)
 
 Workflow stages: `fmt -check` → `init` → `validate` → `plan` (PR comment) → `apply` (main only).
 
-## renovate.json update
+## Renovate update
 
-When adding a new Terraform directory, add a matching `packageRules` entry in `renovate.json` if the directory needs separate grouping or a different commit scope from the defaults:
+Terraform rules live in `.renovate/terraform.json5` (extended from `renovate.json`). When adding a new Terraform directory, add a matching `packageRules` entry there if the directory needs separate grouping or a different commit scope from the defaults:
 
 ```json
 {
@@ -136,26 +137,26 @@ When adding a new Terraform directory, add a matching `packageRules` entry in `r
 CI enforces `terraform fmt -check`. Always format before committing:
 
 ```bash
-docker compose exec terraform-agent sh -c "cd /workspace/terraform/{env} && terraform fmt"
+terraform fmt "terraform/{env}"
 ```
 
-## Agent delegation
+## Local checks
 
-Prefer dispatching to `terraform-agent` via the Agent tool (`subagent_type: terraform-agent`) over running these commands directly with Bash — it's the real Task-tool path the agent is defined for, not a manual fallback. The commands below are what that agent runs internally; reach for them yourself only if the Agent tool is unavailable.
+Run these on the host from the repo root; real plans and applies run in CI (they need the S3 backend role and 1Password Connect):
 
 ```bash
-cd docker/agents && docker compose up -d terraform-agent
+terraform fmt -check -recursive "terraform/{env}"
 
-# Validate a new environment
-docker compose exec terraform-agent sh -c \
-  "cd /workspace/terraform/{env} && terraform init && terraform validate"
+# Validate without touching the backend or rewriting the committed lock file
+terraform -chdir="terraform/{env}" init -backend=false -lockfile=readonly
+terraform -chdir="terraform/{env}" validate
 
-# Security scan
-docker compose exec terraform-agent checkov -d /workspace/terraform/{env} --quiet
-
-# Generate HCL via Ollama (for boilerplate)
-# Provide environment variables: AWS credentials (for S3 backend), OP_TOKEN, OP_ENDPOINT
+# Lint and security scan, if installed
+tflint --chdir="terraform/{env}"
+checkov -d "terraform/{env}" --quiet
 ```
+
+If a check needs credentials you don't have, report that and stop; don't look for substitute credentials.
 
 ## Verification checklist
 
@@ -163,7 +164,7 @@ docker compose exec terraform-agent checkov -d /workspace/terraform/{env} --quie
 - [ ] `terraform init && terraform validate` succeeds
 - [ ] S3 backend block in `terraform.tf`, stack OIDC role in `terraform/state-bootstrap/` with `TF_STATE_ROLE_<STACK>` in `terraform-prod`, and `scripts/sops-rekey-stacks.sh` row set to `s3` (if the stack uses SOPS)
 - [ ] No raw secrets in `.tf` files — all sourced from 1Password
-- [ ] `renovate.json` updated if directory needs separate tracking
+- [ ] `.renovate/terraform.json5` updated if directory needs separate tracking
 - [ ] CI workflow file created and triggers on the correct path
 - [ ] `CLAUDE.md` directory structure section updated
 - [ ] PR created and CI plan output looks correct

@@ -7,7 +7,7 @@ model: haiku
 
 # Ansible Agent
 
-Live Ansible playbook runs in `infra-cd` **default to AWX** via `scripts/awx-run.py` (check template first, review diff, then apply with `--check-job <check-job-id> --confirm-apply`). This agent's Docker container is for **Molecule testing (mandatory)**, `ansible-lint`, `--syntax-check`, and the documented workstation-only exceptions in `ansible/CLAUDE.md`.
+Live Ansible playbook runs in `infra-cd` **default to AWX** via `scripts/awx-run.py`, through the `<template>-workflow` Workflow Job Template (project sync → check → Approval Node → apply). Direct `-check`/`-apply` launches are for AWX administrators and break-glass recovery only (`ansible/CLAUDE.md`). This agent's Docker container is for **Molecule testing (mandatory)**, `ansible-lint`, `--syntax-check`, and the documented workstation-only exceptions in `ansible/CLAUDE.md`.
 
 ## Available tools in the container
 
@@ -27,11 +27,15 @@ Launch and follow jobs through AWX using the REST API launcher (never commit URL
 export AWX_URL="$(op read 'op://<vault>/<awx-item>/url')"
 export AWX_TOKEN="$(op read 'op://<vault>/<awx-item>/token')"
 
-# Discover templates and survey specs
-scripts/awx-run.py list
-scripts/awx-run.py inspect <template>-check
+# Standard path: the workflow pauses at its approval node (exit code 3)
+scripts/awx-run.py list-workflows
+scripts/awx-run.py inspect-workflow <template>-workflow
+scripts/awx-run.py launch-workflow <template>-workflow [--limit <host>] [--survey key=value]
+# An admin/approver reviews the check output, then:
+scripts/awx-run.py approve-workflow <approval-id> --approve   # or --deny
+scripts/awx-run.py follow-workflow <workflow-job-id>
 
-# Always run check mode first, review the diff, then apply with the matching check job ID
+# Admin / break-glass only: direct check then apply with the matching check job ID
 scripts/awx-run.py launch <template>-check [--limit <host>] [--survey key=value]
 scripts/awx-run.py launch <template>-apply --check-job <check-job-id> --confirm-apply [--limit <host>] [--survey key=value]
 
@@ -45,7 +49,7 @@ Optional env vars: `AWX_ORG`, `AWX_CA_BUNDLE`, `AWX_POLL_INTERVAL`, `AWX_TIMEOUT
 ## Exceptions (local `ansible-playbook`)
 
 Use local `ansible-playbook` only for:
-1. Bootstrap before AWX access exists (`awx-guest-access` initial onboarding, `seaweedfs/bootstrap.yml`, `github-runner`, `iredmail/deploy/iredmail.yml`, `awx-zabbix-bootstrap`).
+1. Bootstrap before AWX access exists (`awx-guest-access` initial onboarding, `seaweedfs/bootstrap.yml`, `netbird-peer/bootstrap.yml`, `github-runner`, `iredmail/deploy/iredmail.yml`, `awx-zabbix-bootstrap`).
 2. Hosts AWX cannot reach (Teleport-only hosts like `graylog` until migrated, firewalled/isolated hosts without an AWX route, break-glass recovery, SSH key rotation/lockout recovery).
 3. Unmigrated or workstation-only operations (Zabbix proxy moves/proxy PSK, first-time `zabbix-agent` TLS-PSK transitions).
 4. Local verification (`molecule test`, `ansible-lint`, `--syntax-check`, `ansible-inventory --graph`). Never dump decrypted inventory to disk.

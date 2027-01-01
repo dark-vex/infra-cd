@@ -117,7 +117,7 @@ clusters/{cluster}/apps/{app-name}/
 
 **Why both files are required:**
 
-The top-level `apps` Flux Kustomization auto-scans `clusters/{cluster}/apps/` recursively. Its behaviour:
+On `kubenuc-test` and `k3s-prod-test` (no root `apps/kustomization.yaml`), the top-level `apps` Flux Kustomization auto-scans `clusters/{cluster}/apps/` recursively; the four Flux Operator clusters list each app explicitly in `apps/kustomization.yaml` instead. The auto-scan behaves like this:
 - Directory **with** `kustomization.yaml` → treated as a kustomize component (recursion stops here)
 - Directory **without** `kustomization.yaml` → recurse and include every YAML file directly
 
@@ -236,19 +236,19 @@ provider "onepassword" {
   connect_token = var.onepassword_token
 }
 
-# data.tf
-data "onepassword_item" "my_credentials" {
-  vault = "infra"
+# data.tf — ephemeral, so the credential never enters state (CODE-160/182)
+ephemeral "onepassword_item" "my_credentials" {
+  vault = "<vault id, copied from an existing stack>"
   title = "My Service"
 }
 
-# main.tf (usage)
-resource "some_resource" "example" {
-  api_key = data.onepassword_item.my_credentials.credential
+# provider.tf (usage: ephemeral values go to providers or write-only *_wo arguments)
+provider "myservice" {
+  api_key = ephemeral.onepassword_item.my_credentials.credential
 }
 ```
 
-In CI, `OP_TOKEN` and `OP_ENDPOINT` are passed as environment variables from GitHub Actions secrets.
+In CI, the `OP_TOKEN` and `OP_ENDPOINT` secrets are passed as `TF_VAR_onepassword_token` / `TF_VAR_onepassword_endpoint`.
 
 ## Never commit
 
