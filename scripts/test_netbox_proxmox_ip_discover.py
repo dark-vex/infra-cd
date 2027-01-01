@@ -102,13 +102,14 @@ class TestOnePasswordParsing(unittest.TestCase):
     def _valid_item(
         *,
         url="https://pve.example.invalid:8006/",
-        token="root@pam!netbox=super-secret-value",
+        token="netbox-drift@pve!drift=super-secret-value",
         use_top_level_hostname=False,
     ):
         item = {
             "sections": [
                 {"id": "sec-other", "label": "Other"},
                 {"id": "sec-tf", "label": "Terraform"},
+                {"id": "sec-drift", "label": "Drift"},
             ],
             "fields": [
                 {
@@ -118,10 +119,16 @@ class TestOnePasswordParsing(unittest.TestCase):
                     "section": {"id": "sec-other"},
                 },
                 {
+                    "id": "f-tf",
+                    "label": "api_token",
+                    "value": "root@pam!ignore=wrong",
+                    "section": {"id": "sec-tf"},
+                },
+                {
                     "id": "f-tok",
                     "label": "api_token",
                     "value": token,
-                    "section": {"id": "sec-tf"},
+                    "section": {"id": "sec-drift"},
                 },
             ],
         }
@@ -131,10 +138,10 @@ class TestOnePasswordParsing(unittest.TestCase):
             item["urls"] = [{"primary": True, "href": url}]
         return item
 
-    def test_parses_primary_url_and_terraform_api_token(self):
+    def test_parses_primary_url_and_drift_api_token_ignoring_terraform(self):
         host, tid, secret = mod.parse_1password_proxmox_item(self._valid_item())
         self.assertEqual(host, "https://pve.example.invalid:8006")
-        self.assertEqual(tid, "root@pam!netbox")
+        self.assertEqual(tid, "netbox-drift@pve!drift")
         self.assertEqual(secret, "super-secret-value")
 
     def test_parses_top_level_hostname_fallback(self):
@@ -154,18 +161,30 @@ class TestOnePasswordParsing(unittest.TestCase):
             "fields": [
                 {
                     "label": "api_token",
-                    "value": "root@pam!tok=val",
-                    "section": {"id": "s1", "label": "Terraform"},
+                    "value": "netbox-drift@pve!tok=val",
+                    "section": {"id": "s1", "label": "Drift"},
                 }
             ],
         }
         host, tid, secret = mod.parse_1password_proxmox_item(item)
-        self.assertEqual((host, tid, secret), ("https://pve.example.invalid:8006", "root@pam!tok", "val"))
+        self.assertEqual(
+            (host, tid, secret),
+            ("https://pve.example.invalid:8006", "netbox-drift@pve!tok", "val"),
+        )
 
-    def test_fails_closed_on_missing_terraform_section(self):
+    def test_fails_closed_on_missing_drift_section_even_with_terraform_token(self):
         item = {
             "urls": [{"primary": True, "href": "https://pve.example.invalid:8006"}],
-            "fields": [{"label": "api_token", "value": "root@pam!tok=val"}],
+            "sections": [{"id": "sec-tf", "label": "Terraform"}],
+            "fields": [
+                {"label": "api_token", "value": "root@pam!tok=val"},
+                {
+                    "id": "f-tf",
+                    "label": "api_token",
+                    "value": "root@pam!ignore=wrong",
+                    "section": {"id": "sec-tf"},
+                },
+            ],
         }
         with self.assertRaises(ValueError) as ctx:
             mod.parse_1password_proxmox_item(item)
@@ -180,26 +199,26 @@ class TestOnePasswordParsing(unittest.TestCase):
     def test_fails_closed_on_duplicate_api_token(self):
         item = self._valid_item()
         item["fields"].append(
-            {"id": "f-dup", "label": "api_token", "value": "dup@pam!t=x", "section": {"id": "sec-tf"}}
+            {"id": "f-dup", "label": "api_token", "value": "dup@pam!t=x", "section": {"id": "sec-drift"}}
         )
         with self.assertRaises(ValueError) as ctx:
             mod.parse_1password_proxmox_item(item)
         self.assertNotIn("dup@pam", str(ctx.exception))
 
-    def test_fails_closed_on_duplicate_terraform_section(self):
+    def test_fails_closed_on_duplicate_drift_section(self):
         item = self._valid_item()
-        item["sections"].append({"id": "sec-tf-2", "label": "Terraform"})
+        item["sections"].append({"id": "sec-drift-2", "label": "Drift"})
         with self.assertRaises(ValueError):
             mod.parse_1password_proxmox_item(item)
 
     def test_fails_closed_on_duplicate_section_id_and_conflicting_inline_label(self):
         item = self._valid_item()
-        item["sections"].append({"id": "sec-tf", "label": "Other"})
+        item["sections"].append({"id": "sec-drift", "label": "Other"})
         with self.assertRaises(ValueError):
             mod.parse_1password_proxmox_item(item)
 
         item2 = self._valid_item()
-        item2["fields"][1]["section"] = {"id": "sec-tf", "label": "Wrong"}
+        item2["fields"][2]["section"] = {"id": "sec-drift", "label": "Wrong"}
         with self.assertRaises(ValueError):
             mod.parse_1password_proxmox_item(item2)
 
@@ -246,7 +265,7 @@ class TestOnePasswordParsing(unittest.TestCase):
             f"https://connect.example.invalid/v1/vaults/{mod.OP_VAULT_ID}/items/{mod.OP_PROXMOX_ITEMS['rabbit-01-psp']}",
         )
         self.assertEqual(seen["auth"], "Bearer op-secret-token")
-        self.assertEqual((host, tid, secret), ("https://pve.example.invalid:8006", "root@pam!netbox", "super-secret-value"))
+        self.assertEqual((host, tid, secret), ("https://pve.example.invalid:8006", "netbox-drift@pve!drift", "super-secret-value"))
 
         http_err = urllib.error.HTTPError(
             "https://connect.example.invalid/secret",

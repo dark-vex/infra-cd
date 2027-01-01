@@ -9,10 +9,10 @@ name: "NetBox DHCP IP Drift Detection"
 #   NetBox; never commits or pushes to `main`.
 # - Runs `scripts/netbox-proxmox-ip-discover.py --check --from-1password` in
 #   strictly read-only mode (in-memory SOPS decryption, no plaintext temp files).
-# - Note: `--from-1password` currently reuses the existing Proxmox 1Password
-#   item `Terraform/api_token` fields (zero new GitHub secrets). Moving drift
-#   checks to a dedicated read-only (`PVEAuditor`) Proxmox token is tracked as
-#   an owner follow-up.
+# - `--from-1password` reads the dedicated read-only `Drift/api_token` fields
+#   (`netbox-drift@pve!drift`, `NetBoxIPDrift` role: `VM.Audit` +
+#   `VM.GuestAgent.Audit` on `/vms`, CODE-165), decoupled from
+#   `Terraform/api_token`.
 # - Public-repo hygiene: logs, job outputs, and GitHub issues contain ONLY
 #   allowlisted `sops_key` names and status (`drift`, `missing`, `unreachable`)
 #   — never IPs, CIDRs, hostnames, node names, URLs, or tokens.
