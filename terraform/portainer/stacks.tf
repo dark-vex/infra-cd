@@ -125,6 +125,10 @@ locals {
       env       = "env_6"
       source_id = tonumber(portainer_gitops_source.compose.id)
     }
+    "env-6/pbs" = {
+      env       = "env_6"
+      source_id = tonumber(portainer_gitops_source.compose.id)
+    }
     "env-9/pangolin" = {
       env       = "env_9"
       source_id = tonumber(portainer_gitops_source.compose.id)
