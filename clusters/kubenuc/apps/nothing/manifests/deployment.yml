@@ -1,0 +1,23 @@
+---
+# Image built by github.com/dark-vex/nothing-to-see-here
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nothing
+  namespace: default
+  labels:
+    app: nothing
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: nothing
+  template:
+    metadata:
+      labels:
+        app: nothing
+    spec:
+      containers:
+        - name: nothing
+          image: ${HARBOR_HOST}/library/nothing:latest
+          imagePullPolicy: Always
