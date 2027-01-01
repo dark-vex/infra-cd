@@ -117,8 +117,9 @@ DHCP_GUESTS_RABBIT = [
     # VMs (QEMU) on rabbit-01-psp
     (601, "qemu", "vms.rtmp1_vm", "rabbit-01-psp", "eth"),
     (101, "qemu", "vms.debian_desktop", "rabbit-01-psp", "eth"),
-    (100, "qemu", "vms.sophosxg_vm", "rabbit-01-psp", "Port"),
     (103, "qemu", "vms.docker_vm", "rabbit-01-psp", "eth"),
+    # Firewall VM (VMID 100) is excluded: modeled on dcim.device sophos_xg_bgy
+    # (primary-ips.tf), with no vms.* key in secrets.sops.yaml (CODE-177).
     # LXCs on rabbit-01-psp: none use DHCP.
     # Note: mon-bgy (VMID 808) was decommissioned in CODE-32; VMID 808 is now
     # static-IP rabbit_netbird_bgy_lxc (CODE-123) and must stay excluded.
@@ -128,10 +129,10 @@ DHCP_GUESTS_BIO = [
     # VMs on gozzi-pve (static: kubenuc-m2=102 is already in SOPS)
     # LXC on gozzi-pve
     # VMs on hpelvisor (static: gitlab=700 is already in SOPS)
+    # Note: pelican-game (VMID 7003) and amp-game (VMID 7000) were decommissioned
+    # in CODE-30 and removed from discovery (CODE-177).
     (703, "qemu", "vms.sensor_debian12", "hpelvisor", "eth"),
-    (7003, "qemu", "vms.pelican_game", "hpelvisor", "eth"),
     (702, "qemu", "vms.sensor_ubuntu24", "hpelvisor", "eth"),
-    (7000, "qemu", "vms.amp_game", "hpelvisor", "eth"),
 ]
 
 

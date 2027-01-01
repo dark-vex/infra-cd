@@ -686,7 +686,7 @@ resource "netbox_virtual_machine" "gozzi_mon_lug_lxc" {
   cluster_id   = netbox_cluster.gozzi_pve.id
   role_id      = netbox_device_role.container.id
   platform_id  = netbox_platform.ubuntu.id
-  status       = "offline"
+  status       = "active"
   vcpus        = 1
   memory_mb    = 512
   disk_size_mb = 4096
@@ -697,6 +697,11 @@ resource "netbox_virtual_machine" "gozzi_mon_lug_lxc" {
 resource "netbox_virtual_machine_interface" "gozzi_mon_lug_lxc_eth0" {
   virtual_machine_id = netbox_virtual_machine.gozzi_mon_lug_lxc.id
   name               = "eth0"
+}
+
+resource "netbox_virtual_machine_interface" "gozzi_mon_lug_lxc_eth1" {
+  virtual_machine_id = netbox_virtual_machine.gozzi_mon_lug_lxc.id
+  name               = "eth1"
 }
 
 # CODE-14: adopted, previously untracked. Never started (task log shows
@@ -784,7 +789,7 @@ resource "netbox_virtual_machine" "hpelvisor_sensor_debian12" {
   cluster_id   = netbox_cluster.hpelvisor.id
   role_id      = netbox_device_role.vps.id
   platform_id  = netbox_platform.debian.id
-  status       = "offline"
+  status       = "active"
   vcpus        = 4
   memory_mb    = 4096
   disk_size_mb = 51200
@@ -856,7 +861,7 @@ resource "netbox_virtual_machine" "hpelvisor_sensor_ubuntu24" {
   cluster_id   = netbox_cluster.hpelvisor.id
   role_id      = netbox_device_role.vps.id
   platform_id  = netbox_platform.ubuntu.id
-  status       = "offline"
+  status       = "active"
   vcpus        = 4
   memory_mb    = 8192
   disk_size_mb = 44032
@@ -968,13 +973,13 @@ resource "netbox_virtual_machine_interface" "hpelvisor_netbird_lgu_2_lxc_eth0" {
 # CODE-14: adopted, previously untracked. Ran continuously for ~26 days,
 # stopped by a clean vzshutdown that lines up with hpelvisor's own last
 # node reboot - "forgot to restart after maintenance", not abandoned.
-# Imported stopped; restarting is a separate out-of-band action.
+# Originally imported stopped; later enabled at boot (commit 65b7022d).
 resource "netbox_virtual_machine" "hpelvisor_teleport_lxc" {
   name         = local.ips.vm_names.teleport
   cluster_id   = netbox_cluster.hpelvisor.id
   role_id      = netbox_device_role.container.id
   platform_id  = netbox_platform.ubuntu.id
-  status       = "offline"
+  status       = "active"
   vcpus        = 2
   memory_mb    = 4096
   disk_size_mb = 10240
@@ -1211,6 +1216,11 @@ resource "netbox_mac_address" "gozzi_dckbio_1_net0" {
 resource "netbox_mac_address" "gozzi_kubenuc_m2_eth0" {
   mac_address                  = "BC:24:11:63:66:14"
   virtual_machine_interface_id = netbox_virtual_machine_interface.gozzi_kubenuc_m2_eth0.id
+}
+
+resource "netbox_mac_address" "gozzi_kubenuc_w2_eth0" {
+  mac_address                  = "BC:24:11:F9:FF:F6"
+  virtual_machine_interface_id = netbox_virtual_machine_interface.gozzi_kubenuc_w2_eth0.id
 }
 
 resource "netbox_mac_address" "gozzi_dolibarr_eth0" {
