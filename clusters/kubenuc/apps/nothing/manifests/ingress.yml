@@ -1,0 +1,26 @@
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: nothing-ingress
+  namespace: default
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt
+spec:
+  ingressClassName: haproxy
+  rules:
+    # The default keeps an unset variable from producing a catch-all rule with an empty host.
+    - host: ${PHOTOS_HOST:=photos.unset.invalid}
+      http:
+        paths:
+          - path: /
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: nothing-svc
+                port:
+                  number: 8080
+  tls:
+    - hosts:
+        - ${PHOTOS_HOST:=photos.unset.invalid}
+      secretName: photos-tls
