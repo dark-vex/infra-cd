@@ -113,10 +113,10 @@
           - push_hook_script.stat.mode == "0755"
         fail_msg: "push-cert-to-graylog.sh hook missing or wrong permissions"
 
-    - name: Check push hook has the correct input ID and REST endpoints
+    - name: Check push hook has both input IDs and REST endpoints
       ansible.builtin.command:
         cmd: >-
-          grep -q 'GRAYLOG_INPUT_ID="69cfe30fdcfb7e2abf18f3d2"'
+          grep -q 'GRAYLOG_INPUT_IDS=("69cfe30fdcfb7e2abf18f3d2" "6b38311fa52e9427a72396e3")'
           /etc/letsencrypt/renewal-hooks/deploy/push-cert-to-graylog.sh
       changed_when: false
 
