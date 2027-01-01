@@ -40,8 +40,7 @@ module "hpelvisor_teleport_lxc" {
     local.ssh_public_key_new
   ]
 
-  # Deliberately imported stopped, not started - repo owner's explicit
-  # choice (adopt it stopped rather than have Terraform start it).
+  # Originally imported stopped (CODE-14); enabled at boot in commit 65b7022d.
   started       = true
   start_on_boot = true
 
