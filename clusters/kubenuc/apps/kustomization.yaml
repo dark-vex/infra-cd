@@ -48,6 +48,7 @@ resources:
   - portainer/namespace.yml
   - postgresql/deploy.yaml
   - postgresql/namespace.yml
+  - nothing/deploy.yaml
   - reloader/deploy.yaml
   - sso/deploy.yaml
   - sso/namespace.yml

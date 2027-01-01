@@ -1,12 +1,4 @@
 {
-  "enabledPlugins": {
-    "terraform-skill@antonbabenko": true,
-    "frontend-design@claude-plugins-official": false,
-    "grafana-plugins@grafana-skills": false,
-    "grafana-app-sdk@grafana-skills": false,
-    "grafana-k6@grafana-skills": false,
-    "ccc-skills@ccc": false
-  },
   "skillOverrides": {
     "terraform-specialist": "user-invocable-only",
     "terraform-infrastructure": "user-invocable-only",
@@ -27,8 +19,16 @@
     "debugging-strategies": "user-invocable-only",
     "systematic-debugging": "user-invocable-only",
     "linux-troubleshooting": "user-invocable-only",
-    "incident-response-incident-response": "user-invocable-only",
     "incident-response-smart-fix": "user-invocable-only",
     "observability-engineer": "user-invocable-only"
+  },
+  "enabledPlugins": {
+    "terraform-skill@antonbabenko": true,
+    "frontend-design@claude-plugins-official": false,
+    "grafana-plugins@grafana-skills": false,
+    "grafana-app-sdk@grafana-skills": false,
+    "grafana-k6@grafana-skills": false,
+    "ccc-skills@ccc": false,
+    "1password@1password": true
   }
 }

@@ -131,7 +131,7 @@ resource "grafana_rule_group" "active_series_guard" {
 
     annotations = {
       summary     = "Grafana Cloud active series is approaching the 15,000 ingestion-rejection limit"
-      description = "max(grafanacloud_instance_active_series) on grafanacloud-usage has been above 13500 for 6h - within 1,500 series of the tenant's real ingestion-rejection limit of 15,000 (confirmed live via err-mimir-max-active-series 429s, 2026-08-26). This repo's accepted working baseline runs ~11,500-13,300 (see terraform/CLAUDE.md's cardinality-budget discipline and Metrics usage audit sections) - this firing means growth beyond that baseline, not the baseline itself. Check `count by(cluster)({__name__=~\".+\"})` on grafanacloud-prom to find the growth source."
+      description = "max(grafanacloud_instance_active_series) on grafanacloud-usage has been above 13500 for 6h - within 1,500 series of the tenant's real ingestion-rejection limit of 15,000 (confirmed live via err-mimir-max-active-series 429s, 2026-08-26). This repo's accepted working baseline runs ~11,500-13,300 (see the 'Cardinality-budget discipline' section of terraform/CLAUDE.md and the Confluence page 'Grafana Cloud metrics audits (2026)') - this firing means growth beyond that baseline, not the baseline itself. Check `count by(cluster)({__name__=~\".+\"})` on grafanacloud-prom to find the growth source."
     }
 
     notification_settings {

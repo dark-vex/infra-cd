@@ -5,15 +5,15 @@ description: Before adding any new Prometheus scrape target or exporter, check t
 
 # Grafana Cardinality Guard Skill
 
-This repo has a **hard 10K active-series budget** in Grafana Cloud (kubenuc's `grafana-alloy` HelmRelease already carries an extensive `write_relabel_config` drop-list purely to stay under it — see `clusters/kubenuc/apps/grafana-alloy/manifests/release.yml`). Use this skill **before** any PR adds a new Prometheus scrape target, exporter, `ServiceMonitor`, or enables `metrics.enabled` on a chart that was previously unscraped.
+The Grafana Cloud account has a **hard cap of 15,000 active series**, shared by all clusters (Mimir rejects samples above it), and the working ceiling is **13,500**, the `GrafanaCloudActiveSeriesNearLimit` alert threshold (`terraform/CLAUDE.md`, "Cardinality-budget discipline"). kubenuc's `grafana-alloy` HelmRelease already carries an extensive `write_relabel_config` drop-list to stay under it — see `clusters/kubenuc/apps/grafana-alloy/manifests/release.yml`. Use this skill **before** any PR adds a new Prometheus scrape target, exporter, `ServiceMonitor`, or enables `metrics.enabled` on a chart that was previously unscraped.
 
 ## Steps
 
-1. **Query current active series.** Use `mcp__grafana__query_prometheus` against `count({__name__=~".+"})` (or the equivalent cardinality query for this Grafana Cloud stack) to get today's baseline before making any change.
+1. **Query current active series.** Use `mcp__grafana__query_prometheus` on `max(grafanacloud_instance_active_series)` (datasource `grafanacloud-usage`) to get today's baseline before making any change; trust it only if the `alloy-metrics` collector has had no recent restarts (`terraform/CLAUDE.md`, "Cardinality-budget discipline").
 2. **Estimate the delta.** For a new exporter/scrape target, estimate how many distinct series it will add — check the exporter's own `/metrics` endpoint cardinality if reachable, or a documented series count from the exporter's project docs. Multiply by label cardinality if the target has per-pod/per-namespace label dimensions that will fan out.
-3. **Compare against the cap.** If baseline + estimated delta would approach or exceed 10K, this is a blocker, not a nice-to-have fix later.
+3. **Compare against the cap.** If baseline + estimated delta would exceed 13,500, this is a blocker, not a nice-to-have fix later.
 4. **Propose `write_relabel_config` drops.** Follow the existing pattern in `clusters/kubenuc/apps/grafana-alloy/manifests/release.yml`'s `destinations.grafanaCloudMetrics.metricProcessingRules` — each rule is a `write_relabel_config` block with `source_labels`, a `regex`, and `action = "drop"`. Propose the minimal drop-list needed to keep the new target's contribution small (e.g. drop per-container histogram buckets, drop high-cardinality debug/internal metrics) rather than dropping the whole target's metrics wholesale if only some of them matter.
-5. **Mirror to k8s-vms-daniele if relevant** — that cluster has its own, smaller `grafana-alloy` HelmRelease with its own `metricProcessingRules` block; a shared exporter added to both clusters needs the drop-list considered for each independently, since the budgets are not pooled.
+5. **Mirror to k8s-vms-daniele if relevant** — that cluster has its own, smaller `grafana-alloy` HelmRelease with its own `metricProcessingRules` block; a shared exporter added to both clusters needs the drop-list considered for each, since both count against the same account-wide cap.
 
 ## When this skill gates other work
 

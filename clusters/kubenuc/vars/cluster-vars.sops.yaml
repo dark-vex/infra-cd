@@ -16,6 +16,7 @@ metadata:
 stringData:
     NEXTCLOUD_HOST: ENC[AES256_GCM,data:fqsa8OrKEeuzWt6MFCcY,iv:M4FFIR4ka3t0TWKPUJQKjCPdkykaDPzUep8oaqi3ms4=,tag:HO+NasXqG4Ojm9cg7BQscA==,type:str]
     HARBOR_HOST: ENC[AES256_GCM,data:qeK799LtYzRFDgHFX59tBg==,iv:HQ/dWtjgIEHZI5Jvlz2EWBdpoYp21yhmB7uJfPUxb0o=,tag:nG/yqSO5uGMbTLBLD7RIOA==,type:str]
+    PHOTOS_HOST: ENC[AES256_GCM,data:Ggv257oAiystSyWjzuhBYg==,iv:JU+WqG00+Pisnmof0p/XxzGoedxqMS1FKFyAyQBUzv8=,tag:xhfl94pSGFNn5QO8ZDHREQ==,type:str]
     HARBOR_URL: ENC[AES256_GCM,data:FI3VOabaDuNG1xRsgLHFSmUY84+9Yy8c,iv:gFAI9HQ/1N1wW3nWktshpNOARPlTxVRKfgiyqPlJkL4=,tag:ZcmaAGefZixKSyxL5a7n9w==,type:str]
     JELLYFIN_HOST: ENC[AES256_GCM,data:5AQSvoe48OFUHNzv,iv:GreKQf4/1tKc2jYJ/Ilerw4O22VKUVo63QjL2Tjlyyk=,tag:sPN2NwEXkdH71bhzTbseEw==,type:str]
     PORTAINER_HOST: ENC[AES256_GCM,data:WyO0exE/79xBj7OL1RU7TvQRBA==,iv:l+AIbucOOeIaHsCFphGF+fN0/Al//KkOveJ1ZW7OeVs=,tag:5ZHqNqIlBjcjo9X3FUOc8Q==,type:str]
@@ -50,7 +51,7 @@ sops:
             btx6o7JjwbpuCeCpjSnbS3HpgIeVjhGZFTDrmMeUnGkELR6f4bzFQw==
             -----END AGE ENCRYPTED FILE-----
           recipient: age1urueyg74faq6nwrssl24rty27p9f7xpalmkl3wqghcwzl4wfhvqsepxxj9
-    lastmodified: "2026-12-19T22:35:17Z"
-    mac: ENC[AES256_GCM,data:2LprGoay2iypb6zobd46+eGJQV0jlUzx4ys71W/IrHiGR44J57lufGRfxeQWyEd29MCoy1rNV5Ap1YicLaeaosh6uz58hfsu2naa0gBqSOnPfuOXrJUpM9eszaZY0X6ARK1MPSfckpiPljwFshjf0pYJUGB7IkiJFRpJDda567Y=,iv:dmhrNyrAorpQHk7OI3M6mNYsETzA8r/Xr0YoJgyt5nc=,tag:c3Ok3NgbiKUE9AD50OUVrw==,type:str]
+    lastmodified: "2027-01-01T12:44:09Z"
+    mac: ENC[AES256_GCM,data:lTVeYaCy40punt+OAwuYpLVfpCTJoArNlFsFpEDN6+JVqWYNj477wTm4nbCUpRLShYOqfBOUeiIYAHnQuX2XRNXgr2hQo8ldeQq+rupj74pbNVVVLEDC7LqpRsL2vpnG5+TGzOsPoODzP2oZverHuhoaQ8CSLyEKhPjbJ1ZDNKQ=,iv:oS5X1E9r4ZkkpVeazsk5uT4WbJ0XbRp/00SOdPDoXFQ=,tag:vPjaYlxwLwpfmNISrW6ytw==,type:str]
     unencrypted_suffix: _unencrypted
     version: 3.13.3

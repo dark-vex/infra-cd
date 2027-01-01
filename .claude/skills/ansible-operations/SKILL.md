@@ -9,13 +9,14 @@ paths: ansible/**
 
 ## Execution default: AWX via `scripts/awx-run.py` (CODE-170)
 
-Live playbook runs **default to AWX**, not local `ansible-playbook`: run the `-check` template first, review the diff, then run `-apply` with `--check-job <check-job-id> --confirm-apply`. Local `ansible-playbook` via `ansible-agent` is only for Molecule testing (mandatory), `ansible-lint`, `--syntax-check`, and the documented exceptions in `ansible/CLAUDE.md` (bootstrap before AWX access, unreachable/Teleport-only hosts, break-glass recovery, and unmigrated roles). Never dump decrypted inventory to disk, and always set `no_log: true` and `diff: false` on secret-bearing tasks.
+Live playbook runs **default to AWX**, not local `ansible-playbook`: launch the `<template>-workflow` (project sync → check → Approval Node → apply); an admin/approver reviews the check output and approves. Direct `-check` then `-apply --check-job <id> --confirm-apply` is for AWX administrators and break-glass recovery only (`ansible/CLAUDE.md`, "Running Playbooks"). Local `ansible-playbook` via `ansible-agent` is only for Molecule testing (mandatory), `ansible-lint`, `--syntax-check`, and the documented exceptions in `ansible/CLAUDE.md` (bootstrap before AWX access, unreachable/Teleport-only hosts, break-glass recovery, and unmigrated roles). Never dump decrypted inventory to disk, and always set `no_log: true` and `diff: false` on secret-bearing tasks.
 
 ```bash
 export AWX_URL="$(op read 'op://<vault>/<awx-item>/url')"
 export AWX_TOKEN="$(op read 'op://<vault>/<awx-item>/token')"
-scripts/awx-run.py launch <template>-check [--limit <host>] [--survey key=value]
-scripts/awx-run.py launch <template>-apply --check-job <check-job-id> --confirm-apply [--limit <host>] [--survey key=value]
+scripts/awx-run.py launch-workflow <template>-workflow [--limit <host>] [--survey key=value]
+scripts/awx-run.py approve-workflow <approval-id> --approve   # admin/approver, after reviewing the check
+scripts/awx-run.py follow-workflow <workflow-job-id>
 ```
 
 ## Hard rule: Molecule is mandatory
@@ -165,7 +166,7 @@ Verify **file existence + permissions**, **package installation**, and **service
 
 ## Running Molecule via ansible-agent
 
-Prefer dispatching to `ansible-agent` via the Agent tool (`subagent_type: ansible-agent`) over running these commands directly with Bash — it's the real Task-tool path the agent is defined for, not a manual fallback.
+`ansible-agent` (Agent tool, `subagent_type: ansible-agent`) runs Molecule in its container. Hand it a full `molecule test` run, whose output is long; run a single `ansible-lint` or `--syntax-check` yourself. Brief it once and don't redo its work.
 
 The `ansible-agent` container has `molecule`, `molecule-plugins[docker]`, and Docker CLI pre-installed. The host Docker socket is mounted, so Molecule manages test containers from inside the agent.
 

@@ -13,22 +13,6 @@
 #   Recommended model (reasoning): ollama pull deepseek-r1:32b-qwen-distill-q8_0  (~34GB)
 
 services:
-  terraform-agent:
-    build:
-      context: ./terraform
-      dockerfile: Dockerfile
-    image: infra-cd-terraform-agent:latest
-    container_name: infra-cd-terraform
-    volumes:
-      - ../../terraform:/workspace/terraform:ro
-      - terraform-cache:/root/.terraform.d
-    environment:
-      - TF_CLI_ARGS_plan=-compact-warnings
-      - OLLAMA_HOST=${OLLAMA_HOST:-http://host.docker.internal:11434}
-    working_dir: /workspace/terraform
-    restart: unless-stopped
-    command: ["sleep", "infinity"]
-
   kubernetes-agent:
     build:
       context: ./kubernetes
@@ -103,7 +87,3 @@ services:
     working_dir: /workspace/ansible
     restart: unless-stopped
     command: ["sleep", "infinity"]
-
-volumes:
-  terraform-cache:
-    driver: local
