@@ -1,5 +1,5 @@
 ansible_host: ENC[AES256_GCM,data:S3NISoj1vg9bC8k=,iv:7L6zlEQUKGetkYBGX8/HUtR6BCAU3USlmoays17sR3M=,tag:lugZ/i5cuZpaXOPZebVMYQ==,type:str]
-graylog_otlp_endpoint_override: ENC[AES256_GCM,data:2YvSNpZHZqeyEKQlonKgUWI=,iv:MkM7FTWO4LGFoVi7d24M9YlPMkhENJrP/DhBk9S2Ors=,tag:PeRcZlfLVAH+3eHWuBvmcg==,type:str]
+graylog_otlp_endpoint_override: ENC[AES256_GCM,data:AoBPfEKoZFGDVxRgDoc3p30=,iv:3LM2FvpxGWLtPxjCmh4W45/KIpzMoqnlT90kzhFeTpI=,tag:JoaMG1T8tCoQnBBZFnTnmA==,type:str]
 sops:
     age:
         - enc: |
@@ -20,7 +20,7 @@ sops:
             KDMOP6XtzvPtUfklUN2khB3W2ddlJCbOq0njkOcftyrJQFMcK4Pmcg==
             -----END AGE ENCRYPTED FILE-----
           recipient: age1n06yuugkyqaet6g6hz7vjryktvd6e7jan92m5n73x7nvr3frty3ssz9pdy
-    lastmodified: "2026-12-30T19:49:26Z"
-    mac: ENC[AES256_GCM,data:YelsQ/awbC3/MyGUEIcbsZpgKwO3hXrg5emGwzHaeAJCQVVsDSB2Y0pcsKUlEj0gA2i08Gny979OMOWY1R5ydMya7yrGq9K9TaryXELgyFJIqEyC7eZt6X7xj38MQzVm/2grn3KwtK5AXJU3eT1H1OFNiYx1YGEaBAkuuwTbmQI=,iv:avcQAm4qVx7Dlfgofff5ivowd7Xg3H1eJAxDt2PUa84=,tag:RkdczH162iVbKw+LyqpxIQ==,type:str]
+    lastmodified: "2027-01-01T23:13:22Z"
+    mac: ENC[AES256_GCM,data:h0ARu0/0eH/MeOIxZ6QWiH2nNb3PkC9tUjELppnzqbEpbMClTGqW6NIvT/g0qagLq5adMDuxOJA1iYWpiV2mMXKhL1vQ7Zm7q9pq6OE7JGaPPB2UZ5gT8Zoq1x9L4KvYsWYMizgfRNfiwY9WnWhWMvm3BlAl1z9yEcxdZgCowIU=,iv:TZUzQMcZ9Gduz1rS/80wxuzabpFA2SFP1AYpP6Go9pU=,tag:kVXBqWQ06a1PPCo+X1c5cQ==,type:str]
     unencrypted_suffix: _unencrypted
     version: 3.13.3

@@ -32,7 +32,9 @@ graylog_cert_renewal_api_base_url: "http://127.0.0.1:9000/api"
 # Graylog MCP `list_inputs` tool (2026-07-21). Not sensitive -- it's an
 # internal object ID, not a credential -- but re-confirm it hasn't changed
 # if this input is ever recreated rather than edited in place.
-graylog_cert_renewal_otel_input_id: "69cfe30fdcfb7e2abf18f3d2"
+graylog_cert_renewal_otel_input_ids:
+  - "69cfe30fdcfb7e2abf18f3d2"  # kubernetes-opentelemetry (:4317)
+  - "6b38311fa52e9427a72396e3"  # ansible-opentelemetry (:4319, CODE-165)
 
 # Certbot's own live-cert directory -- named after the domain the cert was
 # issued for, which is why this is NOT defaulted here: hardcoding it would
