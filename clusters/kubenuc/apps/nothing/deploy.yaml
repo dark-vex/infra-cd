@@ -1,0 +1,36 @@
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: nothing-secrets
+  namespace: flux-system
+spec:
+  targetNamespace: default
+  interval: 15m
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  path: ./clusters/kubenuc/apps/nothing/secrets
+  prune: true
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: nothing
+  namespace: flux-system
+spec:
+  dependsOn:
+    - name: cluster-vars
+    - name: nothing-secrets
+  targetNamespace: default
+  interval: 15m
+  sourceRef:
+    kind: GitRepository
+    name: flux-system
+  path: ./clusters/kubenuc/apps/nothing/manifests
+  # Adopted from objects created by hand; removing this app must not delete them by surprise.
+  prune: false
+  postBuild:
+    substituteFrom:
+      - kind: Secret
+        name: cluster-vars

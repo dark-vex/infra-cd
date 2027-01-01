@@ -17,12 +17,12 @@ Use this skill whenever an application in `kubenuc` or `k8s-vms-daniele` is repo
 ### 2. Logs
 
 - **kubenuc**: query **Graylog MCP first** (local, free, Grafana Alloy ships OTLP logs there at info level and above). Fall back to `mcp__grafana__query_loki_logs` only for logs that Graylog's info-level filter drops, or when you need a specific LogQL pattern.
-- **k8s-vms-daniele**: **Loki only** — this cluster has no Graylog feed, so `mcp__grafana__query_loki_logs` is the sole source.
+- **k8s-vms-daniele**: info-level and unset-severity pod logs go to Graylog (CODE-120), warnings and errors to Loki — query Graylog for info-level lines and `mcp__grafana__query_loki_logs` for warn and above.
 - **Pod never started / nothing in any log pipeline**: reach for direct cluster access. Prefer the user-level `kubernetes-mcp-server` (read-only, one context per cluster — select the right one via its `configuration_contexts_list`/`configuration_view` tools) for quick lookups: `pods_get`, `resources_get`, `events_list`, `pods_log`. Reserve the `kubernetes-agent` subagent for anything needing `kubectl describe`/`get events --sort-by`/`logs --previous` combined with write-adjacent `kubectl`/`helm`/`flux`/`kustomize` operations, or Docker-isolated `exec`.
 
 ### 3. Metrics (both clusters)
 
-- Use `mcp__grafana__query_prometheus`, always scoped with `cluster=` and `namespace=` labels — this environment has a hard 10K active-series budget in Grafana Cloud, unscoped queries are wasteful and slow.
+- Use `mcp__grafana__query_prometheus`, always scoped with `cluster=` and `namespace=` labels — the Grafana Cloud account is close to its 15,000 active-series cap, and unscoped queries are wasteful and slow.
 - Before writing a new PromQL query, call `mcp__grafana__search_dashboards` — there may already be a dashboard covering this app or its underlying component (postgres, redis, ingress).
 
 ### 4. Flux / GitOps state

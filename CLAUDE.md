@@ -24,7 +24,7 @@
 
 ## Secrets Management
 
-This repository uses **1Password** for most secrets, and **SOPS** (age-encrypted, `carlpett/sops` Terraform provider) for a subset of Terraform-only, stack-local, non-credential values — hostnames, zone/tunnel IDs, IP addresses. See `terraform/CLAUDE.md` for the per-stack breakdown of which provider each Terraform stack uses.
+This repository uses **1Password** for most secrets, and **SOPS** (age-encrypted) for values that must live in git but not in plaintext: each cluster's Flux `cluster-vars`, Ansible inventory `host_vars`, the e2e test credentials under `clusters/kubenuc-test/test-credentials/`, the Zabbix TLS-PSK master (`ansible/CLAUDE.md`), and Terraform-only, stack-local, non-credential values (hostnames, zone/tunnel IDs, IP addresses; `carlpett/sops` provider). See `terraform/CLAUDE.md` for the per-stack breakdown of which provider each Terraform stack uses.
 
 - **Kubernetes secrets:** 1Password Operator syncs secrets as Kubernetes `Secret` resources via `OnePasswordItem` CRDs
 - **Terraform secrets:** 1Password Terraform provider or the SOPS provider (per-stack, see `terraform/CLAUDE.md`) reads secrets at plan/apply time
@@ -77,7 +77,7 @@ Types: `feat`, `fix`, `chore`, `docs`, `refactor`, `test`, `ci`
 ## Key Rules for AI Assistants
 
 1. **GitOps is the source of truth** — all cluster state changes must go through git, never `kubectl apply` directly in production
-2. **Never commit secrets** — use 1Password references only
+2. **Never commit secrets** — credentials come from 1Password references; SOPS only for the cases listed under Secrets Management
 3. **Run `terraform fmt`** before any Terraform commit
 4. **Respect `dependsOn` chains** — storage → database → application ordering is intentional
 5. **YAML validation** — all YAML must pass the `check-yaml` pre-commit hook
@@ -95,6 +95,7 @@ Types: `feat`, `fix`, `chore`, `docs`, `refactor`, `test`, `ci`
 Detailed conventions are in nested `CLAUDE.md` files, auto-loaded when working in those directories:
 
 - `clusters/CLAUDE.md` — Kubernetes clusters, FluxCD conventions, cluster CI workflows
-- `clusters/kubenuc/CLAUDE.md` — BetterStack bridge (Nextcloud maintenance alerting)
+- `clusters/kubenuc/CLAUDE.md` — BetterStack bridge, per-app gotchas, Ansible-managed node config, PDB policy
+- `clusters/k8s-vms-daniele/CLAUDE.md`, `clusters/k3s-rabbit/CLAUDE.md`, `clusters/oc-ampere/CLAUDE.md` — per-cluster gotchas and CI e2e coverage
 - `terraform/CLAUDE.md` — Terraform conventions, provider patterns, CI workflows
 - `ansible/CLAUDE.md` — Ansible conventions, Molecule testing requirements

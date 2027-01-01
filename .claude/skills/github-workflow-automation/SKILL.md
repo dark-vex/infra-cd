@@ -70,8 +70,8 @@ jobs:
             const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 
             const response = await client.messages.create({
-              model: "claude-3-sonnet-20240229",
-              max_tokens: 4096,
+              model: "claude-opus-5-6",
+              max_tokens: 16000,
               messages: [{
                 role: "user",
                 content: `Review this PR diff and provide feedback:
@@ -95,7 +95,7 @@ jobs:
               owner: context.repo.owner,
               repo: context.repo.repo,
               pull_number: context.issue.number,
-              body: response.content[0].text,
+              body: response.content.filter(b => b.type === "text").map(b => b.text).join("\n"),
               event: 'COMMENT'
             });
         env:
