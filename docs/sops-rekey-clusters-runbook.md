@@ -504,27 +504,34 @@ Then clean up local key and Connect files:
 
 ## Post-Slack-webhook-rotation alert-path test
 
-Whenever the shared Slack incoming webhook (`vaults/k8s_secrets/items/slack-url`) is rotated — whether during or
-alongside a re-key — **verify every live alert path before deleting the old webhook URL** (never print the webhook
-URL, tokens, or Secret data):
+Whenever a Slack incoming webhook (`slack-url` for Grafana, `slack-url-graylog` for Graylog, or
+`slack-url-flux-{kubenuc,k8s-vms-daniele,k3s-rabbit}` for FluxCD; split per consumer in CODE-165) is rotated —
+whether during or alongside a re-key — **verify the affected live alert path(s) before deleting the old webhook
+URL** (never print the webhook URL, tokens, or Secret data):
 
 1. **Grafana Cloud contact point (`kubenuc` and `k8s-vms-daniele` alerts, including `flux-freshness-guard`):**
    Open Grafana UI → **Alerting** → **Contact points** → `infra-slack` → **Test**, and confirm the test message
-   arrives in `#infrastructure`. (Wait for Terraform to apply the new webhook URL first if rotated outside the UI.)
+   arrives in `#infrastructure`. (Wait for Terraform to apply the new `slack-url` webhook URL first if rotated
+   outside the UI.)
 2. **Flux `notification-controller` (`kubenuc`, `k8s-vms-daniele`, and `k3s-rabbit`):**
-   First confirm the synced `flux-system/slack-url` Secret matches the rotated 1Password item **without printing
-   either value** (compares SHA-256 digests locally in memory), then check `Provider/slack`,
-   `Alert/fluxcd-notifications`, and **redacted** `notification-controller` logs (raw logs can contain webhook URLs
-   or proxy credentials):
+   First confirm each synced `flux-system/slack-url` Secret matches its cluster's dedicated 1Password item
+   (`slack-url-flux-<cluster>`) **without printing either value** (compares SHA-256 digests locally in memory),
+   then check `Provider/slack`, `Alert/fluxcd-notifications`, and **redacted** `notification-controller` logs (raw
+   logs can contain webhook URLs or proxy credentials):
    ```sh
-   for CTX in YOUR_KUBENUC_CTX YOUR_K8S_VMS_CTX YOUR_K3S_RABBIT_CTX; do
-     echo "=== $CTX ==="
+   for PAIR in \
+     "YOUR_KUBENUC_CTX:slack-url-flux-kubenuc" \
+     "YOUR_K8S_VMS_CTX:slack-url-flux-k8s-vms-daniele" \
+     "YOUR_K3S_RABBIT_CTX:slack-url-flux-k3s-rabbit"; do
+     CTX="${PAIR%%:*}"
+     ITEM="${PAIR#*:}"
+     echo "=== $CTX ($ITEM) ==="
      python3 scripts/sops-rekey-gates.py compare-op-field \
        --context "$CTX" \
        --namespace flux-system \
        --entry slack-url \
        --field address \
-       --op-ref "op://k8s_secrets/slack-url/address"
+       --op-ref "op://k8s_secrets/$ITEM/address"
      kubectl --context "$CTX" -n flux-system get provider slack -o wide
      kubectl --context "$CTX" -n flux-system get alert fluxcd-notifications -o wide
      kubectl --context "$CTX" -n flux-system logs deploy/notification-controller --since=15m \

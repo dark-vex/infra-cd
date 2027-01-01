@@ -71,7 +71,7 @@ Apply these rules for every command or interactive session referenced below:
 | 23 | Portainer `env-7` NAS Secrets (`minio`, `seaweedfs`, `acme-nas-certificate`) | CODE-140 | `terraform/portainer` | Check S3 clients & CF token overlap | High (NAS window Fri ~21:00–Mon 10:00 local only) | Todo |
 | 24 | Portainer `env-6/grafana-unifi` unused `password` | CODE-140 | `terraform/portainer` | Check upstream (likely UniFi) — value was in HCP state | Low–Medium (rotate at source if valid, then drop field) | Todo |
 | 25 | Shared LXC Root Password (`lxc_access`) | CODE-140 | `terraform/proxmox/{rabbit,gozzi-hpelvisor}` (+ removed `ec200`) | 17 declared LXCs (8 `started=true`, 9 `started=false`) | Medium (TF ignores changes; rotate out-of-band on LXCs) | Todo |
-| 26 | Slack Incoming Webhooks (all 10 consumers) | CODE-140 | `terraform/grafana`, `terraform/portainer` | Graylog Ansible, FluxCD x3, Falco x2, AWX UI | Medium (alerting dark if old URL deleted before all 10 switch) | Todo |
+| 26 | Slack Incoming Webhooks (all 10 consumers; split per consumer in CODE-165) | CODE-140 / 165 | `terraform/grafana` (`slack-url`), `terraform/portainer` | Graylog (`slack-url-graylog`), FluxCD (`slack-url-flux-{kubenuc,k8s-vms-daniele,k3s-rabbit}`), Falco x2, AWX UI | Low–Medium (each consumer rotates independently) | Split |
 | — | 1Password Connect (`OP_TOKEN`) & GH Secrets | CODE-136 | All 1P-using stacks | K8s 1P Operator, Ansible | Reference CODE-136 (`OP_TOKEN` rotated 2026-12-13) | Done / CODE-136 |
 
 ---
@@ -451,34 +451,34 @@ All 7 `Portainer-Stack-*` items are read via `data.onepassword_item.stack_env` (
    - `terraform/grafana/alerting.tf:44-57`: item read at `alerting.tf:44` (title `slack-url`, field `hostname` / `address`) → `grafana_contact_point.infra_slack` (5 rule groups, 10 alert rules). Caveat (`terraform/CLAUDE.md:99`): `.hostname` is not schema-marked sensitive by the 1P provider; keep wired directly into sensitive `slack.url`.
    - `terraform/portainer/stacks.tf:34,50`: `Portainer-Stack-env8-bareos` and `Portainer-Stack-env6-bareos` (`SLACK_WEBHOOK_URL`).
 3. **All other consumers (complete repo-wide sweep — 10 total consumers across 4 groups):**
-   - **Group A — Shared `slack-url` item (5 consumers):**
-     1. Grafana Cloud (`terraform/grafana/alerting.tf:44-57`).
-     2. Graylog mail alerting (`ansible/graylog-alerting/group_vars/graylog_alerting.yml:14-18`, `playbook.yml:51-57`, `tasks/main.yml:112-187`, notification `MailAlertsSlack`). **Gotcha (`tasks/main.yml:142-157`):** Graylog masks `webhook_url` on GET, so normal playbook runs skip updating it — **must run with `-e graylog_alerting_update_webhook=true`**.
-     3. FluxCD on `kubenuc` (`clusters/kubenuc/apps/fluxcd/secrets/slack-secret.yml:4-7` → `notifications.yaml`).
-     4. FluxCD on `k8s-vms-daniele` (`clusters/k8s-vms-daniele/apps/fluxcd/secrets/slack-secret.yml:4-7` → `notifications.yaml`).
-     5. FluxCD on `k3s-rabbit` (`clusters/k3s-rabbit/apps/fluxcd/secrets/slack-secret.yml:4-7` → `notifications.yaml`).
-   - **Group B — Falcosidekick (2 per-cluster items, field `slack-webhook-url`; check if same URL as `slack-url`):**
+   - **Group A — Dedicated per-consumer items (split from shared `slack-url` in CODE-165; 5 consumers):**
+     1. Grafana Cloud (`terraform/grafana/alerting.tf:44-57`, keeps item `slack-url`, field `hostname` / `address`).
+     2. Graylog mail alerting (`ansible/graylog-alerting/group_vars/graylog_alerting.yml:13-18`, `playbook.yml:51-57`, `tasks/main.yml:112-187`, dedicated item `slack-url-graylog`, field `address`, notification `MailAlertsSlack`). **Gotcha (`tasks/main.yml:142-157`):** Graylog masks `webhook_url` on GET, so normal playbook runs skip updating it — **must run with `-e graylog_alerting_update_webhook=true`**.
+     3. FluxCD on `kubenuc` (`clusters/kubenuc/apps/fluxcd/secrets/slack-secret.yml:4-7`, item `slack-url-flux-kubenuc` → K8s Secret `slack-url` → `notifications.yaml`).
+     4. FluxCD on `k8s-vms-daniele` (`clusters/k8s-vms-daniele/apps/fluxcd/secrets/slack-secret.yml:4-7`, item `slack-url-flux-k8s-vms-daniele` → K8s Secret `slack-url` → `notifications.yaml`).
+     5. FluxCD on `k3s-rabbit` (`clusters/k3s-rabbit/apps/fluxcd/secrets/slack-secret.yml:4-7`, item `slack-url-flux-k3s-rabbit` → K8s Secret `slack-url` → `notifications.yaml`).
+   - **Group B — Falcosidekick (2 per-cluster items, field `slack-webhook-url`; verified distinct 2026-12-18):**
      6. `kubenuc` (`clusters/kubenuc/apps/falco/secrets/falcosidekick-credentials.yml:4-7`, item `Falcosidekick_kubenuc` → `manifests/release.yml:33-37,176-177`).
      7. `k8s-vms-daniele` (`clusters/k8s-vms-daniele/apps/falco/secrets/falcosidekick-credentials.yml:4-7`, item `Falcosidekick_k8s-vms-daniele` → `manifests/release.yml:33-37,106-107`).
      - **Gotcha:** Injected via Flux `HelmRelease` `valuesFrom` (no Reloader on `falco`); after 1P Operator syncs the Secret, you **must** run `flux reconcile hr falco -n falco --force` and verify `falco-falcosidekick` pod restart.
-   - **Group C — Portainer Bareos (2 items):**
+   - **Group C — Portainer Bareos (2 items; verified distinct 2026-12-18):**
      8. `env-6/bareos` (`Portainer-Stack-env6-bareos` `SLACK_WEBHOOK_URL`).
      9. `env-8/bareos` (`Portainer-Stack-env8-bareos` `SLACK_WEBHOOK_URL`).
    - **Group D — Out-of-band AWX UI:**
      10. AWX notification template `Slack-Notifications` (referenced at `ansible/awx-zabbix-bootstrap/playbook.yml:32,86`, `tasks/main.yml:363,425,479,540`; managed in AWX UI, not provisioned by git).
    - *(Ruled out: Alertmanager is not deployed; BetterStack bridge uses BetterStack API v2; GitHub Actions workflows have 0 Slack webhooks.)*
-4. **How to rotate at the vendor:** In the **Slack App management console** → **Incoming Webhooks → Add New Webhook to Workspace** targeting the same channel (verified against Slack docs — modern Slack Apps allow **multiple concurrent webhook URLs** to the same channel for full overlap; optionally mint separate URLs per consumer group to shrink future blast radius). If using a legacy custom integration (no dual URL), create a modern Slack App Incoming Webhook for the channel first, migrate all consumers, then delete the legacy integration.
-5. **Where the new value goes (propagate to EVERY consumer before deleting the old URL):**
-   1. Update `slack-url` (`address`) in 1Password (+ `Falcosidekick_kubenuc`/`Falcosidekick_k8s-vms-daniele` if sharing the URL, + `Portainer-Stack-env{6,8}-bareos` `SLACK_WEBHOOK_URL`).
-   2. Restart 1Password Connect.
+4. **How to rotate at the vendor:** In the **Slack App management console** → **Incoming Webhooks → Add New Webhook to Workspace** targeting the same channel (verified against Slack docs — modern Slack Apps allow **multiple concurrent webhook URLs** to the same channel for full overlap; each consumer now has its own dedicated URL and 1Password item). If using a legacy custom integration (no dual URL), create a modern Slack App Incoming Webhook for the channel first, migrate the consumer, then delete the legacy integration.
+5. **Where the new value goes (rotate per consumer independently before deleting its old URL):**
+   1. Update that consumer's dedicated 1Password item (`slack-url` for Grafana, `slack-url-graylog` for Graylog, `slack-url-flux-{kubenuc,k8s-vms-daniele,k3s-rabbit}` for FluxCD, `Falcosidekick_{kubenuc,k8s-vms-daniele}`, or `Portainer-Stack-env{6,8}-bareos` `SLACK_WEBHOOK_URL`).
+   2. Restart 1Password Connect (required for Terraform `terraform/grafana` and `terraform/portainer`).
    3. **Grafana:** `terraform apply` in `terraform/grafana/` (daily `terraform-grafana-drift.yml` reports drift until applied).
    4. **Graylog:** `ansible-playbook -i inventory.yml playbook.yml -e graylog_alerting_update_webhook=true` in `ansible/graylog-alerting/`.
-   5. **FluxCD (3 clusters):** wait for 1P Operator sync (~10m) and verify `Secret/slack-url` `resourceVersion` bumps in `flux-system` (`notification-controller` reads dynamically, no restart needed).
-   6. **Falco (2 clusters, if shared):** after Secret sync, run `flux reconcile hr falco -n falco --force` and confirm `deploy/falco-falcosidekick` rolled.
+   5. **FluxCD (per cluster):** wait for 1P Operator sync (~10m) and verify `Secret/slack-url` `resourceVersion` bumps in `flux-system` (`notification-controller` reads dynamically, no restart needed).
+   6. **Falco (per cluster):** after Secret sync, run `flux reconcile hr falco -n falco --force` and confirm `deploy/falco-falcosidekick` rolled.
    7. **Portainer Bareos:** `terraform apply` in `terraform/portainer/`.
    8. **AWX UI:** Administration → Notifications → `Slack-Notifications` → update webhook URL.
-6. **Proof it works:** Trigger a test notification from **each** consumer (Grafana UI → Contact points → `infra-slack` → Test; Graylog UI → `MailAlertsSlack` → Execute Test Notification; FluxCD event; Falcosidekick startup log + benign test warning; Bareos test notification; AWX UI → Test) and verify every message arrives in Slack.
-7. **Order and blast radius:** Wave 3. Medium blast radius (alerting goes silent if old URL is deleted before all 10 consumers are switched). Zero downtime with modern Slack App overlap.
+6. **Proof it works:** Trigger a test notification from the rotated consumer (Grafana UI → Contact points → `infra-slack` → Test; Graylog UI → `MailAlertsSlack` → Execute Test Notification; FluxCD event; Falcosidekick startup log + benign test warning; Bareos test notification; AWX UI → Test) and verify the message arrives in Slack.
+7. **Order and blast radius:** Wave 3 / CODE-165 Wave 1A. Low blast radius per consumer now that webhooks are split; zero downtime with modern Slack App overlap.
 8. **Done = revoke the old one:** In the **Slack App management console** → **Incoming Webhooks**, click the Trash icon on the old webhook URL (revocation is immediate) and confirm it no longer appears under *Webhook URLs for Your Workspace* (if also verifying `404`/`410` via CLI, read the URL from stdin per *Handling a Credential Safely* rather than inline on the command line).
 
 ---

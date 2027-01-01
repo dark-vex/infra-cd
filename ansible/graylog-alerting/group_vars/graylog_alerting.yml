@@ -10,9 +10,9 @@ graylog_alerting_no_log: true
 graylog_alerting_token_1password_vault: "k8s_secrets"
 graylog_alerting_token_1password_item: "graylog-alerting-token"
 
-# Same Slack webhook item as terraform/grafana/alerting.tf (infra-slack).
-graylog_alerting_webhook_1password_vault: "66qfxcmgwlhutunx6slav6fyve"
-graylog_alerting_webhook_1password_item: "hvl3ggxc2qphqc3h434svskhka"  # gitleaks:allow (1Password item id, not a secret)
+# Dedicated Slack webhook item `slack-url-graylog` (split from `slack-url` in CODE-165).
+graylog_alerting_webhook_1password_vault: "k8s_secrets"
+graylog_alerting_webhook_1password_item: "slack-url-graylog"
 graylog_alerting_webhook_1password_field: "address"
 graylog_alerting_webhook_prefix: "https://hooks.slack.com/"
 graylog_alerting_update_webhook: false
