@@ -33,3 +33,24 @@ spec:
         - op: replace
           path: /spec/values/deployment/replicas
           value: 1
+---
+# CI only. The Robot Framework ingress test fails when the cluster has no Ingress,
+# and no other baseline app of the e2e run defines one. Production has none here.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: error-pages
+  namespace: error-pages
+spec:
+  ingressClassName: haproxy
+  rules:
+    - host: error-pages.ci.invalid
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: error-pages
+                port:
+                  number: 8080
