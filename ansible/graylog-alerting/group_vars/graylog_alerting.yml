@@ -8,7 +8,7 @@ graylog_alerting_api_base_url: "http://127.0.0.1:9000/api"
 graylog_alerting_no_log: true
 
 graylog_alerting_token_1password_vault: "k8s_secrets"
-graylog_alerting_token_1password_item: "graylog-cert-push-token"
+graylog_alerting_token_1password_item: "graylog-alerting-token"
 
 # Same Slack webhook item as terraform/grafana/alerting.tf (infra-slack).
 graylog_alerting_webhook_1password_vault: "66qfxcmgwlhutunx6slav6fyve"

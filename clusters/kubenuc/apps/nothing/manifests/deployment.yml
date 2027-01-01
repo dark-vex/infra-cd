@@ -17,6 +17,8 @@ spec:
       labels:
         app: nothing
     spec:
+      imagePullSecrets:
+        - name: nothing-pull-secret
       containers:
         - name: nothing
           image: ${HARBOR_HOST}/library/nothing:latest
