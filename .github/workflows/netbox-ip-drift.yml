@@ -100,7 +100,7 @@ jobs:
           {
             echo "summary<<${delim}"
             if [ -f "$summary_file" ]; then
-              grep -E '^(drift|missing|unreachable): (vms\.rtmp1_vm|vms\.debian_desktop|vms\.sophosxg_vm|vms\.docker_vm)$' "$summary_file" || true
+              grep -E '^(drift|missing|unreachable): (vms\.rtmp1_vm|vms\.debian_desktop|vms\.docker_vm)$' "$summary_file" || true
             fi
             echo "${delim}"
           } >> "$GITHUB_OUTPUT"
@@ -170,7 +170,7 @@ jobs:
           {
             echo "summary<<${delim}"
             if [ -f "$summary_file" ]; then
-              grep -E '^(drift|missing|unreachable): (vms\.sensor_debian12|vms\.pelican_game|vms\.sensor_ubuntu24|vms\.amp_game)$' "$summary_file" || true
+              grep -E '^(drift|missing|unreachable): (vms\.sensor_debian12|vms\.sensor_ubuntu24)$' "$summary_file" || true
             fi
             echo "${delim}"
           } >> "$GITHUB_OUTPUT"
@@ -204,7 +204,7 @@ jobs:
               return 'error'
             }
             const allowedStatuses = new Set(['drift', 'missing', 'unreachable'])
-            const allowedKeys = new Set(['vms.rtmp1_vm', 'vms.debian_desktop', 'vms.sophosxg_vm', 'vms.docker_vm', 'vms.sensor_debian12', 'vms.pelican_game', 'vms.sensor_ubuntu24', 'vms.amp_game'])
+            const allowedKeys = new Set(['vms.rtmp1_vm', 'vms.debian_desktop', 'vms.docker_vm', 'vms.sensor_debian12', 'vms.sensor_ubuntu24'])
             const safeLines = (raw) => {
               return (raw || '')
                 .split(/\r?\n/)
