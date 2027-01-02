@@ -19,9 +19,10 @@ locals {
       source_id = tonumber(portainer_gitops_source.compose.id)
     }
     "env-8/bareos" = {
-      env       = "env_8"
-      source_id = tonumber(portainer_gitops_source.compose.id)
-      env_item  = "Portainer-Stack-env8-bareos"
+      env            = "env_8"
+      source_id      = tonumber(portainer_gitops_source.compose.id)
+      env_item       = "Portainer-Stack-env8-bareos"
+      env_wo_version = 2
       env_vars = [
         "BAREOS_FD_PASSWORD",
         "BAREOS_SD_PASSWORD",
@@ -35,9 +36,10 @@ locals {
       ]
     }
     "env-6/bareos" = {
-      env       = "env_6"
-      source_id = tonumber(portainer_gitops_source.compose.id)
-      env_item  = "Portainer-Stack-env6-bareos"
+      env            = "env_6"
+      source_id      = tonumber(portainer_gitops_source.compose.id)
+      env_item       = "Portainer-Stack-env6-bareos"
+      env_wo_version = 2
       env_vars = [
         "BAREOS_FD_PASSWORD",
         "BAREOS_SD_PASSWORD",
