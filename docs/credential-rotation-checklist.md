@@ -447,13 +447,13 @@ All 7 `Portainer-Stack-*` items are read via `data.onepassword_item.stack_env` (
 8. **Done = revoke the old one:** `chpasswd` / `passwd -l root` immediately invalidates the old hash in each LXC's `/etc/shadow`.
 
 ### 26. Slack Incoming Webhooks (All 10 Consumers)
-1. **What & ticket:** Slack incoming webhook URL(s) exposed via `terraform/grafana` (`grafana_contact_point.infra_slack`) and `terraform/portainer` (`Portainer-Stack-env{6,8}-bareos`) HCP state (`CODE-140`).
+1. **What & ticket:** Slack incoming webhook URL(s) exposed via `terraform/grafana` (`grafana_apps_notifications_receiver_v1beta1.infra_slack`, migrated from deprecated `grafana_contact_point.infra_slack` in `CODE-189`) and `terraform/portainer` (`Portainer-Stack-env{6,8}-bareos`) HCP state (`CODE-140`).
 2. **Where it is read (in Terraform):**
-   - `terraform/grafana/alerting.tf:44-57`: item read at `alerting.tf:44` (title `slack-url`, field `hostname` / `address`) → `grafana_contact_point.infra_slack` (5 rule groups, 10 alert rules). Caveat (`terraform/CLAUDE.md:99`): `.hostname` is not schema-marked sensitive by the 1P provider; keep wired directly into sensitive `slack.url`.
+   - `terraform/grafana/alerting.tf:44-80`: item read at `alerting.tf:44` (title `slack-url`, field `hostname` / `address`) → `grafana_apps_notifications_receiver_v1beta1.infra_slack` (7 rule groups, 16 alert rules). Caveat (`terraform/CLAUDE.md:112`): `.hostname` is not schema-marked sensitive by the 1P provider and `spec.slack_v1` has no `*_wo` attributes in `grafana/grafana` v5.3.0; keep wired directly into sensitive `spec.slack_v1.url`.
    - `terraform/portainer/stacks.tf:34,50`: `Portainer-Stack-env8-bareos` and `Portainer-Stack-env6-bareos` (`SLACK_WEBHOOK_URL`).
 3. **All other consumers (complete repo-wide sweep — 10 total consumers across 4 groups):**
    - **Group A — Dedicated per-consumer items (split from shared `slack-url` in CODE-165; 5 consumers):**
-     1. Grafana Cloud (`terraform/grafana/alerting.tf:44-57`, keeps item `slack-url`, field `hostname` / `address`).
+     1. Grafana Cloud (`terraform/grafana/alerting.tf:44-80`, keeps item `slack-url`, field `hostname` / `address`).
      2. Graylog mail alerting (`ansible/graylog-alerting/group_vars/graylog_alerting.yml:13-18`, `playbook.yml:51-57`, `tasks/main.yml:112-187`, dedicated item `slack-url-graylog`, field `address`, notification `MailAlertsSlack`). **Gotcha (`tasks/main.yml:142-157`):** Graylog masks `webhook_url` on GET, so normal playbook runs skip updating it — **must run with `-e graylog_alerting_update_webhook=true`**.
      3. FluxCD on `kubenuc` (`clusters/kubenuc/apps/fluxcd/secrets/slack-secret.yml:4-7`, item `slack-url-flux-kubenuc` → K8s Secret `slack-url` → `notifications.yaml`).
      4. FluxCD on `k8s-vms-daniele` (`clusters/k8s-vms-daniele/apps/fluxcd/secrets/slack-secret.yml:4-7`, item `slack-url-flux-k8s-vms-daniele` → K8s Secret `slack-url` → `notifications.yaml`).
