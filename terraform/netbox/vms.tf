@@ -138,6 +138,9 @@ resource "netbox_virtual_machine" "oci_teleport" {
   tags         = [netbox_tag.tf_managed.slug]
 }
 
+# CODE-192: NetBird retired on 2027-01-02 (all 5 containers stopped and removed).
+# The OCI VM and test_vpn_a DNS record are intentionally kept for SSH access
+# pending a new name and role; terraform/oci/test_vpn/ and terraform/DNS/ stay unchanged.
 resource "netbox_virtual_machine" "oci_test_vpn" {
   name         = "test-vpn"
   cluster_id   = netbox_cluster.oci_zrh.id
@@ -147,6 +150,7 @@ resource "netbox_virtual_machine" "oci_test_vpn" {
   memory_mb    = 1024
   disk_size_mb = 48128
   site_id      = netbox_site.zrh.id
+  description  = "CODE-192: NetBird retired 2027-01-02; OCI VM and DNS retained pending repurpose"
   tags         = [netbox_tag.tf_managed.slug]
 }
 
