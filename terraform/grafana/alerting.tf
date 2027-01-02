@@ -39,20 +39,43 @@
 # unrelated, pre-existing alerts. The per-rule override is additive and safe.
 # ---------------------------------------------------------------------------
 
-# Reuses the Slack webhook already used for Flux CD notifications
-# (clusters/kubenuc/apps/fluxcd/notifications.yaml, channel #infrastructure).
+# Dedicated Grafana Cloud Slack webhook (channel #infrastructure; split from
+# Flux CD notifications in CODE-165, item `slack-url`).
 data "onepassword_item" "slack_webhook" {
   vault = "66qfxcmgwlhutunx6slav6fyve"
   uuid  = "hvl3ggxc2qphqc3h434svskhka"
 }
 
-resource "grafana_contact_point" "infra_slack" {
-  name = "infra-slack"
+# State hand-off from deprecated grafana_contact_point.infra_slack (CODE-189).
+# Remove these removed/import blocks in a follow-up cleanup PR after apply
+# confirms a clean no-op plan.
+removed {
+  from = grafana_contact_point.infra_slack
 
-  slack {
-    # The item is a 1Password "API Credential"; its `hostname`-purpose field
-    # is labeled "address" in the vault and holds the Slack webhook URL.
-    url = data.onepassword_item.slack_webhook.hostname
+  lifecycle {
+    destroy = false
+  }
+}
+
+import {
+  to = grafana_apps_notifications_receiver_v1beta1.infra_slack
+  id = "0l9ao8e7gkinoc0sqhegedecl"
+}
+
+resource "grafana_apps_notifications_receiver_v1beta1" "infra_slack" {
+  metadata {
+    uid = "0l9ao8e7gkinoc0sqhegedecl"
+  }
+
+  spec {
+    title = "infra-slack"
+
+    slack_v1 {
+      uid = "eg7n5gy2ycetcc"
+      # The item is a 1Password "API Credential"; its `hostname`-purpose field
+      # is labeled "address" in the vault and holds the Slack webhook URL.
+      url = data.onepassword_item.slack_webhook.hostname
+    }
   }
 }
 
@@ -135,7 +158,7 @@ resource "grafana_rule_group" "active_series_guard" {
     }
 
     notification_settings {
-      contact_point = grafana_contact_point.infra_slack.name
+      contact_point = grafana_apps_notifications_receiver_v1beta1.infra_slack.spec.title
       group_by      = ["alertname"]
     }
   }
@@ -219,7 +242,7 @@ resource "grafana_rule_group" "active_series_guard" {
     }
 
     notification_settings {
-      contact_point = grafana_contact_point.infra_slack.name
+      contact_point = grafana_apps_notifications_receiver_v1beta1.infra_slack.spec.title
       group_by      = ["alertname"]
     }
   }
@@ -313,7 +336,7 @@ resource "grafana_rule_group" "backup_cronjob_guard" {
     }
 
     notification_settings {
-      contact_point = grafana_contact_point.infra_slack.name
+      contact_point = grafana_apps_notifications_receiver_v1beta1.infra_slack.spec.title
       group_by      = ["alertname"]
     }
   }
@@ -400,7 +423,7 @@ resource "grafana_rule_group" "backup_cronjob_guard" {
     }
 
     notification_settings {
-      contact_point = grafana_contact_point.infra_slack.name
+      contact_point = grafana_apps_notifications_receiver_v1beta1.infra_slack.spec.title
       group_by      = ["alertname"]
     }
   }
@@ -498,7 +521,7 @@ resource "grafana_rule_group" "velero_backup_guard" {
     }
 
     notification_settings {
-      contact_point = grafana_contact_point.infra_slack.name
+      contact_point = grafana_apps_notifications_receiver_v1beta1.infra_slack.spec.title
       group_by      = ["alertname", "schedule"]
     }
   }
@@ -577,7 +600,7 @@ resource "grafana_rule_group" "velero_backup_guard" {
     }
 
     notification_settings {
-      contact_point = grafana_contact_point.infra_slack.name
+      contact_point = grafana_apps_notifications_receiver_v1beta1.infra_slack.spec.title
       group_by      = ["alertname", "schedule"]
     }
   }
@@ -662,7 +685,7 @@ resource "grafana_rule_group" "velero_backup_guard" {
     }
 
     notification_settings {
-      contact_point = grafana_contact_point.infra_slack.name
+      contact_point = grafana_apps_notifications_receiver_v1beta1.infra_slack.spec.title
       group_by      = ["alertname", "schedule"]
     }
   }
@@ -759,7 +782,7 @@ resource "grafana_rule_group" "rabbit_netbw_quota_guard" {
     }
 
     notification_settings {
-      contact_point = grafana_contact_point.infra_slack.name
+      contact_point = grafana_apps_notifications_receiver_v1beta1.infra_slack.spec.title
       group_by      = ["alertname"]
     }
   }
@@ -866,7 +889,7 @@ resource "grafana_rule_group" "graylog_otlp_cert_guard" {
     }
 
     notification_settings {
-      contact_point = grafana_contact_point.infra_slack.name
+      contact_point = grafana_apps_notifications_receiver_v1beta1.infra_slack.spec.title
       group_by      = ["alertname"]
     }
   }
@@ -945,7 +968,7 @@ resource "grafana_rule_group" "graylog_otlp_cert_guard" {
     }
 
     notification_settings {
-      contact_point = grafana_contact_point.infra_slack.name
+      contact_point = grafana_apps_notifications_receiver_v1beta1.infra_slack.spec.title
       group_by      = ["alertname"]
     }
   }
@@ -1024,7 +1047,7 @@ resource "grafana_rule_group" "graylog_otlp_cert_guard" {
     }
 
     notification_settings {
-      contact_point = grafana_contact_point.infra_slack.name
+      contact_point = grafana_apps_notifications_receiver_v1beta1.infra_slack.spec.title
       group_by      = ["alertname"]
     }
   }
@@ -1119,7 +1142,7 @@ resource "grafana_rule_group" "harbor_external_guard" {
     }
 
     notification_settings {
-      contact_point = grafana_contact_point.infra_slack.name
+      contact_point = grafana_apps_notifications_receiver_v1beta1.infra_slack.spec.title
       group_by      = ["alertname"]
     }
   }
@@ -1246,7 +1269,7 @@ resource "grafana_rule_group" "flux_freshness_guard" {
     }
 
     notification_settings {
-      contact_point = grafana_contact_point.infra_slack.name
+      contact_point = grafana_apps_notifications_receiver_v1beta1.infra_slack.spec.title
       group_by      = ["alertname", "cluster"]
     }
   }
@@ -1326,7 +1349,7 @@ resource "grafana_rule_group" "flux_freshness_guard" {
     }
 
     notification_settings {
-      contact_point = grafana_contact_point.infra_slack.name
+      contact_point = grafana_apps_notifications_receiver_v1beta1.infra_slack.spec.title
       group_by      = ["alertname", "cluster"]
     }
   }
@@ -1406,7 +1429,7 @@ resource "grafana_rule_group" "flux_freshness_guard" {
     }
 
     notification_settings {
-      contact_point = grafana_contact_point.infra_slack.name
+      contact_point = grafana_apps_notifications_receiver_v1beta1.infra_slack.spec.title
       group_by      = ["alertname", "cluster"]
     }
   }
@@ -1486,7 +1509,7 @@ resource "grafana_rule_group" "flux_freshness_guard" {
     }
 
     notification_settings {
-      contact_point = grafana_contact_point.infra_slack.name
+      contact_point = grafana_apps_notifications_receiver_v1beta1.infra_slack.spec.title
       group_by      = ["alertname", "cluster"]
     }
   }
